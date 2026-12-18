@@ -133,7 +133,7 @@ static void report_recent_load_locked()
 }
 
 // A report that went: listed first in Recent reports; with `toast`, the main thread shows "Report sent - ID ..."
-// with Copy at its next tick. `kind` is what the list calls it ("Crash", "Bug", "Idea", "Game art", "Help").
+// with Copy at its next tick. `kind` is what the list calls it ("Crash", "Bug", "Idea", "Game art", "Logs").
 static void report_recent_add(const char *id, const char *kind, bool toast = true)
 {
     AcquireSRWLockExclusive(&g_reports.lock);

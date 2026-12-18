@@ -5583,9 +5583,9 @@ TEST(test_charge_reports)
     T(!charge_may(cf, 333, now) && charge_may(cf, 333, now + 40 * 24 * 3600));
 }
 
-TEST(test_help_snapshot)
+TEST(test_share_logs)
 {
-    // A help snapshot carries the setup, the log's end and the reports, with none of the player's names in it
+    // Shared logs carry the setup, the log's end and the reports, with none of the player's names in them
     static Config c;
     config_defaults(&c, g_app.paths);
     char user[128] = "";
@@ -5604,15 +5604,26 @@ TEST(test_help_snapshot)
     c.fps = 120;
     static char log[8192];
     i32 lw = 0;
-    lw += snprintf(log + lw, sizeof log - lw, "old line that falls off\n");
-    for (i32 i = 0; i < HELP_LOG_LINES - 2; i++) lw += snprintf(log + lw, sizeof log - lw, "line %d\n", i);
+    lw += snprintf(log + lw, sizeof log - lw, "half a line the tail cut into\n");
+    for (i32 i = 0; i < 50; i++) lw += snprintf(log + lw, sizeof log - lw, "line %d\n", i);
     lw += snprintf(log + lw, sizeof log - lw, "share: uploaded %s\\Videos\\Clips\\Ace round.mp4 to "
                    "https://clips.example-player.net/rekodr/AbCdEfGh12345678/clip.mp4?X-Amz-Signature=deadbeef1234 "
                    "from 203.0.113.5 key AKIDHELPTEST0123456789\r\n", profile);
     lw += snprintf(log + lw, sizeof log - lw, "account 0123456789abcdef0123456789abcdef last line\n");
-    static char out[HELP_MAX];
-    i32 n = help_snapshot(c, log, out, sizeof out);
-    T(n > 0 && n < HELP_MAX && (i32)strlen(out) == n);
+    static ScrubKnown k;
+    memset(&k, 0, sizeof k);
+    logs_known(c, &k);
+    static char head[LOGS_HEAD_MAX];
+    i32 hn = logs_head(c, k, head, sizeof head);
+    T(hn > 0 && hn < LOGS_HEAD_MAX && (i32)strlen(head) == hn);
+    i32 ln = 0;
+    char *lines = logs_lines(log, true, k, &ln);
+    T(lines && (i32)strlen(lines) == ln);
+    char *out = 0;
+    u8 *gz = 0;
+    i32 n = 0, gn = 0;
+    T(logs_pack(head, hn, lines, ln, LOGS_GZ_MAX, &out, &n, &gz, &gn));
+    T(out && gz && (i32)strlen(out) == n && gn <= LOGS_GZ_MAX);
     static ScrubKnown k0;
     T(strstr(out, "Rekodr " REKODR_VERSION) && strstr(out, "\n[setup code]\n" REKODR_VERSION));
     T(strstr(out, "\nshare: uploaded C:\\Users\\<user>\\Videos\\Clips\\<file>.mp4 to <url> from <ip> key <name>\n"));
@@ -5621,37 +5632,82 @@ TEST(test_help_snapshot)
     char hk[64];
     scrub_text("Ctrl+Shift+F10 | save 30s", k0, hk, sizeof hk);
     T(!strcmp(hk, "Ctrl+Shift+F10 | save 30s"));
-    T(strstr(out, "\n[log, the last ") && !strstr(out, "old line that falls off") && strstr(out, "\nline 0\n"));
+    T(strstr(out, "\n[log, the last 52 lines]\nline 0\n") && !strstr(out, "half a line"));
     T(strstr(out, "<account> last line\n") && strstr(out, "\n[recent reports]\n"));
     char lower[128];
     str_set(lower, user);
     _strlwr_s(lower);
-    static char low[HELP_MAX];
-    str_set(low, out);
-    _strlwr_s(low);
+    char *low = _strdup(out);
+    _strlwr_s(low, n + 1);
     T(!strstr(low, lower) && !strstr(out, "Ace round") && !strstr(out, "deadbeef") && !strstr(out, "203.0.113.5"));
+    free(low);
     T(!strstr(out, "AKIDHELPTEST") && !strstr(out, "abcdef0123") && !strstr(out, "example-player"));
     T(!strstr(out, "AbCdEfGh12345678") && !strstr(out, "0123456789abcdef"));
     bool ascii = true;
     for (const char *p = out; *p; p++) ascii &= (u8)*p < 0x80;
     T(ascii);
+    // The gzip: its header, the text deflated, the text's CRC and length
+    T(logs_crc32((const u8 *)"123456789", 9) == 0xCBF43926u);
+    T(gn > 18 && gz[0] == 0x1f && gz[1] == 0x8b && gz[2] == 8);
+    u32 crc, size;
+    memcpy(&crc, gz + gn - 8, 4);
+    memcpy(&size, gz + gn - 4, 4);
+    T(crc == logs_crc32((const u8 *)out, n) && size == (u32)n);
+    char *back = (char *)malloc(n + 1);
+    T(back && setup_inflate(gz + 10, gn - 18, (u8 *)back, n) == n && !memcmp(back, out, n));
+    free(back);
+    free(out);
+    free(gz);
+    free(lines);
+    // A log too big for the most the service takes keeps its latest lines, fewer each time until it fits
+    static const char *const WORDS[] = {"save", "clip", "share", "frame", "audio", "mic", "game", "buffer"};
+    i32 big_cap = 400000, bw = 0;
+    char *big = (char *)malloc(big_cap);
+    u32 seed = 7;
+    for (i32 i = 0; bw < big_cap - 200; i++) {
+        bw += snprintf(big + bw, big_cap - bw, "%d", i % 10);
+        for (i32 j = 0; j < 6; j++) {
+            seed = seed * 1103515245u + 12345u;
+            bw += snprintf(big + bw, big_cap - bw, " %s", WORDS[(seed >> 16) & 7]);
+        }
+        bw += snprintf(big + bw, big_cap - bw, "\n");
+    }
+    bw += snprintf(big + bw, big_cap - bw, "the newest line\n");
+    lines = logs_lines(big, false, k, &ln);
+    T(lines && ln > 300000);
+    T(logs_pack(head, hn, lines, ln, 32 * 1024, &out, &n, &gz, &gn));
+    T(gn <= 32 * 1024 && n < hn + ln && strstr(out, "Rekodr " REKODR_VERSION) && strstr(out, "\nthe newest line\n"));
+    const char *first = strstr(out, " lines]\n");
+    T(first && isdigit((u8)first[8]) && first[9] == ' '); // whole lines only
+    free(out);
+    free(gz);
+    T(!logs_pack(head, hn, lines, ln, 64, &out, &n, &gz, &gn) && !out && !gz); // not even the setup fits
+    free(lines);
+    free(big);
+    // The service's answer
+    char code[REPORT_ID_MAX];
+    T(logs_code_of("{\"code\":\"0.4.0-7F3K2Q\"}", code, sizeof code) && !strcmp(code, "0.4.0-7F3K2Q"));
+    T(logs_code_of("{\"code\":\"0.4.0d-7F3K2Q\"}", code, sizeof code) && !strcmp(code, "0.4.0d-7F3K2Q"));
+    static const char *const BAD[] = {"{}", "{\"code\":\"x\"}", "{\"code\":\"0.4.0-7F3K2Q0123456789012345\"}", "",
+                                      "{\"error\":\"couldn't keep it\"}"};
+    for (const char *bad : BAD) T(!logs_code_of(bad, code, sizeof code) && !code[0]);
+    T(!logs_code_of(0, code, sizeof code));
     // An audio device's owner
-    static ScrubKnown k;
     memset(&k, 0, sizeof k);
     char dn[256];
-    help_device_name("Headphones (Sam's AirPods Pro)", k, dn, sizeof dn);
+    logs_device_name("Headphones (Sam's AirPods Pro)", k, dn, sizeof dn);
     T(!strcmp(dn, "Headphones (<name>'s AirPods Pro)"));
-    help_device_name("Sam\x92s Buds", k, dn, sizeof dn);
+    logs_device_name("Sam\x92s Buds", k, dn, sizeof dn);
     T(!strcmp(dn, "<name>'s Buds"));
     // Copied as text: a test copy writes the file and leaves the clipboard alone
     Path keep_config = g_app.paths.config_dir;
     wchar_t home[MAX_PATH] = {};
     GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH);
-    swprintf(g_app.paths.config_dir.s, COUNT(g_app.paths.config_dir.s), L"%s\\help-test", home);
-    T(is_test_copy() && home[0] && text_copy(out, L"help-snapshot.txt"));
-    Path f = path_join(g_app.paths.config_dir, L"help-snapshot.txt");
+    swprintf(g_app.paths.config_dir.s, COUNT(g_app.paths.config_dir.s), L"%s\\share-test", home);
+    T(is_test_copy() && home[0] && text_copy(head, L"shared-log.txt"));
+    Path f = path_join(g_app.paths.config_dir, L"shared-log.txt");
     char *copied = read_file(f.s, 0);
-    T(copied && !strcmp(copied, out));
+    T(copied && !strcmp(copied, head));
     free(copied);
     DeleteFileW(f.s);
     RemoveDirectoryW(g_app.paths.config_dir.s);

@@ -153,7 +153,7 @@ void imgui_debug_print(const char *fmt, ...)
 #include "telemetry.cpp"
 #include "scrub.cpp"
 #include "setupcode.cpp"
-#include "help.cpp"
+#include "sharelogs.cpp"
 #include "charge.cpp"
 #include "quality.cpp"
 #include "ui.cpp"

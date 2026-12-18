@@ -318,6 +318,9 @@ static const ShowPage SHOW_PAGES[] = {
     // What's new since seen_version
     {"news", false, [](char *) { g_app.ui.news_open = g_app.ui.news_since = true; return true; }},
     {"privacy", false, [](char *) { g_app.ui.privacy_open = true; return true; }}, // the privacy policy
+    // Share logs' window, the text being made; the question after a crash
+    {"share-logs", false, [](char *) { share_logs_start(); return true; }},
+    {"crash-question", false, [](char *) { g_logs.after_crash = true; return true; }},
     {"cloudflare", false, show_cloudflare},
     {"cloudflare-r2-", true, show_cloudflare},
     {"cloudflare-demo", false, show_cloudflare_demo},
@@ -422,7 +425,7 @@ static void show_page(char *arg)
         } else {
             log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, "
                      "game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, "
-                     "note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, "
+                     "note, free-links, help, news, privacy, share-logs, crash-question, folders, cloudflare, cloudflare-demo, "
                      "cloudflare-demo-link-name, share-demo, rust, audio, apps, "
                      "recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search "
                      "<words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, "
@@ -913,7 +916,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g_started_ms = GetTickCount64();
     wchar_t after[16] = {};
     if (GetEnvironmentVariableW(L"REKODR_AFTER_CRASH", after, COUNT(after)) && after[0]) {
-        g_after_crash = true;
+        g_after_crash = g_logs.after_crash = true;
         SetEnvironmentVariableW(L"REKODR_AFTER_CRASH", 0);
         HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(after, 0, 10));
         if (old) {

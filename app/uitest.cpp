@@ -2166,6 +2166,42 @@ static const UitStep UIT_OPTIONS[] = {
     {UIT_END},
 };
 
+// Share logs (sharelogs.cpp), against a test service on this PC: the window shows the text, with no Windows user
+// name in it; Send gives a code back; Copy copies it (a test copy writes no clipboard).
+static bool uit_share_ready() { return g_logs.state == SL_READY && g_logs.text; }
+static bool uit_share_clean()
+{
+    char profile[MAX_PATH] = "";
+    GetEnvironmentVariableA("USERPROFILE", profile, sizeof profile);
+    const char *user = strrchr(profile, '\\');
+    if (!g_logs.text || !user || strlen(user + 1) < 3) return false;
+    char *low = _strdup(g_logs.text), name[MAX_PATH];
+    str_set(name, user + 1);
+    _strlwr_s(low, strlen(low) + 1);
+    _strlwr_s(name);
+    bool clean = !strstr(low, name) && strstr(low, "c:\\users\\<user>\\");
+    free(low);
+    return clean;
+}
+static bool uit_share_sent() { return g_logs.state == SL_SENT && report_id_valid(g_logs.code); }
+static const UitStep UIT_SHARE_LOGS[] = {
+    uit_do(share_logs_start),
+    uit_wait(uit_share_ready, "Share logs: the text is shown", 30000),
+    uit_wait(uit_share_clean, "Share logs: the Windows user name is blanked, C:\\Users\\<user>\\", 1000),
+    uit_settle(1500),
+    uit_click("Send", "Share logs: Send"),
+    uit_wait(uit_share_sent, "Share logs: the service gave a code", 30000),
+    uit_settle(1000),
+    uit_click("Copy", "Share logs: Copy the code"),
+    uit_settle(1500),
+    {UIT_END},
+};
+static const UitStep UIT_SHARE_LOGS_CLOSE[] = {
+    uit_click("Close", "Share logs: Close"),
+    uit_settle(1000),
+    {UIT_END},
+};
+
 // Repeat scrubbing, measured: drags of 2 s back and forth over the same stretch of the 5-minute view, 5 passes each,
 // over 5, 15, 30 and 60 s stretches not visited before (the first pass is fresh ground), then clicks on fresh
 // ground. Each pass logs its new frames a second.
@@ -3255,6 +3291,8 @@ static const struct {
     {"editor", UIT_EDITOR},
     {"save-panel", UIT_SAVE_PANEL},
     {"options", UIT_OPTIONS},
+    {"share-logs", UIT_SHARE_LOGS},
+    {"share-logs-close", UIT_SHARE_LOGS_CLOSE},
     {"erase-held", UIT_ERASE_HELD},
     {"oldbuf-held", UIT_OLDBUF_HELD},
     {"edit-scrub", UIT_EDIT_SCRUB},

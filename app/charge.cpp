@@ -298,11 +298,11 @@ static void charge_event()
     }
     static ScrubKnown k;
     memset(&k, 0, sizeof k);
-    help_known(c, &k);
+    logs_known(c, &k);
     char hash[17];
     str_set(k.account, c.r2_account);
     charge_account_hash(j->file.salt, c.r2_account, hash);
-    char *tail = help_log_tail();
+    char *tail = log_tail(64 * 1024);
     FILETIME ft, lft; // the log's stamps are local time
     GetSystemTimeAsFileTime(&ft);
     ULARGE_INTEGER u = {{ft.dwLowDateTime, ft.dwHighDateTime}};

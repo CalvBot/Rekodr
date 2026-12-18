@@ -1,4 +1,4 @@
-// Scrubbing text that leaves the PC: log lines and settings in help codes, setup codes and charge reports. What goes
+// Scrubbing text that leaves the PC: log lines and settings in shared logs, setup codes and charge reports. What goes
 // is the shape of the problem, never the player's names. Out:
 // - the player's own names (ScrubKnown: the bucket, links' name, keys, each share's link, title and file) as <name>,
 //   the Cloudflare account ID as <account>, the Windows user name as <user> (in paths too);

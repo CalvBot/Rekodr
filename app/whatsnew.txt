@@ -23,7 +23,7 @@ Open with another editor: it gets the original file and your edit, with nothing 
 Export an edit as XML that other video editors import, with its markers
 The editor, Library player and Timeline share their play keys and one volume
 Options: General first, a Storage page, Start with Windows and Reset all settings
-Getting help: copy a setup code or send a help code, and every report has an ID to quote
+Getting help: copy a setup code or share your logs as a code, and every report has an ID to quote
 Fixed saves of footage that changes size or format part way
 Fixed clips lost when Rekodr closed while saving them
 Fixed saved clips reading as a variable frame rate in video editors

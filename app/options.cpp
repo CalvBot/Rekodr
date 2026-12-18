@@ -7648,72 +7648,123 @@ static void opt_recent_reports()
     opt_row_end();
 }
 
-// What's included, for a help code: the snapshot's exact text (help_snapshot_now), and Copy as text
-static char *g_help_look;
-static bool g_help_look_open;
-
-static void opt_help_dialog()
+// Share logs (sharelogs.cpp): the window with the text that would go, all of it, then Send and the code with Copy.
+// Its size, and every button's, stay the same through each step, so nothing moves as it goes. Also the question
+// after a crash (a copy started by one that crashed), once, when no other window is open.
+static void share_logs_window()
 {
-    if (g_help_look_open) ImGui::OpenPopup("What's included");
-    g_help_look_open = false;
-    if (!kit_dialog_begin("What's included")) return;
-    f32 w = kit_px(720);
-    ImGui::BeginChild("##helptext", ImVec2(w, kit_px(420)));
-    ImGui::PushTextWrapPos(w - kit_px(16));
-    ImGui::TextUnformatted(g_help_look ? g_help_look : "");
-    ImGui::PopTextWrapPos();
-    ImGui::EndChild();
-    i32 r = kit_dialog_buttons("Copy as text", KIT_SECONDARY);
-    if (r > 0 && g_help_look) {
-        dev_click("help code", "copy text");
-        text_copy(g_help_look, L"help-snapshot.txt");
+    share_logs_tick();
+    LONG st = g_logs.state;
+    if (st == SL_LOOKING || st == SL_BUILDING || st == SL_SENDING) ui_wake(2);
+    if (g_logs.after_crash && !g_app.ui.setup_open && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        g_logs.after_crash = false;
+        ImGui::OpenPopup("##crashask");
     }
-    if (r != 0 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    if (kit_dialog_begin("##crashask")) {
+        i32 r = kit_confirm("Rekodr closed after a crash", "It started again by itself.",
+                            "Share logs shows what it would send, then gives you a code for the developer.", 0, 0,
+                            false, "Share logs", KIT_PRIMARY, "Not now");
+        if (r > 0) {
+            dev_click("crash question", "share logs");
+            share_logs_start();
+        }
+        if (r != 0 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        kit_dialog_end();
+    }
+    if (g_logs.open && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        g_logs.open = false;
+        ImGui::OpenPopup("##sharelogs");
+    }
+    if (!kit_dialog_begin("##sharelogs")) return;
+    static u64 copied_at;
+    u64 now = GetTickCount64();
+    bool service = g_gamedb.service[0] != 0, copied = copied_at && now - copied_at < 2000;
+    if (copied) ui_wake(2);
+    f32 w = kit_px(720);
+    ImGui::PushFont(g_font_title);
+    ImGui::TextUnformatted("Share logs");
+    ImGui::PopFont();
+    ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
+    ImGui::TextUnformatted("All of what would be sent. Names, folders, file names, keys and links are blanked.");
+    ImGui::PopStyleColor();
+    // Unwrapped, so ImGui draws only the lines in view of a text of megabytes; long lines scroll sideways
+    ImGui::BeginChild("##sharetext", ImVec2(w, kit_px(380)), 0, ImGuiWindowFlags_HorizontalScrollbar);
+    if (st >= SL_READY && g_logs.text) ImGui::TextUnformatted(g_logs.text, g_logs.text + g_logs.text_len);
+    else if (st == SL_LOOKING || st == SL_BUILDING) kit_dim("Getting it ready");
+    else if (st == SL_FAILED) kit_dim("It couldn't be made. Close this and try again.");
+    ImGui::EndChild();
+    // The line under it: what happens to it, then the code with Copy
+    f32 line_h = kit_px(40);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(w, line_h));
+    ImVec2 below = ImGui::GetCursorScreenPos();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 ty = floorf(a.y + (line_h - g_font->FontSize) / 2);
+    if (st == SL_SENT) {
+        const char *was = "Your code: ";
+        dl->AddText(g_font, g_font->FontSize, ImVec2(a.x, ty), col32(COL_DIM), was);
+        f32 cx = a.x + text_w(g_font, was), th = g_font_title->FontSize;
+        dl->AddText(g_font_title, th, ImVec2(cx, floorf(a.y + (line_h - th) / 2)), col32(COL_TEXT), g_logs.code);
+        f32 cw = text_w(g_font_title, g_logs.code);
+        f32 bw = ImMax(text_w(g_font, "Copied"), text_w(g_font, "Copy")) + dp(32);
+        ImGui::SetCursorScreenPos(ImVec2(cx + cw + kit_px(16), floorf(a.y + (line_h - ImGui::GetFrameHeight()) / 2)));
+        if (kit_button(copied ? "Copied##sharecode" : "Copy##sharecode", KIT_SECONDARY, ImVec2(bw, 0))) {
+            dev_click("share logs", "copy code");
+            clipboard_text(g_logs.code);
+            copied_at = now;
+        }
+        ImGui::SetCursorScreenPos(below);
+    } else {
+        char note[160];
+        u32 col = COL_DIM;
+        if (st == SL_SENDING) snprintf(note, sizeof note, "Sending");
+        else if (st == SL_FAILED && g_logs.text) col = COL_WARN, snprintf(note, sizeof note, "It couldn't be sent. Copy it as text and send that instead.");
+        else if (!service) snprintf(note, sizeof note, "The service is off: copy it as text instead.");
+        else snprintf(note, sizeof note, "Send gives you a code to share. It's kept %d days, and only the developer can read it.", LOGS_DAYS);
+        if (st != SL_FAILED || g_logs.text) dl->AddText(g_font, g_font->FontSize, ImVec2(a.x, ty), col32(col), note);
+    }
+    // Close, then Send (Copy as text with no service or after a failure); both keep their size
+    bool as_text = !service || st == SL_FAILED;
+    const char *action = st == SL_SENDING ? "Sending##shareact"
+                         : st == SL_SENT  ? "Sent##shareact"
+                         : as_text        ? (copied ? "Copied##shareact" : "Copy as text##shareact")
+                                          : "Send##shareact";
+    f32 bw = ImMax(ImGui::CalcTextSize("Copy as text").x, ImGui::CalcTextSize("Close").x) + kit_px(32);
+    f32 gap = kit_px(8), right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    ImGui::Dummy(ImVec2(1, kit_px(4)));
+    ImGui::SetCursorScreenPos(ImVec2(right - 2 * bw - gap, ImGui::GetCursorScreenPos().y));
+    bool close = kit_dialog_button("Close##shareclose", COL_HOVER, 0x383838, COL_TEXT, bw);
+    ImGui::SameLine(0, gap);
+    bool can = as_text ? g_logs.text != 0 : st == SL_READY;
+    ImGui::BeginDisabled(!can);
+    if (kit_dialog_button(action, COL_WHITE, 0xe6e6e6, COL_BG, bw)) {
+        if (as_text) {
+            dev_click("share logs", "copy text");
+            bool ok = text_copy(g_logs.text, L"shared-log.txt");
+            log_line("share logs: the text%s copied", ok ? "" : " not");
+            copied_at = now;
+        } else {
+            dev_click("share logs", "send");
+            share_logs_send();
+        }
+    }
+    ImGui::EndDisabled();
+    if (close || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        dev_click("share logs", "close");
+        copied_at = 0;
+        ImGui::CloseCurrentPopup();
+    }
     kit_dialog_end();
 }
 
-// Help code: the snapshot (help.cpp) sent to the service, its ID copied. With no service, or when it couldn't go,
-// the button copies the text instead. What's included under it shows the text. Both wait for the look at each GPU
-// (the system info's), like the setup code.
-static void opt_help_row(LONG st, bool *send_asked, bool *look_asked)
+// Share logs' row: opens its window (share_logs_window)
+static void opt_share_logs_row()
 {
-    static u64 sent_at;
-    static LONG seen;
-    u64 now = GetTickCount64();
-    LONG hs = g_help.state;
-    if (hs == 2 && seen != 2) {
-        clipboard_text(g_help.id);
-        sent_at = now;
-    }
-    seen = hs;
-    bool shown = sent_at && now - sent_at < 2000, as_text = !g_gamedb.service[0] || hs == 3;
-    if (shown || hs == 1 || *send_asked) ui_wake(2);
-    f32 bw = ImMax(text_w(g_font, "Copy as text"), text_w(g_font, "Sending")) + dp(32);
-    f32 sh = g_font_small->FontSize, nh = g_font->FontSize;
-    opt_row_begin(0, 0, bw, dp(52));
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 ty = floorf(g_row.y + (g_row.h - nh - dp(3) - sh) / 2);
-    opt_text_at(dl, g_font, ImVec2(g_row.x0, ty), COL_TEXT, "Help code", g_row.x1 - bw - dp(20));
-    const char *sub = !g_gamedb.service[0] ? "The service is off: copy it as text. "
-                      : hs == 3            ? "It couldn't be sent: copy it as text. "
-                                           : "An ID for Discord, kept 30 days. No keys or names. ";
-    f32 sx = g_row.x0 + text_w(g_font_small, sub);
-    opt_text_at(dl, g_font_small, ImVec2(g_row.x0, ty + nh + dp(3)), COL_DIM, sub, sx);
-    if (opt_link_at("##helplook", ImVec2(sx, ty + nh + dp(3)), "What's included", st != SYSINFO_LOOKING)) {
-        dev_click("help code", "what's included");
-        *look_asked = true;
-        sysinfo_start();
-    }
-    ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - bw, opt_row_frame_y()));
-    const char *label = *send_asked || hs == 1 ? "Sending##helpcode"
-                        : shown                ? "Copied##helpcode"
-                        : as_text              ? "Copy as text##helpcode"
-                                               : "Get code##helpcode";
-    if (kit_button(label, KIT_SECONDARY, ImVec2(bw, 0), st != SYSINFO_LOOKING && hs != 1)) {
-        dev_click("help code", as_text ? "copy text" : "get");
-        *send_asked = true;
-        sent_at = 0;
-        sysinfo_start();
+    f32 bw = text_w(g_font, "Share") + dp(32);
+    opt_row_begin("Share logs", "Shows what would be sent, then gives you a code for Discord. No keys or names", bw);
+    if (kit_button("Share##sharelogs", KIT_SECONDARY, ImVec2(bw, 0))) {
+        dev_click("share logs", "open");
+        share_logs_start();
     }
     opt_row_end();
 }
@@ -7726,11 +7777,11 @@ static void opt_general_troubleshooting(Config &c)
     // A look already done (the GPU report's) is used as it is; one is let go only after a click used it. While one
     // runs, the buttons and What's included are greyed. The buttons keep their size.
     static u64 copied_at, code_at;
-    static bool info_asked, code_asked, help_asked, look_asked;
+    static bool info_asked, code_asked;
     static i32 code_len; // the last code's length; over SETUP_CODE_FITS it isn't copied
     u64 now = GetTickCount64();
     LONG st = g_sysinfo.state;
-    if (st == SYSINFO_DONE && (info_asked || code_asked || help_asked || look_asked)) {
+    if (st == SYSINFO_DONE && (info_asked || code_asked)) {
         if (info_asked) {
             static char text[6144];
             sysinfo_text(text, sizeof text);
@@ -7745,31 +7796,17 @@ static void opt_general_troubleshooting(Config &c)
             log_line("options: setup code of %d characters%s", code_len, ok ? " copied" : ", not copied");
             code_at = now;
         }
-        if (help_asked) {
-            if (!g_gamedb.service[0] || g_help.state == 3 || !help_send()) {
-                char *text = help_snapshot_now();
-                bool ok = text && text_copy(text, L"help-snapshot.txt");
-                log_line("options: help snapshot%s copied as text", ok ? "" : " not");
-                free(text);
-                InterlockedCompareExchange(&g_help.state, 0, 3);
-            }
-        }
-        if (look_asked) {
-            free(g_help_look);
-            g_help_look = help_snapshot_now();
-            g_help_look_open = true;
-        }
-        info_asked = code_asked = help_asked = look_asked = false;
+        info_asked = code_asked = false;
         InterlockedExchange(&g_sysinfo.state, SYSINFO_IDLE);
         st = SYSINFO_IDLE;
     }
     bool copied = copied_at && now - copied_at < 2000, code_shown = code_at && now - code_at < 2000;
     bool too_long = code_len > SETUP_CODE_FITS || (code_at && code_len <= 0);
     if (st == SYSINFO_LOOKING || copied || code_shown) ui_wake(2);
-    opt_help_row(st, &help_asked, &look_asked);
+    opt_share_logs_row();
     f32 cw = ImMax(text_w(g_font, "Too long"), text_w(g_font, "Copying")) + dp(32);
     opt_row_begin("Setup code",
-                  too_long ? "Too long for one message: send a help code instead"
+                  too_long ? "Too long for one message: share logs instead"
                            : "Your settings as one line to paste in Discord when asking for help. No keys or names",
                   cw);
     const char *code_label = code_asked ? "Copying##setupcode" : too_long ? "Too long##setupcode"
@@ -7802,7 +7839,6 @@ static void opt_general_troubleshooting(Config &c)
     opt_row_end();
     opt_recent_reports();
     opt_card_end();
-    opt_help_dialog();
 }
 
 static void opt_general_feedback(Config &c)

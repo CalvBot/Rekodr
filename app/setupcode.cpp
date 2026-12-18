@@ -110,13 +110,13 @@ static const u16 DEFLATE_DIST_BASE[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 4
 static const u8 DEFLATE_DIST_EXTRA[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
                                           11, 11, 12, 12, 13, 13};
 
-// in (n bytes, at most 1 MB) deflated into out; its length, 0 if it doesn't fit.
+// in (n bytes) deflated into out; its length, 0 if it doesn't fit. Any thread may call it.
 static i32 setup_deflate(const u8 *in, i32 n, u8 *out, i32 cap)
 {
     enum { HASH = 1 << 12, WINDOW = 32768, CHAIN = 128 };
-    static i32 head[HASH];
-    i32 *prev = (i32 *)malloc(sizeof(i32) * (size_t)(n ? n : 1));
-    if (!prev) return 0;
+    i32 *head = (i32 *)malloc(sizeof(i32) * (HASH + (size_t)(n ? n : 1)));
+    if (!head) return 0;
+    i32 *prev = head + HASH;
     for (i32 i = 0; i < HASH; i++) head[i] = -1;
     BitOut o = {out, cap};
     bits_put(&o, 1, 1); // the last block
@@ -157,7 +157,7 @@ static i32 setup_deflate(const u8 *in, i32 n, u8 *out, i32 cap)
     }
     deflate_lit(&o, 256);
     if (o.bits) bits_put(&o, 0, 8 - o.bits);
-    free(prev);
+    free(head);
     return o.full ? 0 : o.n;
 }
 
@@ -205,7 +205,7 @@ static bool setup_value_of(const char *text, const char *key, char *out, i32 cap
     return found;
 }
 
-// A setting left out of codes and help snapshots: SETUP_SECRET's, and any whose name ends in _key or _account or
+// A setting left out of codes and shared logs: SETUP_SECRET's, and any whose name ends in _key or _account or
 // has token, secret or password in it.
 static bool setup_secret(const char *key)
 {

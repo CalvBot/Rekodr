@@ -3568,6 +3568,7 @@ static void ui_frame()
     help_window();
     news_window();
     privacy_window();
+    share_logs_window(); // options.cpp: Share logs, and the question after a crash
     if (g_glass) ImGui::PopStyleColor(COUNT(glass_cols));
     g_glass = false;
     ImGui::End();
