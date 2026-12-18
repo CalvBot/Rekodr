@@ -3050,6 +3050,10 @@ TEST(test_export_media)
       p.streams[0].width == 160);
     T(p.chapter_count == 2 && p.chapters[0].start == 0 && !strcmp(p.chapters[0].title, "Start") &&
       fabs(p.chapters[1].start - 1.5) < 0.01 && !strcmp(p.chapters[1].title, "Kill"));
+    // With no layers file, a clip's markers are its chapters, the title at 0 left out
+    ClipMark cm[4];
+    T(clip_marks(clip, cm, COUNT(cm)) == 1 && fabs(cm[0].at - 1.5) < 0.01 && cm[0].len == 0 && cm[0].colour == 0 &&
+      !strcmp(cm[0].name, "Kill"));
     T(!export_probe(path_join(root, L"none.mp4"), &p, err, sizeof err) && err[0]);
     // Frames from one scrub worker: a file it can't read fails that ask only
     static ScrubLink link;

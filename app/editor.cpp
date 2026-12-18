@@ -717,6 +717,19 @@ static void ed_update_link()
         log_line("editor: %s was edited: its link gets the new cut", ed.item.name);
 }
 
+// A marker as an export carries it: where it is in the video and how long it runs (0 for a moment), its colour (an
+// index into MARKER_COLOURS) and its name
+struct ClipMark {
+    f64  at, len;
+    u8   colour;
+    char name[256];
+};
+
+static i32 clip_marks(const Path &video, ClipMark *out, i32 cap);
+// The open clip's markers (clip_marks), read when it opens: the timeline shows them on its ruler
+static ClipMark g_ed_marks[256];
+static i32      g_ed_mark_n;
+
 static void editor_open(const LibItem &item)
 {
     Editor &ed = g_app.editor;
@@ -730,6 +743,7 @@ static void editor_open(const LibItem &item)
     ed.pending_job = 0;
     ed.item = item;
     ed.path = lib_item_path(item);
+    g_ed_mark_n = clip_marks(ed.path, g_ed_marks, COUNT(g_ed_marks));
     edit_read(lib_edit_path(item), &ed.edit);
     ed.at_open = ed.edit;
     ed.dirty = false;
@@ -770,7 +784,7 @@ static void editor_open(const LibItem &item)
     ed.wave = wave_open(ed.path, lib_wave_path(item), item.info.duration, item.info.track_count, tracks, n,
                         g_app.config.wave_ms);
     g_app.ui.screen = SCREEN_EDITOR;
-    log_line("editor: %s", item.name);
+    log_line("editor: %s, %d markers", item.name, g_ed_mark_n);
     ui_wake();
 }
 
@@ -2380,6 +2394,39 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
             dl->AddRectFilled(ImVec2(x, video_y + video_h), ImVec2(x + kit_px(1), lanes_y1), col32(COL_TEXT, 0.12f));
         }
     }
+    // The clip's markers on the ruler, over the in and out, as the Timeline shows them: a diamond in the marker's
+    // colour, a ranged one with a see-through band to its end; the one under the mouse is bigger, with its line down
+    // the strip and its name
+    {
+        dl->PushClipRect(ImVec2(bx0, ruler_y), ImVec2(bx1, video_y + video_h), true);
+        f32 r0 = kit_px(4.5f);
+        i32 hot = -1;
+        for (i32 i = 0; i < g_ed_mark_n; i++) {
+            f32 x = x_of(g_ed_marks[i].at);
+            if (over && fabsf(mx - x) <= r0 + kit_px(2) && my >= ruler_y && my < video_y) hot = i;
+        }
+        for (i32 i = 0; i < g_ed_mark_n; i++) {
+            const ClipMark &mk = g_ed_marks[i];
+            u32 rgb = MARKER_COLOURS[mk.colour < COUNT(MARKER_COLOURS) ? mk.colour : 0].rgb;
+            f32 x = floorf(x_of(mk.at)) + 0.5f, r = i == hot ? kit_px(5.5f) : r0;
+            f32 cy = ruler_y + ruler_h - r - kit_px(1);
+            if (mk.len > 0) {
+                f32 xb = ImMin(x_of(mk.at + mk.len), bx1), xa = ImMax(x, bx0);
+                if (xb - xa >= 1) dl->AddRectFilled(ImVec2(xa, cy - r0), ImVec2(xb, cy + r0), col32(rgb, 0.3f), r0);
+            }
+            if (i == hot) dl->AddLine(ImVec2(x, video_y), ImVec2(x, video_y + video_h), col32(rgb, 0.8f), kit_px(1));
+            ImVec2 d[4] = {ImVec2(x, cy - r), ImVec2(x + r, cy), ImVec2(x, cy + r), ImVec2(x - r, cy)};
+            dl->AddConvexPolyFilled(d, 4, col32(rgb));
+        }
+        dl->PopClipRect();
+        if (hot >= 0) {
+            const ClipMark &mk = g_ed_marks[hot];
+            ImGui::PushFont(g_font_small);
+            u32 rgb = MARKER_COLOURS[mk.colour < COUNT(MARKER_COLOURS) ? mk.colour : 0].rgb;
+            wa_pill(dl, x_of(mk.at), video_y + kit_px(2), bx0, bx1, mk.name, col32(rgb, 0.9f), col32(0x000000));
+            ImGui::PopFont();
+        }
+    }
     play_u = ed_play_u();
     f32 px = xu_of(play_u);
     if (px >= bx0 - 1 && px <= bx1 + 1) wa_draw_playhead(dl, px, video_y, lanes_y1);
@@ -2497,24 +2544,35 @@ static void ed_raw_shares(const RawView *v, i32 n, f32 w)
 // Each sound track is one track of its own, a stereo one a single two-channel clip, named as its Timeline row is and
 // coloured as its kind (track_look). The clip's markers (clip_marks) are the sequence's, a ranged one with its length.
 
-// A marker as an export carries it: where it is in the video and how long it runs (0 for a moment), its colour (an
-// index into MARKER_COLOURS) and its name
-struct ClipMark {
-    f64  at, len;
-    u8   colour;
-    char name[256];
-};
+// The markers an MP4 carries as chapters: each chapter but the clip's own at 0 (its title, chapters_text's lead), as
+// a moment in the first colour, since chapters keep no colour. A marker at the very start is taken for that one.
+static i32 chapter_marks(const Path &video, ClipMark *out, i32 cap)
+{
+    static MediaProbe p;
+    char err[256];
+    if (!media_probe(video, &p, err, sizeof err)) return 0;
+    i32 n = 0;
+    for (i32 i = 0; i < p.chapter_count && n < cap; i++) {
+        if (i == 0 && p.chapters[i].start <= 0) continue;
+        ClipMark &m = out[n++];
+        m = {p.chapters[i].start, 0, 0};
+        str_set(m.name, p.chapters[i].title[0] ? p.chapters[i].title : "Marker");
+    }
+    return n;
+}
 
 // A clip's markers in the video's time, in order: the buffer's markers in it and those added after it was saved,
 // placed by its layers file's pieces, and the stretches of its Spans layers (the Front window's left out) as ranged
-// markers. Markers kept on this PC only are left out. How many; none without a layers file.
+// markers. Markers kept on this PC only are left out. With none of those (no layers file, or the buffer's markers
+// gone by), the ones its MP4 carries as chapters (chapter_marks). How many.
 static i32 clip_marks(const Path &video, ClipMark *out, i32 cap)
 {
     Path file = layers_video_path(g_app.config.save_dir, video);
     static Piece pieces[512];
     static Marker marks[1024];
     i32 np = 0, nm = 0, n = 0;
-    if (!layers_file_marks(file, pieces, COUNT(pieces), &np, marks, COUNT(marks), &nm)) return 0;
+    if (!layers_file_marks(file, pieces, COUNT(pieces), &np, marks, COUNT(marks), &nm))
+        return chapter_marks(video, out, cap);
     for (i32 p = 0; p < np && nm < COUNT(marks); p++)
         nm += markers_in(pieces[p].start_us, pieces[p].end_us, marks + nm, COUNT(marks) - nm);
     for (i32 i = 0; i < nm && n < cap; i++) {
@@ -2541,6 +2599,7 @@ static i32 clip_marks(const Path &video, ClipMark *out, i32 cap)
         }
         layer_set_free(&set);
     }
+    if (!n) return chapter_marks(video, out, cap);
     for (i32 i = 1; i < n; i++)
         for (i32 j = i; j > 0 && out[j - 1].at > out[j].at; j--) {
             ClipMark m = out[j];
