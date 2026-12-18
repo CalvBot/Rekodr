@@ -6035,18 +6035,19 @@ static void lib_view_ease(f32 pw, f32 ph)
 
 static TrackKind ed_track_kind(const MediaInfo &m, i32 slot); // editor.cpp
 
-// What plays for the ticked tracks in `mask` (one bit per audio track, 0 = all ticked). The file's own tracks come
-// after its Mix when it has one: with all of them ticked the Mix plays (-1), else the ticked ones go in `out` and
-// their count comes back.
-static i32 lib_sound_plan(bool has_mix, i32 tracks, u32 mask, i32 *out)
+// What plays for the ticked tracks in `mask` (one bit per audio track; 0 = as it opens: all ticked but those in
+// `off`, the tracks no Mix holds, a raw mic). The file's own tracks come after its Mix when it has one: with just
+// the tracks the Mix holds ticked the Mix plays (-1), else the ticked ones go in `out` and their count comes back.
+static i32 lib_sound_plan(bool has_mix, i32 tracks, u32 mask, u32 off, i32 *out)
 {
     i32 n = 0;
-    bool all = true;
+    bool mix = has_mix;
     for (i32 t = has_mix ? 1 : 0; t < tracks && t < MEDIA_MAX_TRACKS; t++) {
-        if (!mask || mask >> t & 1) out[n++] = t;
-        else all = false;
+        bool held = !(off >> t & 1), on = mask ? (mask >> t & 1) != 0 : held;
+        if (on) out[n++] = t;
+        if (on != held) mix = false;
     }
-    return has_mix && all ? -1 : n;
+    return mix ? -1 : n;
 }
 
 // Whether a saved track's title is app `a`'s: the name it is shown by, the one Options gives it, its File
@@ -6492,23 +6493,27 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
     f32 right_w = sound_w + (sound_w > 0 ? kit_px(12) : 0) + fh + vol_w;
     f32 x = x0 + full_w - right_w;
     bool tracks_changed = false;
-    if (real > 1) { // which of the file's tracks are heard: all of them is its Mix
+    // A raw mic is in no Mix: listed, off until it's ticked
+    u32 off = 0;
+    for (i32 t = first_real; t < tracks && t < MEDIA_MAX_TRACKS; t++)
+        if (has_mix && media_kind(mi, t) == 'r') off |= 1u << t;
+    if (real > 1) { // which of the file's tracks are heard: as it opens (all but a raw mic) is its Mix
         ImGui::SetCursorScreenPos(ImVec2(x, y));
         u32 all = 0;
         i32 on = 0, one = -1;
-        for (i32 t = first_real; t < tracks && t < MEDIA_MAX_TRACKS; t++) {
-            all |= 1u << t;
-            if (!p.sound_mask || p.sound_mask >> t & 1) {
+        for (i32 t = first_real; t < tracks && t < MEDIA_MAX_TRACKS; t++) all |= 1u << t;
+        u32 shown = p.sound_mask ? p.sound_mask : all & ~off;
+        for (i32 t = first_real; t < tracks && t < MEDIA_MAX_TRACKS; t++)
+            if (shown >> t & 1) {
                 on++;
                 one = t;
             }
-        }
         char cur[64];
-        if (on >= real) snprintf(cur, sizeof cur, "All tracks");
+        if (!p.sound_mask || on >= real) snprintf(cur, sizeof cur, "All tracks");
         else if (on > 1) snprintf(cur, sizeof cur, "%d tracks", on);
         else if (one >= 0 && one < mi.track_count) snprintf(cur, sizeof cur, "%s", mi.tracks[one]);
         else snprintf(cur, sizeof cur, "Track %d", one + 1);
-        if (lib_pill("##sound", cur, sound_w, on < real) || g_lib_sound_show) ImGui::OpenPopup("sound");
+        if (lib_pill("##sound", cur, sound_w, p.sound_mask && on < real) || g_lib_sound_show) ImGui::OpenPopup("sound");
         g_lib_sound_show = false;
         ImGui::SetNextWindowPos(ImVec2(x + sound_w, y - kit_px(6)), 0, ImVec2(1, 1)); // above it, right-aligned
         kit_popup_style_push(8);
@@ -6519,11 +6524,11 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
                 char name[48];
                 if (t < mi.track_count) snprintf(name, sizeof name, "%s", mi.tracks[t]);
                 else snprintf(name, sizeof name, "Track %d", t + 1);
-                u32 m = p.sound_mask ? p.sound_mask : all;
+                u32 m = p.sound_mask ? p.sound_mask : all & ~off;
                 if (!lib_track_row(t, name, ed_track_kind(mi, t), m >> t & 1, kit_px(240))) continue;
                 m ^= 1u << t;
                 if (m & all) { // at least one stays on
-                    p.sound_mask = (m & all) == all ? 0 : m & all;
+                    p.sound_mask = (m & all) == (all & ~off) ? 0 : m & all;
                     tracks_changed = true;
                 }
             }
@@ -6538,7 +6543,7 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
     if (p.loaded && (tracks_changed || vol_changed || g_lib_sound_gen != p.gen || g_lib_volume_gen != p.gen)) {
         // The Mix, or the tracks picked, each at the volume
         i32 list[MEDIA_MAX_TRACKS];
-        i32 n = lib_sound_plan(has_mix, tracks, p.sound_mask, list);
+        i32 n = lib_sound_plan(has_mix, tracks, p.sound_mask, off, list);
         if (n <= 0) list[0] = 0, n = 1;
         f32 v = play_volume(), g[MEDIA_MAX_TRACKS] = {};
         g_lib_volume_heard = v;

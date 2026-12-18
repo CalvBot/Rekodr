@@ -281,17 +281,23 @@ TEST(test_unique_keys)
     T(lib_key_unique(seen, 42 + LIB_MAX_ITEMS * 2, "Same slot") == 42 + LIB_MAX_ITEMS * 2);
 }
 
-// The player's sound menu: all of a file's tracks ticked plays its Mix, any fewer plays the ticked ones.
+// The player's sound menu: the tracks a file's Mix holds ticked plays its Mix, any other choice plays the ticked
+// ones. A raw mic (in no Mix) is off as it opens.
 TEST(test_sound_plan)
 {
     i32 out[MEDIA_MAX_TRACKS];
-    T(lib_sound_plan(true, 4, 0, out) == -1);                          // Mix + 3, all ticked: the Mix
-    T(lib_sound_plan(true, 4, 0xe, out) == -1);                        // every bit set is the same
-    T(lib_sound_plan(true, 4, 0xa, out) == 2 && out[0] == 1 && out[1] == 3); // two of three
-    T(lib_sound_plan(true, 4, 0x4, out) == 1 && out[0] == 2);          // one
-    T(lib_sound_plan(false, 3, 0, out) == 3 && out[0] == 0 && out[2] == 2); // no Mix: all of them, each
-    T(lib_sound_plan(false, 3, 0x2, out) == 1 && out[0] == 1);
-    T(lib_sound_plan(false, 1, 0, out) == 1 && out[0] == 0);           // one track
+    T(lib_sound_plan(true, 4, 0, 0, out) == -1);                          // Mix + 3, all ticked: the Mix
+    T(lib_sound_plan(true, 4, 0xe, 0, out) == -1);                        // every bit set is the same
+    T(lib_sound_plan(true, 4, 0xa, 0, out) == 2 && out[0] == 1 && out[1] == 3); // two of three
+    T(lib_sound_plan(true, 4, 0x4, 0, out) == 1 && out[0] == 2);          // one
+    T(lib_sound_plan(false, 3, 0, 0, out) == 3 && out[0] == 0 && out[2] == 2); // no Mix: all of them, each
+    T(lib_sound_plan(false, 3, 0x2, 0, out) == 1 && out[0] == 1);
+    T(lib_sound_plan(false, 1, 0, 0, out) == 1 && out[0] == 0);           // one track
+    // Mix, Mic, Mic (raw), a game: as it opens the Mix; the raw mic ticked too, each ticked track
+    T(lib_sound_plan(true, 4, 0, 0x4, out) == -1);
+    T(lib_sound_plan(true, 4, 0xa, 0x4, out) == -1);                      // the same as it opens
+    T(lib_sound_plan(true, 4, 0xe, 0x4, out) == 3 && out[1] == 2);
+    T(lib_sound_plan(true, 4, 0x4, 0x4, out) == 1 && out[0] == 2);        // the raw mic alone
 }
 
 // A test copy records video only when its settings say test_record = true, and sound never: it opens no audio
