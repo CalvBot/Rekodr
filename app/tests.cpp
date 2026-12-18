@@ -118,14 +118,15 @@ TEST(test_window_title)
 // Each export's media URL form, which the Projects rewrite matches as written
 TEST(test_media_url)
 {
-    char u[256];
-    const char *p = "C:\\Clips\\a b&c\xc3\xa9.mp4";
+    char u[256], p[64], raw[64]; // e-acute from a wide string: the sources are ASCII
+    wide_to_utf8(L"C:\\Clips\\a b&c\x00e9.mp4", p, sizeof p);
+    wide_to_utf8(L"file:///C:/Clips/a b&c\x00e9.mp4", raw, sizeof raw);
     media_url(p, MU_FCP7, u, sizeof u);
     T(!strcmp(u, "file://localhost/C:/Clips/a%20b%26c%C3%A9.mp4"));
     media_url(p, MU_FCPXML, u, sizeof u);
     T(!strcmp(u, "file:///C:/Clips/a%20b%26c%C3%A9.mp4"));
     media_url(p, MU_OTIO, u, sizeof u);
-    T(!strcmp(u, "file:///C:/Clips/a b&c\xc3\xa9.mp4"));
+    T(!strcmp(u, raw));
     media_url(p, MU_FCPXML, u, 22);
     T(!strcmp(u, "file:///C:/Clips/a%20"));
 }
