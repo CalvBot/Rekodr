@@ -625,6 +625,18 @@ static const Command COMMANDS[] = {
              }
          log_line("library: test delete of %s: not in the Library", arg);
      }},
+#ifndef REKODR_RELEASE
+    // A test copy of a dev build only: hang-main <seconds> holds the main thread busy that long (at most 10 minutes),
+    // for the watchdog's restart (diag_watch_step) to be tried. A release build doesn't have it.
+    {"hang-main", true,
+     [](const char *, char *arg) {
+         if (!is_test_copy()) return;
+         i64 s = atoll(arg);
+         if (s <= 0 || s > 600) return;
+         log_line("main: test hang for %lld s", s);
+         for (u64 end = GetTickCount64() + (u64)s * 1000; GetTickCount64() < end;) Sleep(100);
+     }},
+#endif
     {"quit", false,
      [](const char *, char *) {
          log_line("main: told to quit");
