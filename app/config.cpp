@@ -1845,7 +1845,9 @@ static void config_write(const Config &c, FILE *f)
 // Writes settings.txt (through a temp file, so a crash mid-write never leaves half a file).
 // The settings that changed between two settings.txt texts, one line each in the normal log: "settings: key = value"
 // for a line that's new, "settings: removed <line>" for one gone whose key has no new line (a hotkey, an app). A
-// key's value isn't logged (sgdb_key, r2_access_key): only that it changed. Over 20 at once are only counted.
+// secret's value (setup_secret: keys, tokens, the Cloudflare account) isn't logged, only that it changed. Over 20 at
+// once are only counted.
+static bool setup_secret(const char *key); // setupcode.cpp
 static void config_log_changes(const char *was, const char *now)
 {
     struct Line {
@@ -1896,9 +1898,9 @@ static void config_log_changes(const char *was, const char *now)
         return;
     }
     each([&](Line l, bool added) {
-        i32 k = key_len(l);
-        if (k >= 4 && !memcmp(l.s + k - 4, "_key", 4))
-            log_line("settings: %.*s %s", k, l.s, added ? "changed" : "removed");
+        char key[64];
+        snprintf(key, sizeof key, "%.*s", key_len(l), l.s);
+        if (setup_secret(key)) log_line("settings: %s %s", key, added ? "changed" : "removed");
         else if (added) log_line("settings: %.*s", l.n, l.s);
         else log_line("settings: removed %.*s", l.n, l.s);
     });

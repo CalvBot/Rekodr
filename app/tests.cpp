@@ -6261,8 +6261,9 @@ TEST(test_log_queue)
     DeleteFileW(path);
 }
 
-// A setting changed reaches the normal log with its new value, a key only as changed or removed, a hotkey taken away
-// as removed; the first save (no file before) and a save that changes nothing log nothing
+// A setting changed reaches the normal log with its new value, a hotkey taken away as removed; every secret
+// (setup_secret) only as changed or removed, never its value; the first save (no file before) and a save that
+// changes nothing log nothing
 TEST(test_settings_logged)
 {
     static Paths paths;
@@ -6282,23 +6283,43 @@ TEST(test_settings_logged)
     T(config_save(c, paths));
     T(config_save(c, paths));
     c.fps = c.fps == 144 ? 120 : 144;
-    str_set(c.sgdb_key, "test-not-a-real-key-123");
     T(c.hotkey_count == 1);
     c.hotkey_count = 0; // its line goes, "hotkeys = none" comes
     T(config_save(c, paths));
-    c.sgdb_key[0] = 0;
+    for (i32 i = 0; i < COUNT(SETUP_SECRET); i++) { // each secret set, then emptied
+        char v[48];
+        snprintf(v, sizeof v, "https://secret-test-%d.example", i);
+        config_set(&c, SETUP_SECRET[i], v);
+    }
+    T(config_save(c, paths));
+    for (const char *k : SETUP_SECRET) { // emptied (one, r2_bucket, keeps its value then)
+        char v[1] = "";
+        config_set(&c, k, v);
+    }
     T(config_save(c, paths));
     log_flush();
     g_log_path[0] = 0;
     g_dev = dev;
     char *text = read_file(log, 0), want[64];
     snprintf(want, sizeof want, "] settings: fps = %d\r", c.fps);
+    T(text && strstr(text, want) && strstr(text, "] settings: removed hotkey = ") &&
+      strstr(text, "] settings: hotkeys = none") && !strstr(text, "secret-test-"));
+    for (const char *k : SETUP_SECRET) {
+        snprintf(want, sizeof want, "] settings: %s changed\r", k);
+        T(text && strstr(text, want));
+    }
+    // No line shows a secret's value; each change is one line
     i32 lines = 0;
-    for (const char *p = text; p && (p = strstr(p, "] settings: ")) != 0; p++) lines++;
-    T(text && strstr(text, want) && strstr(text, "] settings: sgdb_key changed") &&
-      strstr(text, "] settings: sgdb_key removed") && !strstr(text, "not-a-real-key"));
-    T(text && strstr(text, "] settings: removed hotkey = ") && strstr(text, "] settings: hotkeys = none"));
-    T(lines == 5);
+    for (const char *p = text; p && (p = strstr(p, "] settings: ")) != 0; lines++) {
+        p += strlen("] settings: ");
+        if (starts_with(p, "removed ")) p += strlen("removed ");
+        char key[64] = "";
+        i32 n = 0;
+        while (p[n] && p[n] != ' ' && p[n] != '\r' && n < (i32)sizeof key - 1) key[n] = p[n], n++;
+        key[n] = 0;
+        T(!setup_secret(key) || starts_with(p + n, " changed\r") || starts_with(p + n, " removed\r"));
+    }
+    T(lines >= 3 + COUNT(SETUP_SECRET) && lines <= 3 + 2 * COUNT(SETUP_SECRET));
     free(text);
     DeleteFileW(log);
     DeleteFileW(paths.settings.s);
