@@ -2340,6 +2340,8 @@ static bool gpu_texture_bgra(i32 w, i32 h, ID3D11Texture2D **tex, ID3D11ShaderRe
 #include "sessions.cpp"
 #include "play.cpp"
 #include "player.cpp"
+#include "clipfile.cpp"
+#include "recycle.cpp"
 #include "library.cpp"
 #include "wave.cpp"
 #include "workarea.cpp"

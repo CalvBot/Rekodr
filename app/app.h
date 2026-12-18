@@ -659,6 +659,8 @@ struct MediaInfo {
     // m the mic, e another mic (Config.primary_mic's other), r a mic as recorded, g a game, c chat, a an app. ""
     // when the file doesn't say.
     char kinds[MEDIA_MAX_TRACKS + 1];
+    u32  ids[MEDIA_MAX_TRACKS];        // each track's source ID, from the comment's "ids=" (save.cpp track_source_id):
+                                       // 0 for the Mix, and all 0 when the file doesn't say
     u8   channels[MEDIA_MAX_TRACKS];   // and channel counts: 1 for a mono Mic or chat, 2 for the rest
     char game[64];                     // what it's of: the tagged game, GAME_DESKTOP or GAME_NOT_OURS
     i32  cam_w, cam_h;                 // the webcam stream's size (CAM_STREAM_TITLE); 0 when there's none

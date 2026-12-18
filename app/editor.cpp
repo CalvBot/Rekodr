@@ -42,9 +42,9 @@ static void edit_write_layers(FILE *f, const EditRecord &e)
     for (i32 i = 0; i < e.layer_on_count; i++) fprintf(f, "layer = %s\n", e.layer_on[i]);
 }
 
-// An edit file (.rkdr) is plain text: its first line names the format and its version, EDIT_FORMAT, then a
-// "key = value" line for each piece, key, volume and item (edit_write).
-static const char EDIT_FORMAT[] = "rkdr 1";
+// An edit is kept in the clip's file (clipfile.cpp), plain text: its first line names the format and its version,
+// EDIT_FORMAT, then a "key = value" line for each piece, key, volume and item (edit_write), beside the notes.
+static const char *const EDIT_FORMAT = CLIP_FORMAT;
 
 // Reads `file` into e. A file whose first line isn't EDIT_FORMAT gives an empty edit, unless `bare` (a file from
 // before the format had a name, which edit_files_migrate reads once).
@@ -53,7 +53,7 @@ static void edit_parse(const Path &file, EditRecord *e, bool bare)
     *e = {};
     FILE *f = _wfopen(file.s, L"rb");
     if (!f) return;
-    char line[256];
+    static thread_local char line[16 * 1024]; // a note's line (a comment) can be long
     if (!bare) {
         if (!fgets(line, sizeof line, f) || strcmp(trim(line), EDIT_FORMAT)) {
             log_line("editor: an edit file isn't %s: left as it is", EDIT_FORMAT);
@@ -66,6 +66,7 @@ static void edit_parse(const Path &file, EditRecord *e, bool bare)
         if (!eq) continue;
         *eq = 0;
         char *k = trim(line), *v = trim(eq + 1);
+        if (clipfile_note_key(k, strlen(k))) continue; // the notes' (clipfile.cpp)
         if (!strcmp(k, "height")) {
             e->height = save_h_valid(atoi(v));
         } else if (!strcmp(k, "mode")) {
@@ -174,10 +175,25 @@ static void edit_parse(const Path &file, EditRecord *e, bool bare)
 
 static void edit_read(const Path &file, EditRecord *e) { edit_parse(file, e, false); }
 
+// Writes the edit into the clip's file, its notes kept as they are (clipfile.cpp). A default edit leaves the notes
+// alone, and no file when there are none.
+static void edit_write_body(const Path &file, const EditRecord &e);
 static void edit_write(const Path &file, const EditRecord &e)
 {
-    if (edit_is_default(e)) { // nothing to remember
-        DeleteFileW(file.s);
+    AcquireSRWLockExclusive(&g_clipfile_lock);
+    edit_write_body(file, e);
+    ReleaseSRWLockExclusive(&g_clipfile_lock);
+}
+
+static void edit_write_body(const Path &file, const EditRecord &e)
+{
+    static char notes[64 * 1024];
+    if (!clipfile_read_part(file, true, notes, sizeof notes)) {
+        log_line("editor: the clip's notes are too long to keep: the edit isn't written");
+        return;
+    }
+    if (edit_is_default(e)) { // nothing to remember but the notes
+        clipfile_write(file, notes, "");
         return;
     }
     Path dir = file;
@@ -191,7 +207,7 @@ static void edit_write(const Path &file, const EditRecord &e)
         log_line("editor: couldn't write the edit");
         return;
     }
-    fprintf(f, "%s\n", EDIT_FORMAT);
+    fprintf(f, "%s\n%s", EDIT_FORMAT, notes);
     if (e.mode == EDIT_ADVANCED) {
         fprintf(f, "mode = advanced\n"
                    "# Rekodr edit, Advanced: items (id track start from to link, then fade in, fade out and crossfade\n"

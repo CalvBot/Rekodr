@@ -128,6 +128,27 @@ static char track_kind_letter(const Track &t)
     return t.raw ? 'r' : t.extra ? 'e' : t.mic ? 'm' : t.chat ? 'c' : t.game ? 'g' : 'a';
 }
 
+// A track's source ID (MediaInfo.ids): the same for a source in every save, so tracks of one source can be matched
+// across files. A hash of what it records: an app's exe, an input's device, a mic as recorded apart from the mic.
+// Never 0, which the Mix has.
+static u32 track_source_id(const Track &t)
+{
+    char what[200];
+    snprintf(what, sizeof what, "%s:%s", t.raw ? "raw" : t.mic || t.input ? "in" : "app", t.exe[0] ? t.exe : t.title);
+    for (char *c = what; *c; c++) *c = (char)tolower((u8)*c);
+    u64 h = fnv64(what, strlen(what));
+    u32 id = (u32)(h ^ h >> 32);
+    return id ? id : 1;
+}
+
+// The ids part of a Rekodr file's comment: "0,<hex>,..." a track each, in `out`
+static void ids_text(const u32 *ids, i32 n, char *out, i32 cap)
+{
+    i32 k = 0;
+    out[0] = 0;
+    for (i32 i = 0; i < n && k < cap; i++) k += snprintf(out + k, cap - k, "%s%x", i ? "," : "", ids[i]);
+}
+
 struct SavePart { i64 from, to, delay; }; // one stretch of a stream used in one piece: us into the stream, delay
 
 struct SaveWork {
@@ -1878,11 +1899,15 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         media_meta(&j, "genre", "%s", game);
         media_meta(&j, "description", "%s", names[0] ? names : GAME_DESKTOP);
         char kinds[MEDIA_MAX_TRACKS + 2] = "x"; // the Mix, then each track
+        u32 ids[MEDIA_MAX_TRACKS + 1] = {};      // and their source IDs, the Mix's 0
         for (i32 i = 0; i < own_tracks && i + 1 < (i32)sizeof kinds - 1; i++) {
             kinds[i + 1] = track_kind_letter(w->tracks[i]);
             kinds[i + 2] = 0;
+            ids[i + 1] = track_source_id(w->tracks[i]);
         }
-        media_meta(&j, "comment", "rekodr; games=%s; kinds=%s", exes, kinds);
+        char id_list[MEDIA_MAX_TRACKS * 9 + 8];
+        ids_text(ids, (i32)strlen(kinds), id_list, sizeof id_list);
+        media_meta(&j, "comment", "rekodr; games=%s; kinds=%s; ids=%s", exes, kinds, id_list);
         j.faststart = true;
         str_set(j.out_format, "mp4");
         j.out_path = part_path;
@@ -2124,18 +2149,21 @@ static bool track_is_spare(const MediaInfo &m, i32 t)
     return edit_has_mix(m) && (k == 'r' || k == 'e');
 }
 
-// A Rekodr file's comment with its kinds part saying `kinds` (none when it's ""), for an edit whose sound streams
-// aren't the source's
-static void comment_with_kinds(const char *comment, const char *kinds, char *out, i32 cap)
+// A Rekodr file's comment with its kinds and ids parts saying `kinds` and `ids` (none when kinds is ""), for an
+// edit whose sound streams aren't the source's. ids is left out when it's "".
+static void comment_with_kinds(const char *comment, const char *kinds, const char *ids, char *out, i32 cap)
 {
     snprintf(out, cap, "%s", comment);
-    if (char *k = strstr(out, "; kinds=")) {
-        const char *rest = strchr(k + 2, ';');
-        memmove(k, rest ? rest : k + strlen(k), strlen(rest ? rest : k + strlen(k)) + 1);
-    }
+    for (const char *part : {"; kinds=", "; ids="})
+        if (char *k = strstr(out, part)) {
+            const char *rest = strchr(k + 2, ';');
+            memmove(k, rest ? rest : k + strlen(k), strlen(rest ? rest : k + strlen(k)) + 1);
+        }
     if (kinds[0] && starts_with(out, "rekodr")) {
         size_t n = strlen(out);
         snprintf(out + n, cap - n, "; kinds=%s", kinds);
+        n = strlen(out);
+        if (ids[0]) snprintf(out + n, cap - n, "; ids=%s", ids);
     }
 }
 
@@ -3812,34 +3840,39 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         char label[16];
         // The kinds of the sound streams put out, as the source says them (none when it doesn't)
         char kinds[MEDIA_MAX_TRACKS + 2] = "";
+        u32 ids[MEDIA_MAX_TRACKS + 1] = {};
         i32 nk = 0;
-        auto kind = [&](char k) {
-            if (nk < MEDIA_MAX_TRACKS + 1) kinds[nk++] = k ? k : 'a', kinds[nk] = 0;
+        bool have_ids = false;
+        for (i32 t = 0; t < m.track_count; t++) have_ids |= m.ids[t] != 0;
+        auto kind = [&](char k, i32 t) { // t: the source's track, -1 for a Mix made here
+            if (nk >= MEDIA_MAX_TRACKS + 1) return;
+            ids[nk] = t >= 0 && t < MEDIA_MAX_TRACKS ? m.ids[t] : 0;
+            kinds[nk++] = k ? k : 'a', kinds[nk] = 0;
         };
         if (seq) {
             for (i32 s = 0; s < ns; s++) {
                 snprintf(label, sizeof label, "o%d", s);
                 edit_audio_out(&mj, s == 0 && loud_from ? "loud" : label, akbps ? akbps : 192,
                                streams[s] < 0 ? "Mix" : m.tracks[streams[s]], s == 0);
-                kind(streams[s] < 0 ? 'x' : media_kind(m, streams[s]));
+                kind(streams[s] < 0 ? 'x' : media_kind(m, streams[s]), streams[s]);
             }
         } else if (mixed) {
-            if (mix) edit_audio_out(&mj, loud_from ? "loud" : "a", akbps ? akbps : 192, 0, true), kind('x');
+            if (mix) edit_audio_out(&mj, loud_from ? "loud" : "a", akbps ? akbps : 192, 0, true), kind('x', -1);
         } else if (!touched) {
             for (i32 t = 0; t < m.track_count && t < MEDIA_MAX_TRACKS; t++) { // as recorded; a sized link's at its rate
                 snprintf(label, sizeof label, "0:a:%d", t);
                 edit_audio_out(&mj, label, akbps, m.tracks[t], t == 0);
-                kind(media_kind(m, t));
+                kind(media_kind(m, t), t);
             }
         } else {
             // The rebuilt Mix first, then the original tracks as recorded (a Rekodr file's old Mix is dropped); a
             // sized link's all at its rate.
             edit_audio_out(&mj, "a", akbps ? akbps : 192, "Mix", true);
-            kind('x');
+            kind('x', -1);
             for (i32 t = edit_has_mix(m) ? 1 : 0; t < m.track_count && t < MEDIA_MAX_TRACKS; t++) {
                 snprintf(label, sizeof label, "0:a:%d", t);
                 edit_audio_out(&mj, label, akbps, m.tracks[t], false);
-                kind(media_kind(m, t));
+                kind(media_kind(m, t), t);
             }
         }
         if (!m.kinds[0]) kinds[0] = 0;
@@ -3850,8 +3883,9 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
             if (sp.title[0]) media_meta(&mj, "title", "%s", sp.title);
             if (sp.genre[0]) media_meta(&mj, "genre", "%s", filed ? m.game : sp.genre);
             if (sp.description[0]) media_meta(&mj, "description", "%s", sp.description);
-            char comment[sizeof sp.comment + 48];
-            comment_with_kinds(sp.comment, kinds, comment, sizeof comment);
+            char comment[sizeof sp.comment + 48 + MEDIA_MAX_TRACKS * 9], id_list[MEDIA_MAX_TRACKS * 9 + 8] = "";
+            if (have_ids) ids_text(ids, nk, id_list, sizeof id_list);
+            comment_with_kinds(sp.comment, kinds, id_list, comment, sizeof comment);
             if (comment[0]) media_meta(&mj, "comment", "%s", comment);
         }
         mj.faststart = true;

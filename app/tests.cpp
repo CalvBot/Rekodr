@@ -10277,13 +10277,15 @@ TEST(test_mic_tracks)
     m.kinds[0] = 0; // a file that doesn't say: nothing is spare
     T(!track_is_spare(m, 4) && !track_is_spare(m, 2));
 
-    // An edit's comment says the kinds of what it puts out
+    // An edit's comment says the kinds and source IDs of what it puts out
     char c[128];
-    comment_with_kinds("rekodr; games=a.exe; kinds=xmrgr", "xmg", c, sizeof c);
+    comment_with_kinds("rekodr; games=a.exe; kinds=xmrgr; ids=0,a,b,c,b", "xmg", "0,a,c", c, sizeof c);
+    T(!strcmp(c, "rekodr; games=a.exe; kinds=xmg; ids=0,a,c"));
+    comment_with_kinds("rekodr; games=a.exe; kinds=xmrgr; ids=0,a,b,c,b", "xmg", "", c, sizeof c);
     T(!strcmp(c, "rekodr; games=a.exe; kinds=xmg"));
-    comment_with_kinds("rekodr; games=a.exe; kinds=xmrgr", "", c, sizeof c);
+    comment_with_kinds("rekodr; games=a.exe; kinds=xmrgr", "", "", c, sizeof c);
     T(!strcmp(c, "rekodr; games=a.exe"));
-    comment_with_kinds("made elsewhere", "xm", c, sizeof c);
+    comment_with_kinds("made elsewhere", "xm", "0,1", c, sizeof c);
     T(!strcmp(c, "made elsewhere"));
 }
 
@@ -12499,7 +12501,8 @@ TEST(test_share_ready_edit)
     g_app.config.share_keep_days = keep_days;
 }
 
-// The library's side files (comments, tags, folders, favourites) are written whole or not at all.
+// A clip's file holds its notes beside its edit, written whole or not at all; the old lists move into the clips'
+// files, and a file follows its footage's rename outside Rekodr.
 // Names: a clip goes by its file name (a display name in names.txt is a session's alone), and another app's clip
 // isn't renamed
 TEST(test_lib_names)
@@ -12545,52 +12548,109 @@ TEST(test_lib_side_files)
     Paths keep = g_app.paths;
     swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-side-%lu", temp, GetCurrentProcessId());
     CreateDirectoryW(g_app.paths.config_dir.s, 0);
-    Path comments = path_join(g_app.paths.config_dir, L"comments.txt"), tags = path_join(g_app.paths.config_dir, L"tags.txt");
-    lib_comment_put(0x1234, "a.mp4", "line one\nback\\slash");
-    lib_tags_put(0x1234, "a.mp4", "ace,funny");
-    T(lib_comments_save() && lib_tags_save());
-    T(GetFileAttributesW(file_new_tmp(comments).s) == INVALID_FILE_ATTRIBUTES);
-    lib_comments_load();
-    lib_tags_load();
-    T(!strcmp(lib_comment(0x1234), "line one\nback\\slash") && !strcmp(lib_tags(0x1234), "ace,funny"));
-    // a save that can't write leaves the old file as it was
-    CreateDirectoryW(file_new_tmp(comments).s, 0);
-    lib_comment_put(0x1234, "a.mp4", "changed");
-    T(!lib_comments_save());
-    lib_comments_load();
-    T(!strcmp(lib_comment(0x1234), "line one\nback\\slash"));
-    RemoveDirectoryW(file_new_tmp(comments).s);
-    lib_comment_put(0x1234, "", "");
-    lib_tags_put(0x1234, "", "");
+    Path keep_save = g_app.config.save_dir;
+    g_app.config.save_dir = path_join(g_app.paths.config_dir, L"save");
+    Path data = save_data_dir(g_app.config.save_dir);
+    CreateDirectoryW(g_app.config.save_dir.s, 0);
+    CreateDirectoryW(data.s, 0);
+    char *text;
 
-    // A file deleted in the app takes its lines along; another file's stay
-    Path games = path_join(g_app.paths.config_dir, L"games.txt");
-    Path names = path_join(g_app.paths.config_dir, L"names.txt");
-    put_file(games, "1234 | Game | a\r\n5678 | Game | b\r\n");
-    put_file(names, "1234 | Name | a\r\n5678 | Name | b\r\n");
-    lib_comment_put(0x1234, "a.mp4", "gone");
-    lib_comment_put(0x5678, "b.mp4", "stays");
-    lib_tags_put(0x1234, "a.mp4", "gone");
-    lib_tags_put(0x5678, "b.mp4", "stays");
-    T(lib_comments_save() && lib_tags_save());
-    u64 deleted = 0x1234;
-    lib_notes_drop(&deleted, 1);
-    lib_comments_load();
-    lib_tags_load();
-    T(!lib_comment(0x1234)[0] && !strcmp(lib_comment(0x5678), "stays"));
-    T(!lib_tags(0x1234)[0] && !strcmp(lib_tags(0x5678), "stays"));
-    char *text = read_file(games.s, 0);
-    T(text && !strcmp(text, "5678 | Game | b\r\n"));
+    // A clip's file: notes and edit side by side, each writer keeping the other's lines
+    Path f = path_join(data, L"a.rkdr");
+    char esc[64];
+    clipfile_escape("line one\nback\\slash", esc, sizeof esc);
+    const char *v = esc;
+    T(clipfile_set(f, "comment", &v, 1, "match = 1234\nmedia = 0,1a | a.mp4\n"));
+    const char *folders[] = {"clips | Best", "clips | Funny"};
+    T(clipfile_set(f, "folder", folders, 2));
+    static EditRecord e;
+    e = {};
+    e.pieces[0] = {1, 5};
+    e.piece_count = 1;
+    edit_write(f, e);
+    v = "ace,funny";
+    T(clipfile_set(f, "tags", &v, 1));
+    static ClipNotes c;
+    clipfile_read(f, &c);
+    T(c.there && c.match == 0x1234 && c.media_count == 1 && !strcmp(c.media, "0,1a | a.mp4"));
+    T(!strcmp(c.comment, "line one\nback\\slash") && !strcmp(c.tags, "ace,funny") && c.folder_count == 2 &&
+      !strcmp(c.folders[1], "clips | Funny"));
+    static EditRecord got;
+    edit_read(f, &got);
+    T(got.piece_count == 1 && got.pieces[0].from == 1 && got.pieces[0].to == 5);
+    e = {}; // an edit reset to nothing leaves the notes
+    edit_write(f, e);
+    clipfile_read(f, &c);
+    edit_read(f, &got);
+    T(c.there && c.folder_count == 2 && edit_is_default(got));
+    v = 0;
+    T(clipfile_set(f, "folder", &v, 0));
+    clipfile_read(f, &c);
+    T(c.folder_count == 0 && c.tags[0]);
+    // a write that can't finish leaves the old file as it was
+    CreateDirectoryW(file_new_tmp(f).s, 0);
+    v = "changed";
+    T(!clipfile_set(f, "tags", &v, 1));
+    clipfile_read(f, &c);
+    T(!strcmp(c.tags, "ace,funny"));
+    RemoveDirectoryW(file_new_tmp(f).s);
+    DeleteFileW(f.s);
+
+    // The notes Rekodr kept in lists before go into the clips' files the first time a scan sees each clip; the lines
+    // of clips not here stay, the folders' own lines go to Data\folders.txt
+    Path games = path_join(g_app.paths.config_dir, L"games.txt"), names = path_join(g_app.paths.config_dir, L"names.txt");
+    Path comments = path_join(g_app.paths.config_dir, L"comments.txt"), tags = path_join(g_app.paths.config_dir, L"tags.txt");
+    Path old_folders = path_join(g_app.paths.config_dir, L"folders.txt");
+    put_file(games, "1234 | Game | a\r\n9999 | Other | z\r\n");
+    put_file(names, "1234 | Grand final | a\r\n");
+    put_file(comments, "1234 | a | line one\\nback\\\\slash\r\n");
+    put_file(tags, "1234 | a | ace,funny\r\n");
+    put_file(old_folders, "folder | clips | Best\r\nfolder | sessions | Old\r\n1234 | clips | Best | a\r\n");
+    static LibItem items[2];
+    items[0] = {};
+    str_set(items[0].name, "a");
+    str_set(items[0].ext, ".mp4");
+    items[0].year = 2026;
+    items[0].key = 0x1234;
+    lib_notes_scan(g_app.config.save_dir, items, 1, 0);
+    clipfile_read(f, &c);
+    T(c.there && c.match == 0x1234 && !strcmp(c.media, "- | a.mp4") && !strcmp(c.game, "Game") &&
+      !strcmp(c.name, "Grand final") && !strcmp(c.comment, "line one\nback\\slash") && !strcmp(c.tags, "ace,funny") &&
+      c.folder_count == 1 && !strcmp(c.folders[0], "clips | Best"));
+    T(g_game_override_count == 1 && g_game_overrides[0].key == 0x1234 && g_name_count == 1);
+    T(g_lib_notes.count == 1 && g_lib_notes.list[0].key == 0x1234 && !strcmp(g_lib_notes.list[0].folders, "clips | Best\n"));
+    text = read_file(games.s, 0);
+    T(text && !strcmp(text, "9999 | Other | z\r\n"));
     free(text);
-    text = read_file(names.s, 0);
-    T(text && !strcmp(text, "5678 | Name | b\r\n"));
+    T(!path_exists(names.s) && !path_exists(comments.s) && !path_exists(tags.s) && !path_exists(old_folders.s));
+    text = read_file(path_join(data, L"folders.txt").s, 0);
+    T(text && !strcmp(text, "folder | clips | Best\r\nfolder | sessions | Old\r\n"));
     free(text);
-    lib_comment_put(0x5678, "", "");
-    lib_tags_put(0x5678, "", "");
+
+    // Footage renamed outside Rekodr: its file and the ones beside it follow, found by the footage's key
+    put_file(path_join(data, L"a.wave"), "w");
+    str_set(items[0].name, "b");
+    lib_notes_scan(g_app.config.save_dir, items, 1, 0);
+    Path fb = path_join(data, L"b.rkdr");
+    clipfile_read(fb, &c);
+    T(c.there && !strcmp(c.game, "Game") && !path_exists(f.s) && path_exists(path_join(data, L"b.wave").s));
+    T(!strcmp(c.media, "- | a.mp4")); // not probed yet: the media line follows once it is
+    items[0].probed = true;
+    items[0].info.track_count = 2;
+    items[0].info.ids[1] = 0x1a;
+    lib_notes_scan(g_app.config.save_dir, items, 1, 0);
+    clipfile_read(fb, &c);
+    T(!strcmp(c.media, "0,1a | b.mp4"));
+    lib_note_snaps_free(g_lib_notes.list, g_lib_notes.count);
+    g_lib_notes = {};
+    g_game_override_count = g_name_count = 0;
     DeleteFileW(games.s);
-    DeleteFileW(names.s);
-    DeleteFileW(comments.s);
-    DeleteFileW(tags.s);
+    DeleteFileW(fb.s);
+    DeleteFileW(path_join(data, L"b.wave").s);
+    DeleteFileW(path_join(data, L"folders.txt").s);
+    RemoveDirectoryW(data.s);
+    RemoveDirectoryW(g_app.config.save_dir.s);
+    g_app.config.save_dir = keep_save;
     // custom_games.txt the same way: written whole, and a write that can't finish leaves the old one
     Path custom = path_join(g_app.paths.config_dir, L"custom_games.txt");
     game_set_custom("Rekodr Test Game", true);
@@ -12608,6 +12668,64 @@ TEST(test_lib_side_files)
     DeleteFileW(custom.s);
     RemoveDirectoryW(g_app.paths.config_dir.s);
     g_app.paths = keep;
+}
+
+// The Recycle Bin, made up in a folder of the test's own: a file comes back to where it was from its $R file, its $I
+// file goes; only the newest one from that place that went after the delete began; a clip's file only for its own
+// footage; nothing over a file that's there again. The undo list keeps the newest 10 deletes.
+TEST(test_recycle_restore)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-bin-%lu", temp, GetCurrentProcessId());
+    install_delete_now(root.s);
+    Path bin = path_join(root, L"bin"), place = path_join(root, L"Data");
+    CreateDirectoryW(root.s, 0);
+    CreateDirectoryW(bin.s, 0);
+    Path original = path_join(place, L"a.rkdr");
+    // A $I file as Windows writes it (version 2) and its $R file
+    auto binned = [&](const wchar_t *id, const Path &from, i64 when_us, const char *text) {
+        wchar_t name[64];
+        swprintf(name, COUNT(name), L"$I%s.rkdr", id);
+        BYTE buf[28 + 2 * MAX_PATH] = {};
+        i64 version = 2, size = (i64)strlen(text);
+        u64 ft = (u64)(when_us * 10) + 116444736000000000ull;
+        u32 n = (u32)wcslen(from.s) + 1;
+        memcpy(buf, &version, 8);
+        memcpy(buf + 8, &size, 8);
+        memcpy(buf + 16, &ft, 8);
+        memcpy(buf + 24, &n, 4);
+        memcpy(buf + 28, from.s, 2 * n);
+        FILE *f = _wfopen(path_join(bin, name).s, L"wb");
+        fwrite(buf, 1, 28 + 2 * n, f);
+        fclose(f);
+        name[1] = L'R';
+        put_file(path_join(bin, name), text);
+    };
+    i64 now = now_us();
+    binned(L"OLD", original, now - 3600000000ll, "rkdr 1\nmatch = 1234\ncomment = old\n");
+    binned(L"NEW", original, now, "rkdr 1\nmatch = 1234\ncomment = new\n");
+    T(!recycle_restore_from(bin, original.s, now + 1000000)); // none went after that
+    T(!recycle_restore_from(bin, original.s, 0, 0x5678));     // another footage's
+    T(recycle_restore_from(bin, original.s, now - 1000000, 0x1234));
+    static ClipNotes c;
+    clipfile_read(original, &c);
+    T(c.there && !strcmp(c.comment, "new"));
+    T(!path_exists(path_join(bin, L"$INEW.rkdr").s) && !path_exists(path_join(bin, L"$RNEW.rkdr").s));
+    T(!recycle_restore_from(bin, original.s, 0)); // something is there now
+    DeleteFileW(original.s);
+    T(recycle_restore_from(bin, original.s, 0)); // the older one, asked for from any time
+    clipfile_read(original, &c);
+    T(!strcmp(c.comment, "old"));
+
+    i32 keep_count = g_recycle_undo_count;
+    g_recycle_undo_count = 0;
+    for (i32 i = 0; i < 12; i++) recycle_undo_push(&original, 1, i + 1, now);
+    T(g_recycle_undo_count == RECYCLE_UNDO_MAX && g_recycle_undo[0].cards == 3 && g_recycle_undo[9].cards == 12);
+    for (i32 i = 0; i < g_recycle_undo_count; i++) free(g_recycle_undo[i].files);
+    g_recycle_undo_count = keep_count;
+    install_delete_now(root.s);
 }
 
 #include "tests/share.cpp"

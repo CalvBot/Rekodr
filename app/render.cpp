@@ -139,18 +139,19 @@ static bool render_edit_stamp(const LibItem &it, i64 *mtime_us, u64 *hash)
     if (!GetFileAttributesExW(ef.s, GetFileExInfoStandard, &fa)) return false;
     *mtime_us = filetime_to_us(fa.ftLastWriteTime);
     if (!hash) return true;
-    FILE *f = _wfopen(ef.s, L"rb");
-    if (!f) return false;
-    u64 h = fnv64("", 0);
-    char buf[4096];
-    size_t got;
-    while ((got = fread(buf, 1, sizeof buf, f)) > 0) h = fnv64(buf, got, h);
-    fclose(f);
-    *hash = h;
-    return true;
+    // Only the edit's lines: a note written to the same file (a comment, a tag) leaves the copy as it is
+    i64 size = 0;
+    char *text = read_file(ef.s, &size);
+    if (!text) return false;
+    char *edit = (char *)malloc((size_t)size + 2);
+    bool ok = edit && clipfile_part(text, false, edit, (i32)size + 2);
+    if (ok) *hash = fnv64(edit, strlen(edit), fnv64("", 0));
+    free(edit);
+    free(text);
+    return ok;
 }
 
-// Whether a clip's playable copy is its edit as the edit is now: rendered from an edit with the same bytes.
+// Whether a clip's playable copy is its edit as the edit is now: rendered from an edit with the same lines.
 static bool render_current(const LibItem &it)
 {
     RenderNote n;

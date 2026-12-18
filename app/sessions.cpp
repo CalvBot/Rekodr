@@ -256,8 +256,8 @@ static void sessions_check_saves()
             str_set(s->video, base ? base + 1 : v->path);
             session_write_record(s);
             log_line("session %u (%s): saved", s->id, s->name);
-            // Its display name goes with the file, keyed as the Library keys it (its size and time): names.txt is its
-            // home from now on, so the session lets it go.
+            // Its display name goes with the file, keyed as the Library keys it (its size and time): the clip's .rkdr
+            // file is its home from now on, so the session lets it go.
             wchar_t wp[MAX_PATH];
             WIN32_FILE_ATTRIBUTE_DATA fa;
             utf8_to_wide(v->path, wp, COUNT(wp));

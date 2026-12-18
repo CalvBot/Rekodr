@@ -220,6 +220,7 @@ static bool lib_cache_read(const Path &cache, u64 key, MediaInfo *m, char *tagge
             str_set(m->tracks[m->track_count++], title + (*title == ' '));
         }
         else if (!strcmp(k, "kinds")) snprintf(m->kinds, sizeof m->kinds, "%s", v);
+        else if (!strcmp(k, "ids")) media_ids_read(v, m);
         else if (!strcmp(k, "cam")) cam = sscanf_s(v, "%d %d", &m->cam_w, &m->cam_h) == 2;
         else if (!strcmp(k, "duration")) { m->duration = atof(v); ok = true; }
     }
@@ -239,6 +240,8 @@ static void lib_cache_write(const Path &cache, u64 key, const MediaInfo &m, cons
             m.fps, tagged);
     for (i32 t = 0; t < m.track_count; t++) fprintf(f, "track = %d %s\n", m.channels[t], m.tracks[t]);
     fprintf(f, "kinds = %s\ncam = %d %d\n", m.kinds, m.cam_w, m.cam_h);
+    char ids[MEDIA_MAX_TRACKS * 9 + 8];
+    if (media_ids_text(m, ids, sizeof ids)) fprintf(f, "ids = %s\n", ids);
     fclose(f);
     replace_file(tmp.s, final_path.s);
 }
@@ -274,6 +277,7 @@ static bool lib_probe_info(const MediaProbe &p, MediaInfo *m, char *tagged, i32 
         while (n < MEDIA_MAX_TRACKS && k[n] >= 'a' && k[n] <= 'z') n++;
         if (n == m->track_count) snprintf(m->kinds, sizeof m->kinds, "%.*s", n, k); // else it isn't this file's
     }
+    if (const char *k = starts_with(p.comment, "rekodr") ? strstr(p.comment, "; ids=") : 0) media_ids_read(k + 6, m);
     if (starts_with(p.comment, "rekodr")) lib_titled_kinds(m);
     lib_discord_tracks(m);
     return m->duration > 0;
@@ -331,10 +335,9 @@ static void lib_publish(const LibItem *items, i32 n)
     event_post(e);
 }
 
-// Games given by hand, for files that carry no tag of their own (renamed ones, or videos Rekodr didn't make):
-// <config_dir>\games.txt, a line each of "<key in hex> | <game> | <file name>". The key is the item's (its size and
-// time), so a rename keeps the game; the name is only there for people reading the file. Read at every scan, by
-// the scan's thread.
+// Games given by hand, for files that carry no tag of their own (renamed ones, or videos Rekodr didn't make): each
+// clip's file says it ("game = ", clipfile.cpp). Read at every scan into this list, by the scan's thread
+// (lib_notes_scan).
 struct GameOverride {
     u64  key;
     char game[64];
@@ -342,7 +345,7 @@ struct GameOverride {
 static GameOverride g_game_overrides[LIB_MAX_ITEMS];
 static i32          g_game_override_count;
 
-// Sessions' display names: <config_dir>\names.txt, lines of "<key in hex> | <name> | <file name>" like games.txt.
+// Sessions' display names, "name = " in their files, read as the games are.
 struct NameNote {
     u64  key;
     char text[128];
@@ -350,43 +353,7 @@ struct NameNote {
 static NameNote g_names[LIB_MAX_ITEMS];
 static i32         g_name_count;
 
-static void lib_overrides_load()
-{
-    g_game_override_count = 0;
-    FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"games.txt").s, L"rb");
-    if (!f) return;
-    char line[512];
-    while (fgets(line, sizeof line, f) && g_game_override_count < LIB_MAX_ITEMS) {
-        GameOverride o = {};
-        char game[64] = "";
-        if (sscanf(line, "%llx | %63[^|\r\n]", &o.key, game) != 2) continue;
-        char *g = trim(game);
-        if (!*g || !o.key) continue;
-        snprintf(o.game, sizeof o.game, "%s", g);
-        g_game_overrides[g_game_override_count++] = o;
-    }
-    fclose(f);
-}
-
-static void lib_names_load()
-{
-    g_name_count = 0;
-    FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"names.txt").s, L"rb");
-    if (!f) return;
-    char line[512];
-    while (fgets(line, sizeof line, f) && g_name_count < LIB_MAX_ITEMS) {
-        NameNote c = {};
-        char text[128] = "";
-        if (sscanf(line, "%llx | %127[^|\r\n]", &c.key, text) != 2) continue;
-        char *t = trim(text);
-        if (!*t || !c.key) continue;
-        str_set(c.text, t);
-        g_names[g_name_count++] = c;
-    }
-    fclose(f);
-}
-
-// A session's display name, from names.txt (clips go by their file names)
+// A session's display name (clips go by their file names)
 static void lib_set_display_name(LibItem *it)
 {
     if (it->kind != LIB_SESSIONS) return;
@@ -397,10 +364,9 @@ static void lib_set_display_name(LibItem *it)
         }
 }
 
-// Comments on clips and sessions: <config_dir>\comments.txt holds a line "<key in hex> | <file name> | <comment>" for
-// each, keyed as games.txt is. The comment goes last so it can hold '|'; its line breaks are written \n and its
-// backslashes \\. Loaded on the UI thread with the folders, and only read there.
-enum { LIB_COMMENT_MAX = 4000 };
+// Comments on clips and sessions, "comment = " in their files (clipfile.cpp). Kept here by key for the UI thread,
+// filled from each scan (lib_notes_apply) and only read there.
+enum { LIB_COMMENT_MAX = CLIP_COMMENT_MAX };
 struct ClipComment {
     u64   key;
     char  name[256];
@@ -441,54 +407,8 @@ static void lib_comment_put(u64 key, const char *name, const char *text)
     cc.text = _strdup(text);
 }
 
-static void lib_comments_load()
-{
-    for (i32 i = 0; i < g_clip_comment_count; i++) free(g_clip_comments[i].text);
-    g_clip_comment_count = 0;
-    FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"comments.txt").s, L"rb");
-    if (!f) return;
-    static char line[4 * LIB_COMMENT_MAX];
-    while (fgets(line, sizeof line, f)) {
-        unsigned long long key = 0;
-        char name[256] = "";
-        i32 at = 0;
-        if (sscanf(line, "%llx | %255[^|] |%n", &key, name, &at) != 2 || !at || !key) continue;
-        char text[LIB_COMMENT_MAX + 1];
-        i32 n = 0;
-        const char *s = line + at;
-        if (*s == ' ') s++;
-        for (; *s && *s != '\r' && *s != '\n' && n < LIB_COMMENT_MAX; s++) {
-            if (*s == '\\' && s[1] == 'n') text[n++] = '\n', s++;
-            else if (*s == '\\' && s[1] == '\\') text[n++] = '\\', s++;
-            else text[n++] = *s;
-        }
-        text[n] = 0;
-        lib_comment_put(key, trim(name), text);
-    }
-    fclose(f);
-}
-
-static bool lib_comments_save()
-{
-    Path file = path_join(g_app.paths.config_dir, L"comments.txt");
-    FILE *f = file_new(file);
-    if (!f) return false;
-    for (i32 i = 0; i < g_clip_comment_count; i++) {
-        const ClipComment &cc = g_clip_comments[i];
-        fprintf(f, "%llx | %s | ", (unsigned long long)cc.key, cc.name);
-        for (const char *s = cc.text; *s; s++) {
-            if (*s == '\n') fputs("\\n", f);
-            else if (*s == '\\') fputs("\\\\", f);
-            else if (*s != '\r') fputc(*s, f);
-        }
-        fputs("\r\n", f);
-    }
-    return file_new_done(f, file);
-}
-
-// Tags on clips and sessions ("ace", "funny"), found by search: <config_dir>\tags.txt holds a line
-// "<key in hex> | <file name> | ace,funny" for each, keyed as comments.txt is. A tag is lower case and holds no comma
-// or '|'. Loaded on the UI thread with the comments, and only read there.
+// Tags on clips and sessions ("ace", "funny"), found by search: "tags = ace,funny" in their files, kept here as the
+// comments are. A tag is lower case and holds no comma or '|'.
 enum { LIB_TAGS_MAX = 256, LIB_TAG_MAX = 32 };
 struct ClipTags {
     u64  key;
@@ -541,29 +461,361 @@ static void lib_tags_put(u64 key, const char *name, const char *tags)
     str_set(g_clip_tags[i].tags, tags);
 }
 
-static void lib_tags_load()
+// ---------------------------------------------------------------------------------------------------------------
+// The notes in the clips' own files (clipfile.cpp). Each scan reads every clip's file (lib_notes_scan): the games
+// and display names into the lists above for the scan's own use, and the comments, tags and folders into a set the
+// UI thread takes when the scan is published (lib_notes_apply). A clip whose file isn't at its name gets the one
+// left by its footage's old name (a rename outside Rekodr), else the one in the Recycle Bin from where its file was,
+// else a new one. The notes still in the lists Rekodr kept before (<config_dir>\games.txt, names.txt, comments.txt,
+// tags.txt, folders.txt) move into the clips' files the first time each clip is seen.
+
+static Path lib_item_path(const LibItem &it);
+static Path lib_edit_path(const LibItem &it);
+static void library_rescan();
+
+// A card's notes for the UI thread, from a scan
+struct LibNoteSnap {
+    u64   key;
+    char  tags[256];
+    char *comment; // malloc'd, 0 = none
+    char *folders; // malloc'd: "clips | <folder>" lines, each ending in \n; 0 = none
+};
+static struct {
+    LibNoteSnap *list; // the newest scan's, under g_lib.lock
+    i32          count;
+    u32          gen;    // a new list
+    LONG         writes; // g_lib_note_writes when its scan began
+} g_lib_notes;
+static volatile LONG g_lib_note_writes; // notes written by the UI thread, so a list from a scan begun before isn't taken
+
+static void lib_note_snaps_free(LibNoteSnap *list, i32 n)
 {
-    g_clip_tag_count = 0;
-    FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"tags.txt").s, L"rb");
-    if (!f) return;
-    char line[1024];
-    while (fgets(line, sizeof line, f)) {
-        unsigned long long key = 0;
-        char name[256] = "", tags[LIB_TAGS_MAX] = "";
-        if (sscanf(line, "%llx | %255[^|] | %255[^\r\n]", &key, name, tags) != 3 || !key) continue;
-        lib_tags_put(key, trim(name), trim(tags));
-    }
-    fclose(f);
+    for (i32 i = 0; i < n; i++) free(list[i].comment), free(list[i].folders);
+    free(list);
 }
 
-static bool lib_tags_save()
+// The file name of a card's footage, as the media line says it
+static void lib_media_name(const LibItem &it, char *out, i32 cap)
 {
-    Path file = path_join(g_app.paths.config_dir, L"tags.txt");
-    FILE *f = file_new(file);
-    if (!f) return false;
-    for (i32 i = 0; i < g_clip_tag_count; i++)
-        fprintf(f, "%llx | %s | %s\r\n", (unsigned long long)g_clip_tags[i].key, g_clip_tags[i].name, g_clip_tags[i].tags);
-    return file_new_done(f, file);
+    Path p = lib_item_path(it);
+    const wchar_t *slash = wcsrchr(p.s, L'\\');
+    wide_to_utf8(slash ? slash + 1 : p.s, out, cap);
+}
+
+// The clip file of the card with `key` (named `name`; `file` its footage when it isn't listed yet, as a session just
+// saved), and the lines a new one starts with in `base`
+static Path lib_note_file(u64 key, const char *name, const wchar_t *file, char *base, i32 cap)
+{
+    const Library &lib = g_app.library;
+    char media[256];
+    for (i32 i = 0; i < lib.item_count; i++) {
+        const LibItem &it = lib.items[i];
+        if (it.key != key) continue;
+        lib_media_name(it, media, sizeof media);
+        clipfile_base(key, media, it.probed ? &it.info : 0, base, cap);
+        return lib_edit_path(it);
+    }
+    LibItem it = {};
+    str_set(it.name, name);
+    const wchar_t *slash = file ? wcsrchr(file, L'\\') : 0;
+    if (slash) wide_to_utf8(slash + 1, media, sizeof media);
+    else snprintf(media, sizeof media, "%s.mp4", name);
+    clipfile_base(key, media, 0, base, cap);
+    return lib_edit_path(it);
+}
+
+// Sets a note (`field`, n values) in the clip file of the card with `key`; see lib_note_file
+static bool lib_note_set(u64 key, const char *name, const wchar_t *file, const char *field, const char *const *values,
+                         i32 n)
+{
+    char base[512];
+    Path f = lib_note_file(key, name, file, base, sizeof base);
+    InterlockedIncrement(&g_lib_note_writes);
+    return clipfile_set(f, field, values, n, base);
+}
+
+// One value for `field` on n cards ("" takes it off)
+static bool lib_notes_set(const u64 *keys, const char *const *names, i32 n, const char *field, const char *value)
+{
+    bool ok = true;
+    for (i32 i = 0; i < n; i++) ok &= lib_note_set(keys[i], names[i], 0, field, &value, *value ? 1 : 0);
+    return ok;
+}
+
+// A card's comment as its file keeps it
+static bool lib_comment_store(u64 key, const char *name)
+{
+    static char esc[2 * LIB_COMMENT_MAX + 8];
+    clipfile_escape(lib_comment(key), esc, sizeof esc);
+    const char *v = esc;
+    return lib_note_set(key, name, 0, "comment", &v, esc[0] ? 1 : 0);
+}
+
+static bool lib_tags_store(u64 key, const char *name)
+{
+    const char *v = lib_tags(key);
+    return lib_note_set(key, name, 0, "tags", &v, v[0] ? 1 : 0);
+}
+
+// Data\folders.txt and Data\favourites.txt from the settings folder's, when they are still there (the folder lines
+// of folders.txt; its card lines go into the clips' files)
+static void lib_lists_to_data(const Path &save_dir)
+{
+    Path data = save_data_dir(save_dir);
+    AcquireSRWLockExclusive(&g_clipfile_lock);
+    Path fav = path_join(g_app.paths.config_dir, L"favourites.txt"), fav_to = path_join(data, L"favourites.txt");
+    if (path_exists(fav.s)) {
+        SHCreateDirectoryExW(0, data.s, 0);
+        if (path_exists(fav_to.s) || MoveFileExW(fav.s, fav_to.s, MOVEFILE_COPY_ALLOWED)) DeleteFileW(fav.s);
+    }
+    Path fo = path_join(g_app.paths.config_dir, L"folders.txt"), fo_to = path_join(data, L"folders.txt");
+    if (!path_exists(fo_to.s))
+        if (char *text = read_file(fo.s, 0)) {
+            SHCreateDirectoryExW(0, data.s, 0);
+            if (FILE *f = file_new(fo_to)) {
+                for (char *line = strtok(text, "\r\n"); line; line = strtok(0, "\r\n"))
+                    if (starts_with(line, "folder")) fprintf(f, "%s\r\n", line);
+                file_new_done(f, fo_to);
+            }
+            free(text);
+        }
+    ReleaseSRWLockExclusive(&g_clipfile_lock);
+}
+
+// The lists Rekodr kept the notes in before: each line's key and its two fields after it, for lib_notes_scan to move
+struct LibOldLine {
+    u64   key;
+    char *a, *b;
+    bool  moved;
+};
+struct LibOldList {
+    const wchar_t *file;
+    char          *text; // read_file's, its lines cut; 0 when it isn't there
+    LibOldLine    *lines;
+    i32            count;
+};
+static LibOldList g_old_lists[] = {{L"games.txt"}, {L"names.txt"}, {L"comments.txt"}, {L"tags.txt"}, {L"folders.txt"}};
+
+static void lib_old_lists_read()
+{
+    for (LibOldList &l : g_old_lists) {
+        l.text = read_file(path_join(g_app.paths.config_dir, l.file).s, 0);
+        l.count = 0;
+        if (!l.text) continue;
+        i32 cap = 1;
+        for (const char *c = l.text; *c; c++) cap += *c == '\n';
+        l.lines = (LibOldLine *)calloc(cap, sizeof *l.lines);
+        for (char *line = l.text; line && *line;) {
+            char *end = strchr(line, '\n');
+            if (end) *end = 0;
+            for (char *e = line + strlen(line); e > line && e[-1] == '\r';) *--e = 0;
+            char *bar1 = strchr(line, '|'), *bar2 = bar1 ? strchr(bar1 + 1, '|') : 0;
+            unsigned long long key = 0;
+            if (bar2 && sscanf(line, "%llx", &key) == 1 && key) {
+                *bar1 = *bar2 = 0;
+                char *rest = bar2 + 1;
+                if (*rest == ' ') rest++; // a comment keeps its own spaces
+                l.lines[l.count++] = {key, trim(bar1 + 1), rest, false};
+            }
+            line = end ? end + 1 : 0;
+        }
+    }
+}
+
+// The notes of the card `it` still in the old lists, into its file `f`
+static void lib_old_lists_move(const LibItem &it, const Path &f, const char *base)
+{
+    static const char *const FIELDS[] = {"game", "name", "comment", "tags", "folder"};
+    static char folder[CLIP_MAX_FOLDERS][80];
+    for (i32 li = 0; li < COUNT(g_old_lists); li++) {
+        LibOldList &l = g_old_lists[li];
+        const char *values[CLIP_MAX_FOLDERS];
+        i32 n = 0;
+        for (i32 i = 0; i < l.count && n < COUNT(values); i++) {
+            LibOldLine &x = l.lines[i];
+            if (x.key != it.key) continue;
+            x.moved = true;
+            // games and names: key | value | file; comments and tags: key | file | value; folders: key | view |
+            // folder | file, kept as "clips | <folder>"
+            if (li == 4) {
+                char fname[64];
+                snprintf(fname, sizeof fname, "%s", x.b);
+                if (char *bar = strchr(fname, '|')) *bar = 0;
+                snprintf(folder[n], sizeof folder[n], "%s | %s", x.a, trim(fname));
+                values[n] = folder[n];
+                n++;
+            } else values[n++] = li < 2 ? x.a : trim(x.b);
+        }
+        if (n) clipfile_set(f, FIELDS[li], values, li == 4 ? n : 1, base);
+    }
+}
+
+// The old lists keep only the lines of cards no scan has found, and go when they have none
+static void lib_old_lists_done()
+{
+    for (LibOldList &l : g_old_lists) {
+        if (!l.text) continue;
+        Path p = path_join(g_app.paths.config_dir, l.file);
+        i32 left = 0, moved = 0;
+        for (i32 i = 0; i < l.count; i++) left += !l.lines[i].moved, moved += l.lines[i].moved;
+        if (moved || !l.count) {
+            if (!left) DeleteFileW(p.s);
+            else if (FILE *f = file_new(p)) {
+                for (i32 i = 0; i < l.count; i++)
+                    if (!l.lines[i].moved)
+                        fprintf(f, "%llx | %s | %s\r\n", (unsigned long long)l.lines[i].key, l.lines[i].a, l.lines[i].b);
+                file_new_done(f, p);
+            }
+            if (moved)
+                log_line("library: %d notes of %ls went into the clips' files, %d left for clips not here", moved,
+                         l.file, left);
+        }
+        free(l.text), free(l.lines);
+        l.text = 0, l.lines = 0, l.count = 0;
+    }
+}
+
+// The clip files in Data with the key each says, for a clip whose file isn't at its name: read once a scan, when
+// first wanted
+struct LibStray {
+    u64  match;
+    Path file;
+    bool taken;
+};
+static LibStray *g_lib_strays;
+static i32       g_lib_stray_count;
+static bool      g_lib_strays_read;
+
+static void lib_strays_read(const Path &data)
+{
+    g_lib_strays_read = true;
+    g_lib_stray_count = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(data, L"*.rkdr").s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    static i32 cap;
+    static ClipNotes c;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        Path f = path_join(data, fd.cFileName);
+        clipfile_read(f, &c);
+        if (!c.match) continue;
+        if (g_lib_stray_count == cap) {
+            cap = cap ? 2 * cap : 256;
+            g_lib_strays = (LibStray *)realloc(g_lib_strays, cap * sizeof *g_lib_strays);
+        }
+        g_lib_strays[g_lib_stray_count++] = {c.match, f, false};
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+// The files beside a clip file that go by its name (render note, layers, waveform, session record), moved from the
+// name of `from` to that of `to`, or (`to` 0) put back from the Recycle Bin with it
+static void lib_note_siblings_move(const Path &from, const Path *to)
+{
+    static const wchar_t *const EXTS[] = {L".render.txt", L".layers.txt", L".wave", L".session.txt"};
+    for (const wchar_t *ext : EXTS) {
+        Path a = from, b = to ? *to : from;
+        wcscpy(wcsrchr(a.s, L'.'), ext); // over ".rkdr"
+        wcscpy(wcsrchr(b.s, L'.'), ext);
+        if (!to) recycle_restore(a.s, 0);
+        else if (path_exists(a.s) && !path_exists(b.s)) MoveFileW(a.s, b.s);
+    }
+}
+
+// The cards' notes from their files (see above), and the UI thread's new set. `writes`: g_lib_note_writes when the
+// scan began.
+static void lib_notes_scan(const Path &save_dir, const LibItem *items, i32 n, LONG writes)
+{
+    g_game_override_count = g_name_count = 0;
+    g_lib_strays_read = false;
+    lib_lists_to_data(save_dir);
+    lib_old_lists_read();
+    Path data = save_data_dir(save_dir);
+    LibNoteSnap *snaps = (LibNoteSnap *)calloc(n ? n : 1, sizeof *snaps);
+    i32 sn = 0, made = 0, found = 0, restored = 0;
+    static ClipNotes c;
+    for (i32 i = 0; i < n; i++) {
+        const LibItem &it = items[i];
+        Path f = lib_edit_path(it);
+        char base[512], media[256];
+        lib_media_name(it, media, sizeof media);
+        clipfile_base(it.key, media, it.probed ? &it.info : 0, base, sizeof base);
+        clipfile_read(f, &c);
+        if (!c.there && !it.dir) {
+            if (!g_lib_strays_read) lib_strays_read(data);
+            for (i32 s = 0; s < g_lib_stray_count && !c.there; s++) {
+                LibStray &x = g_lib_strays[s];
+                if (x.taken || x.match != it.key) continue;
+                x.taken = true;
+                if (path_exists(x.file.s) && MoveFileW(x.file.s, f.s)) {
+                    lib_note_siblings_move(x.file, &f);
+                    found++;
+                    clipfile_read(f, &c);
+                }
+            }
+            if (!c.there && recycle_restore(f.s, it.key)) {
+                lib_note_siblings_move(f, 0);
+                restored++;
+            }
+            else if (!c.there && clipfile_make(f, base)) made++;
+        }
+        lib_old_lists_move(it, f, base);
+        clipfile_read(f, &c);
+        if (c.there && !c.match) { // an edit made before the notes were kept here: its match and media go in
+            char line[32];
+            snprintf(line, sizeof line, "%llx", (unsigned long long)it.key);
+            const char *v = line;
+            clipfile_set(f, "match", &v, 1, base);
+            clipfile_read(f, &c);
+        }
+        // The footage renamed, or probed since: its media line follows, once the footage is probed. A file of several
+        // pieces is left as it is.
+        char want[300];
+        const char *m = strstr(base, "media = ");
+        snprintf(want, sizeof want, "%s", m ? m + 8 : "");
+        if (char *nl = strchr(want, '\n')) *nl = 0;
+        if (c.there && it.probed && c.media_count == 1 && strcmp(c.media, want)) {
+            const char *v = want;
+            clipfile_set(f, "media", &v, 1, base);
+        }
+        if (c.game[0] && g_game_override_count < LIB_MAX_ITEMS) {
+            GameOverride &o = g_game_overrides[g_game_override_count++];
+            o.key = it.key;
+            str_set(o.game, c.game);
+        }
+        if (c.name[0] && g_name_count < LIB_MAX_ITEMS) {
+            NameNote &o = g_names[g_name_count++];
+            o.key = it.key;
+            str_set(o.text, c.name);
+        }
+        if (c.comment[0] || c.tags[0] || c.folder_count) {
+            LibNoteSnap &s = snaps[sn++];
+            s.key = it.key;
+            str_set(s.tags, c.tags);
+            s.comment = c.comment[0] ? _strdup(c.comment) : 0;
+            if (c.folder_count) {
+                size_t len = 1;
+                for (i32 k = 0; k < c.folder_count; k++) len += strlen(c.folders[k]) + 1;
+                s.folders = (char *)malloc(len);
+                s.folders[0] = 0;
+                for (i32 k = 0; k < c.folder_count; k++) strcat(strcat(s.folders, c.folders[k]), "\n");
+            }
+        }
+    }
+    lib_old_lists_done();
+    if (made || found || restored)
+        log_line("library: clip files: %d new, %d found again after a rename, %d back from the Recycle Bin", made,
+                 found, restored);
+    AcquireSRWLockExclusive(&g_lib.lock);
+    LibNoteSnap *old = g_lib_notes.list;
+    i32 old_n = g_lib_notes.count;
+    g_lib_notes.list = snaps;
+    g_lib_notes.count = sn;
+    g_lib_notes.writes = writes;
+    g_lib_notes.gen++;
+    ReleaseSRWLockExclusive(&g_lib.lock);
+    lib_note_snaps_free(old, old_n);
 }
 
 // A file's game: the one given by hand, else its own tag, else what its name says, else for a video Rekodr didn't
@@ -757,8 +1009,7 @@ static bool path_within(const wchar_t *dir, const wchar_t *top)
 // (the save and buffer folders, which can sit in Videos with them) and another watched folder. Each is added to
 // `items` as a clip of the year of its time.
 static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const Path *watch, i32 watch_count,
-                             const Path &cache, LibItem *items, i32 *n, u64 *seen, const LibNames &names,
-                             i32 *by_hand)
+                             const Path &cache, LibItem *items, i32 *n, u64 *seen, const LibNames &names)
 {
     for (i32 i = 0; i < (i32)g_lib_dir_count; i++) g_lib_dirs[i].live = false;
     for (i32 w = 0; w < watch_count; w++) {
@@ -817,8 +1068,7 @@ static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const
                 it->key = lib_key_unique(seen, lib_size_time_key(it->size, it->mtime_us), it->name);
                 char tagged[64];
                 it->probed = lib_cache_read(cache, it->key, &it->info, tagged, sizeof tagged);
-                *by_hand += lib_set_game(it, it->probed ? tagged : "", names);
-                lib_set_display_name(it);
+                str_set(it->info.game, it->probed ? tagged : ""); // its game once the notes are read (lib_scan)
             } while (FindNextFileW(fh, &f));
             FindClose(fh);
         }
@@ -870,8 +1120,7 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
     GetSystemTimeAsFileTime(&scan_start);
     static u64 seen[LIB_MAX_ITEMS * 2];
     memset(seen, 0, sizeof seen);
-    lib_overrides_load();
-    lib_names_load();
+    LONG writes = InterlockedCompareExchange(&g_lib_note_writes, 0, 0);
     edit_files_migrate(save_data_dir(save_dir));
     // The year folders of Clips, then of Sessions
     for (i32 top = 0; top < 2; top++) {
@@ -921,20 +1170,27 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
                     it->key = lib_key_unique(seen, lib_size_time_key(it->size, it->mtime_us), it->name);
                     char tagged[64];
                     it->probed = lib_cache_read(cache, it->key, &it->info, tagged, sizeof tagged);
-                    by_hand += lib_set_game(it, it->probed ? tagged : "", names);
-                    lib_set_display_name(it);
+                    str_set(it->info.game, it->probed ? tagged : ""); // its game once the notes are read
                 } while (FindNextFileW(h, &f));
                 FindClose(h);
             }
         } while (FindNextFileW(years, &fd));
         FindClose(years);
     }
-    lib_scan_watched(save_dir, buffer_dir, watch, watch_count, cache, items, &n, seen, names, &by_hand);
+    lib_scan_watched(save_dir, buffer_dir, watch, watch_count, cache, items, &n, seen, names);
+    // The notes, then each card's game (its tag held in info.game till now) and display name
+    lib_notes_scan(save_dir, items, n, writes);
+    for (i32 i = 0; i < n; i++) {
+        char tagged[64];
+        str_set(tagged, items[i].info.game);
+        by_hand += lib_set_game(&items[i], tagged, names);
+        lib_set_display_name(&items[i]);
+    }
     qsort(items, n, sizeof items[0], lib_item_newer);
     lib_publish(items, n);
     lib_cache_sweep_once(items, n, cache, save_dir, watch, watch_count,
                          ((u64)scan_start.dwHighDateTime << 32) | scan_start.dwLowDateTime);
-    if (g_game_override_count) DEV_LOG("library: games.txt names %d files, %d of them here", g_game_override_count, by_hand);
+    if (by_hand) DEV_LOG("library: %d files have a game given by hand", by_hand);
 
     // Files not seen before: probe them, LIB_PROBERS at once, newest first, showing them as they come.
     LibProbeRun run = {};
@@ -1572,10 +1828,8 @@ static int lib_sort_cmp(const void *pa, const void *pb)
     return a.when_us > b.when_us ? -1 : a.when_us < b.when_us ? 1 : 0;
 }
 
-// Folders: groups of clips, and of sessions, made by hand (each view has its own). A card can be in several.
-// <config_dir>\folders.txt holds a line "folder | <clips or sessions> | <name>" for each folder, in order, and a
-// line "<key in hex> | <clips or sessions> | <folder> | <file name>" for each card in each folder. The key is the
-// card's, as in games.txt, so a rename keeps it; the file name is only there for people reading the file.
+// Folders: groups of clips, and of sessions, made by hand (each view has its own). A card can be in several. The
+// folders are listed in Data\folders.txt (lib_folders_load), and each card's file says the ones it is in.
 
 static void lib_message(bool error, const char *fmt, ...);
 static void lib_refilter();
@@ -1631,68 +1885,149 @@ static void lib_folder_mask_set(u64 key, u64 mask)
     }
 }
 
+// The folders of each view: <save_dir>\Data\folders.txt, a line "folder | <clips or sessions> | <name>" each. The cards
+// in them are in the cards' own files ("folder = ", clipfile.cpp), taken from each scan (lib_notes_apply).
+static Path lib_folders_file() { return path_join(save_data_dir(g_app.config.save_dir), L"folders.txt"); }
+
+static void lib_notes_apply(bool force);
+
 static void lib_folders_load()
 {
     Library &lib = g_app.library;
     lib.folders_loaded = true;
     lib.folder_count = 0;
-    lib.filed_count = 0;
-    FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"folders.txt").s, L"rb");
-    if (!f) return;
-    char line[512];
-    while (fgets(line, sizeof line, f)) {
-        char first[32] = "", view[16] = "", name[64] = "";
-        if (sscanf(line, "%31[^|]| %15[^| \r\n] | %63[^|\r\n]", first, view, name) != 3) continue;
-        LibView v = !strcmp(view, "sessions") ? LIB_SESSIONS : LIB_CLIPS;
-        char *k = trim(first), *n = trim(name);
-        if (!*n) continue;
-        if (!strcmp(k, "folder")) {
-            if (lib.folder_count < LIB_MAX_FOLDERS && lib_folder_find(v, n) < 0) {
-                str_set(lib.folders[lib.folder_count].name, n);
-                lib.folders[lib.folder_count++].view = v;
-            }
-            continue;
+    lib_lists_to_data(g_app.config.save_dir);
+    if (FILE *f = _wfopen(lib_folders_file().s, L"rb")) {
+        char line[512];
+        while (fgets(line, sizeof line, f)) {
+            char first[32] = "", view[16] = "", name[64] = "";
+            if (sscanf(line, "%31[^|]| %15[^| \r\n] | %63[^|\r\n]", first, view, name) != 3) continue;
+            LibView v = !strcmp(view, "sessions") ? LIB_SESSIONS : LIB_CLIPS;
+            char *n = trim(name);
+            if (strcmp(trim(first), "folder") || !*n || lib.folder_count == LIB_MAX_FOLDERS || lib_folder_find(v, n) >= 0)
+                continue;
+            str_set(lib.folders[lib.folder_count].name, n);
+            lib.folders[lib.folder_count++].view = v;
         }
-        unsigned long long key = 0;
-        i32 i = lib_folder_find(v, n);
-        if (sscanf(k, "%llx", &key) == 1 && key && i >= 0) lib_folder_mask_set(key, lib_folder_mask(key) | 1ull << i);
+        fclose(f);
     }
-    fclose(f);
-    log_line("library: %d folders, %d cards in them", lib.folder_count, lib.filed_count);
     lib_favourites_load();
-    lib_comments_load();
-    lib_tags_load();
+    lib_notes_apply(true);
+    log_line("library: %d folders, %d cards in them", lib.folder_count, lib.filed_count);
 }
 
+// The folders a card was in as last written to its file: a hash of its folder lines, by key, so lib_folders_save
+// writes only the cards that changed
+struct LibFiledSaved { u64 key, hash; };
+static LibFiledSaved g_lib_filed_saved[LIB_MAX_ITEMS];
+static i32           g_lib_filed_saved_count;
+
+// A card's folder lines ("clips | <folder>") as its file keeps them, and their hash (0 for none)
+static u64 lib_folder_lines(u64 mask, char (*lines)[80], i32 *n)
+{
+    const Library &lib = g_app.library;
+    *n = 0;
+    u64 h = 0;
+    for (i32 i = 0; i < lib.folder_count && *n < CLIP_MAX_FOLDERS; i++)
+        if (mask >> i & 1) {
+            snprintf(lines[*n], 80, "%s | %s", lib_view_word(lib.folders[i].view), lib.folders[i].name);
+            h = fnv64(lines[*n], strlen(lines[*n]), h ? h : 1);
+            (*n)++;
+        }
+    return h;
+}
+
+static u64 lib_filed_saved(u64 key)
+{
+    for (i32 i = 0; i < g_lib_filed_saved_count; i++)
+        if (g_lib_filed_saved[i].key == key) return g_lib_filed_saved[i].hash;
+    return 0;
+}
+
+static void lib_filed_saved_set(u64 key, u64 hash)
+{
+    i32 i = 0;
+    while (i < g_lib_filed_saved_count && g_lib_filed_saved[i].key != key) i++;
+    if (!hash) {
+        if (i < g_lib_filed_saved_count) g_lib_filed_saved[i] = g_lib_filed_saved[--g_lib_filed_saved_count];
+        return;
+    }
+    if (i == g_lib_filed_saved_count) {
+        if (i == LIB_MAX_ITEMS) return;
+        g_lib_filed_saved_count++;
+    }
+    g_lib_filed_saved[i] = {key, hash};
+}
+
+// Writes the folders, and the folder lines of each card whose folders changed since they were last written
 static void lib_folders_save()
 {
     Library &lib = g_app.library;
-    Path path = path_join(g_app.paths.config_dir, L"folders.txt");
+    Path path = lib_folders_file();
+    SHCreateDirectoryExW(0, save_data_dir(g_app.config.save_dir).s, 0);
     FILE *f = file_new(path);
-    if (!f) {
-        lib_message(true, "Couldn't save the folders");
-        return;
-    }
-    for (i32 i = 0; i < lib.folder_count; i++)
-        fprintf(f, "folder | %s | %s\r\n", lib_view_word(lib.folders[i].view), lib.folders[i].name);
-    for (i32 j = 0; j < lib.filed_count; j++) {
-        const LibFiled &e = lib.filed[j];
-        const char *file = "";
-        for (i32 k = 0; k < lib.item_count; k++)
-            if (lib.items[k].key == e.key) {
-                file = lib.items[k].name;
-                break;
-            }
+    bool ok = f != 0;
+    if (f) {
         for (i32 i = 0; i < lib.folder_count; i++)
-            if (e.folders >> i & 1)
-                fprintf(f, "%llx | %s | %s | %s\r\n", (unsigned long long)e.key, lib_view_word(lib.folders[i].view),
-                        lib.folders[i].name, file);
+            fprintf(f, "folder | %s | %s\r\n", lib_view_word(lib.folders[i].view), lib.folders[i].name);
+        ok = file_new_done(f, path);
     }
-    if (!file_new_done(f, path)) lib_message(true, "Couldn't save the folders");
+    static char lines[CLIP_MAX_FOLDERS][80];
+    for (i32 k = 0; k < lib.item_count; k++) {
+        const LibItem &it = lib.items[k];
+        i32 n;
+        u64 h = lib_folder_lines(lib_folder_mask(it.key), lines, &n);
+        if (h == lib_filed_saved(it.key)) continue;
+        const char *values[CLIP_MAX_FOLDERS];
+        for (i32 i = 0; i < n; i++) values[i] = lines[i];
+        if (lib_note_set(it.key, it.name, 0, "folder", values, n)) lib_filed_saved_set(it.key, h);
+        else ok = false;
+    }
+    if (!ok) lib_message(true, "Couldn't save the folders");
 }
 
-// Favourites, the rows at the top of the list on the left: <config_dir>\favourites.txt holds a line "<games, clips or
-// sessions> | <name>" for each, in the order they were added. clips and sessions are folders of those views.
+// The newest scan's comments, tags and folders as the cards' notes, when no note was written since that scan began
+// (else a scan is asked for). `force`: whatever list was taken last.
+static void lib_notes_apply(bool force)
+{
+    Library &lib = g_app.library;
+    static u32 applied;
+    AcquireSRWLockShared(&g_lib.lock);
+    bool take = g_lib_notes.list && (force || g_lib_notes.gen != applied);
+    bool stale = take && g_lib_notes.writes != InterlockedCompareExchange(&g_lib_note_writes, 0, 0);
+    if (take && !stale) {
+        applied = g_lib_notes.gen;
+        for (i32 i = 0; i < g_clip_comment_count; i++) free(g_clip_comments[i].text);
+        g_clip_comment_count = g_clip_tag_count = lib.filed_count = g_lib_filed_saved_count = 0;
+        for (i32 i = 0; i < g_lib_notes.count; i++) {
+            const LibNoteSnap &s = g_lib_notes.list[i];
+            if (s.comment) lib_comment_put(s.key, "", s.comment);
+            if (s.tags[0]) lib_tags_put(s.key, "", s.tags);
+            u64 mask = 0;
+            for (const char *line = s.folders; line && *line;) {
+                const char *end = strchr(line, '\n');
+                char text[80];
+                snprintf(text, sizeof text, "%.*s", (int)(end - line), line);
+                char *bar = strchr(text, '|');
+                if (bar) {
+                    *bar = 0;
+                    i32 fi = lib_folder_find(!strcmp(trim(text), "sessions") ? LIB_SESSIONS : LIB_CLIPS, trim(bar + 1));
+                    if (fi >= 0) mask |= 1ull << fi;
+                }
+                line = end + 1;
+            }
+            if (mask) lib_folder_mask_set(s.key, mask);
+            char lines[CLIP_MAX_FOLDERS][80];
+            i32 n;
+            lib_filed_saved_set(s.key, mask ? lib_folder_lines(mask, lines, &n) : 0);
+        }
+    }
+    ReleaseSRWLockShared(&g_lib.lock);
+    if (stale) library_rescan();
+}
+
+// Favourites, the rows at the top of the list on the left: <save_dir>\Data\favourites.txt holds a line "<games, clips
+// or sessions> | <name>" for each, in the order they were added. clips and sessions are folders of those views.
 static i32 lib_favourite_find(const char *list, const char *name)
 {
     Library &lib = g_app.library;
@@ -1705,7 +2040,7 @@ static void lib_favourites_load()
 {
     Library &lib = g_app.library;
     lib.favourite_count = 0;
-    FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"favourites.txt").s, L"rb");
+    FILE *f = _wfopen(path_join(save_data_dir(g_app.config.save_dir), L"favourites.txt").s, L"rb");
     if (!f) return;
     char line[256];
     while (fgets(line, sizeof line, f) && lib.favourite_count < LIB_MAX_FAVOURITES) {
@@ -1724,7 +2059,7 @@ static void lib_favourites_load()
 static void lib_favourites_save()
 {
     Library &lib = g_app.library;
-    Path path = path_join(g_app.paths.config_dir, L"favourites.txt");
+    Path path = path_join(save_data_dir(g_app.config.save_dir), L"favourites.txt");
     FILE *f = file_new(path);
     if (!f) {
         lib_message(true, "Couldn't save the favourites");
@@ -2048,47 +2383,11 @@ static void lib_drop_queued_thumbs()
 static void lib_message(bool error, const char *fmt, ...);
 static void library_rescan();
 
-// Sets the lines of n keys (names[i] is keys[i]'s file name, read only with a value) in a "<key> | <value> | <file
-// name>" file (games.txt, names.txt) to one value: their old lines go, and an empty value leaves none.
-static bool lib_keyed_lines(const wchar_t *file, const u64 *keys, const char *const *names, i32 n_keys,
-                            const char *value)
+// Sets `field` to `value` in n cards' files (lib_notes_set), then a rescan shows it
+static bool lib_notes_write(const u64 *keys, const char *const *names, i32 n, const char *field, const char *value)
 {
-    char v[128];
-    str_set(v, value);
-    for (char *c = v; *c; c++)
-        if (*c == '|' || *c == '\t' || *c == '\r' || *c == '\n') *c = c[0] == '|' ? '/' : ' ';
-    char *t = trim(v);
-    Path path = path_join(g_app.paths.config_dir, file);
-    static char old[LIB_MAX_ITEMS * 200];
-    size_t n = 0;
-    if (FILE *f = _wfopen(path.s, L"rb")) {
-        n = fread(old, 1, sizeof old - 1, f);
-        fclose(f);
-    }
-    old[n] = 0;
-    FILE *f = file_new(path);
-    if (!f) return false;
-    for (char *line = old; *line;) {
-        char *end = strchr(line, '\n');
-        size_t len = end ? (size_t)(end - line + 1) : strlen(line);
-        unsigned long long k = 0;
-        bool ours = false;
-        if (sscanf(line, "%llx", &k) == 1)
-            for (i32 i = 0; i < n_keys && !ours; i++) ours = keys[i] == k;
-        if (!ours) fwrite(line, 1, len, f);
-        line += len;
-    }
-    if (*t)
-        for (i32 i = 0; i < n_keys; i++) fprintf(f, "%llx | %s | %s\r\n", (unsigned long long)keys[i], t, names[i]);
-    return file_new_done(f, path);
-}
-
-// lib_keyed_lines, then a rescan shows it
-static bool lib_keyed_write(const wchar_t *file, const u64 *keys, const char *const *names, i32 n_keys,
-                            const char *value)
-{
-    bool ok = lib_keyed_lines(file, keys, names, n_keys, value);
-    if (!ok) lib_message(true, "Couldn't save that for %s", n_keys == 1 ? names[0] : "them");
+    bool ok = lib_notes_set(keys, names, n, field, value);
+    if (!ok) lib_message(true, "Couldn't save that for %s", n == 1 ? names[0] : "them");
     library_rescan();
     return ok;
 }
@@ -2102,17 +2401,25 @@ static bool library_set_game(const LibItem &it, const char *game)
     if (!*t || strchr(t, '|')) return false;
     log_line("library: %s is now %s", it.name, t);
     const char *name = it.name;
-    return lib_keyed_write(L"games.txt", &it.key, &name, 1, t);
+    return lib_notes_write(&it.key, &name, 1, "game", t);
 }
 
 // A display name for the file `name` at `path` (empty takes it off). Its links show it, or the file's name without it.
 static bool library_set_display_name(u64 key, const char *text, const char *name, const wchar_t *path)
 {
     log_line("library: display name on %s %s", name, text[0] ? "set" : "removed");
-    if (!lib_keyed_write(L"names.txt", &key, &name, 1, text)) return false;
     char t[128];
     str_set(t, text);
     char *shown = trim(t);
+    for (char *c = shown; *c; c++)
+        if (*c == '\r' || *c == '\n') *c = ' ';
+    const char *v = shown;
+    bool ok = lib_note_set(key, name, path, "name", &v, *shown ? 1 : 0);
+    library_rescan();
+    if (!ok) {
+        lib_message(true, "Couldn't save that for %s", name);
+        return false;
+    }
     r2_retitle(path, path, *shown ? shown : name);
     return true;
 }
@@ -2168,6 +2475,7 @@ struct LibDeleteJob {
     u64  *cache_keys; // LIB_ITEM_KEYS a video: lib_item_cache_keys, 0 after
     i32   count; // videos
     Path  cache;
+    i64   started_us; // for Ctrl+Z (recycle.cpp)
 };
 static LibDeleteJob *g_lib_delete_job; // the one running
 
@@ -2183,24 +2491,15 @@ static bool lib_dimmed(u64 key)
     return false;
 }
 
-// Files deleted in the app take their lines in games.txt, names.txt, comments.txt, tags.txt and folders.txt along
+// Files deleted in the app: their notes went to the Recycle Bin in their files, and go from the lists here
 static void lib_notes_drop(const u64 *keys, i32 n)
 {
-    if (!n) return;
-    lib_keyed_lines(L"games.txt", keys, 0, n, "");
-    lib_keyed_lines(L"names.txt", keys, 0, n, "");
-    bool comments = false, tags = false, folders = false;
     for (i32 i = 0; i < n; i++) {
-        comments |= lib_comment(keys[i])[0] != 0;
-        tags |= lib_tags(keys[i])[0] != 0;
-        folders |= lib_folder_mask(keys[i]) != 0;
         lib_comment_put(keys[i], "", "");
         lib_tags_put(keys[i], "", "");
         lib_folder_mask_set(keys[i], 0);
+        lib_filed_saved_set(keys[i], 0);
     }
-    if (comments) lib_comments_save();
-    if (tags) lib_tags_save();
-    if (folders) lib_folders_save();
 }
 
 static void lib_delete_job_free(LibDeleteJob *job)
@@ -2228,6 +2527,7 @@ static void library_on_event(const Event &e)
         if (!lib.deleting && !running) g_lib_dim_count = 0; // those that went are out of the list now
         lib.scanned = true;
         lib.scanning = running;
+        if (lib.folders_loaded) lib_notes_apply(false);
         lib_refilter();
         break;
     }
@@ -2239,15 +2539,22 @@ static void library_on_event(const Event &e)
         if (LibDeleteJob *job = g_lib_delete_job) { // the share copies, links and notes of those that went go too
             g_lib_delete_job = 0;
             g_lib_dim_count = 0;
+            Path *sent = (Path *)malloc(job->count * LIB_ITEM_FILES * sizeof(Path));
+            i32 sent_n = 0;
             for (i32 i = 0; i < job->count; i++)
                 if (job->went[i]) {
                     share_clip_delete(job->keys[i]);
                     g_lib_dim[g_lib_dim_count++] = job->keys[i];
+                    for (i32 k = 0; k < LIB_ITEM_FILES; k++)
+                        if (job->files[LIB_ITEM_FILES * i + k].s[0]) sent[sent_n++] = job->files[LIB_ITEM_FILES * i + k];
                 }
+            if (g_lib_dim_count && lib_undo_flag()) recycle_undo_push(sent, sent_n, g_lib_dim_count, job->started_us);
+            free(sent);
             lib_notes_drop(g_lib_dim, g_lib_dim_count);
             lib_delete_job_free(job);
         }
-        if (gone == all) lib_message(false, "%d %s went to the Recycle Bin", gone, lib_noun(gone));
+        if (gone == all) lib_message(false, "%d %s went to the Recycle Bin, Ctrl+Z brings %s back", gone, lib_noun(gone),
+                                     gone == 1 ? "it" : "them");
         else lib_message(true, "%d of %d %s couldn't be deleted", all - gone, all, lib_noun(all));
         library_rescan();
         break;
@@ -3043,7 +3350,7 @@ static bool library_set_comment(u64 key, const char *text, const char *name)
     lib_comment_put(key, name, s);
     log_line("library: comment on %s %s", name, *s ? "set" : "removed");
     lib_refilter();
-    if (lib_comments_save()) return true;
+    if (lib_comment_store(key, name)) return true;
     lib_message(true, "Couldn't save the comment on %s", name);
     return false;
 }
@@ -3368,7 +3675,7 @@ static bool library_set_tags(u64 key, const char *tags, const char *name)
     lib_tags_put(key, name, tags);
     log_line("library: tags on %s %s", name, *tags ? "set" : "removed");
     lib_refilter();
-    if (lib_tags_save()) return true;
+    if (lib_tags_store(key, name)) return true;
     lib_message(true, "Couldn't save the tags on %s", name);
     return false;
 }
@@ -3683,6 +3990,7 @@ static void share_host_label(const R2Share &s, char *out, i32 cap)
 
 static void ed_share(ShareKind kind, const char *host = 0); // editor.cpp
 static void edit_read(const Path &file, EditRecord *e); // editor.cpp
+static bool edit_is_default(const EditRecord &e);        // editor.cpp
 static void editor_refresh_shares(); // editor.cpp
 
 // A card's edit, when it has one: `rec` filled and true; false shares the whole file.
@@ -3691,7 +3999,7 @@ static bool lib_item_edit(const LibItem &it, EditRecord *rec)
     Path ef = lib_edit_path(it);
     if (GetFileAttributesW(ef.s) == INVALID_FILE_ATTRIBUTES) return false;
     edit_read(ef, rec);
-    return true;
+    return !edit_is_default(*rec);
 }
 
 // A card's edit for Share, made `height` tall at most when that's lower than the card and its edit (0: as it is):
@@ -5161,16 +5469,30 @@ static bool lib_recycle(const LibItem &it)
         if (lib.player.open && !wcscmp(lib.player.path.s, files[i].s)) library_close_player();
     Path went[LIB_ITEM_FILES]; // lib_recycle_files empties those already gone
     memcpy(went, files, sizeof went);
+    i64 when = now_us();
     int r = lib_recycle_files(files, count, g_app.ui.hwnd,
                               lib_undo_flag() | FOF_NOCONFIRMATION | FOF_SILENT | // off screen: no box if it can't go
                                   (off_screen() ? FOF_NOERRORUI : FOF_WANTNUKEWARNING));
     bool ok = r == 0;
     log_line("library: %s %s the Recycle Bin (%d)", it.name, ok ? "went to" : "didn't go to", r);
     if (!ok) return false;
+    if (lib_undo_flag()) recycle_undo_push(files, count, 1, when);
     for (i32 i = 0; i < count; i++) raw_file_deleted(went[i].s); // its raw file links end
     share_clip_delete(it.key); // its share copies and links
     for (i32 i = 0; i < key_count; i++) lib_cache_drop(lib_cache_dir(), keys[i]);
     return true;
+}
+
+static const char *lib_noun(i32 n);
+
+// Ctrl+Z: the newest delete of this run comes back from the Recycle Bin, its notes with it (in its file)
+static void lib_undo_delete()
+{
+    i32 back = recycle_undo();
+    if (back < 0) return;
+    if (!back) lib_message(true, "That delete is no longer in the Recycle Bin");
+    else lib_message(false, "%d %s back from the Recycle Bin", back, lib_noun(back));
+    library_rescan();
 }
 
 static void delete_modal()
@@ -5182,7 +5504,7 @@ static void delete_modal()
     i32 b = kit_confirm("Delete?", lib.target.name, note[0] ? note : 0, 0, 0, false, ICON_DELETE "  Delete", KIT_DANGER);
     bool cancel = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape);
     if (b == 1) {
-        if (lib_recycle(lib.target)) lib_message(false, "%s went to the Recycle Bin", lib.target.name);
+        if (lib_recycle(lib.target)) lib_message(false, "%s went to the Recycle Bin, Ctrl+Z brings it back", lib.target.name);
         else lib_message(true, "Couldn't delete %s", lib.target.name);
         library_rescan();
         cancel = true;
@@ -5351,7 +5673,7 @@ static void lib_sel_folder_put(i32 fi, bool in)
     lib_refilter();
 }
 
-// Files the selected cards under one game (one write of games.txt) and tells the art service about each.
+// Files the selected cards under one game and tells the art service about each.
 static void lib_sel_set_game(const GamePickRow &r)
 {
     const char *game = r.name;
@@ -5371,7 +5693,7 @@ static void lib_sel_set_game(const GamePickRow &r)
     if (m == 0) return;
     for (i32 i = 0, told = 0; i < n && told < COUNT(items); i++)
         if (strcmp(lib.items[idx[i]].info.game, game)) items[told++] = lib.items[idx[i]];
-    if (!lib_keyed_write(L"games.txt", keys, names, m, game)) return;
+    if (!lib_notes_write(keys, names, m, "game", game)) return;
     log_line("library: %d %s are now %s", m, lib_noun(m), game);
     game_pick_filed(r);
     for (i32 i = 0; i < m && i < COUNT(items); i++) {
@@ -5428,6 +5750,7 @@ static bool lib_items_delete(const i32 *idx, i32 n)
     job->cache_keys = (u64 *)calloc(LIB_ITEM_KEYS * n, sizeof(u64));
     job->count = n;
     job->cache = lib_cache_dir();
+    job->started_us = now_us();
     player_close(&lib.hover);
     for (i32 i = 0; i < n; i++) {
         const LibItem &it = lib.items[idx[i]];
@@ -7761,6 +8084,7 @@ static void lib_header(f32 full_w, f32 fh, f32 switch_w)
         lib_sel_all();
         sel_n = lib_sel_indices(sel_idx);
     }
+    if (!typing && !popup_open && !lib.deleting && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) lib_undo_delete();
     if (sel_n > 0 && !typing && !popup_open && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         lib_sel_clear();
         sel_n = 0;

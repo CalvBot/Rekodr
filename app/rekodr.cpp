@@ -21,6 +21,7 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <wincred.h>
+#include <sddl.h>
 #include <dpapi.h>
 #include <compressapi.h>
 #pragma comment(lib, "cabinet.lib")
