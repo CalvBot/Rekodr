@@ -634,8 +634,13 @@ static void lib_old_lists_read()
             if (end) *end = 0;
             for (char *e = line + strlen(line); e > line && e[-1] == '\r';) *--e = 0;
             char *bar1 = strchr(line, '|'), *bar2 = bar1 ? strchr(bar1 + 1, '|') : 0;
+            // The key is the whole first field: a folder's own line ("folder | ...") starts with a hex letter too
             unsigned long long key = 0;
-            if (bar2 && sscanf(line, "%llx", &key) == 1 && key) {
+            int used = 0;
+            const char *after = line;
+            if (bar2 && sscanf(line, "%llx%n", &key, &used) == 1)
+                for (after = line + used; *after == ' ' || *after == '\t';) after++;
+            if (bar2 && key && after == bar1) {
                 *bar1 = *bar2 = 0;
                 char *rest = bar2 + 1;
                 if (*rest == ' ') rest++; // a comment keeps its own spaces

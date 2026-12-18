@@ -11266,13 +11266,13 @@ TEST(test_render)
     RenderNote note = {123456789, 0xabcdef0123456789ull}, back;
     render_note_write(done, note);
     T(render_note_read(done, &back) && back.edit_mtime_us == note.edit_mtime_us && back.edit_hash == note.edit_hash);
-    put(lib_edit_path(done), "edit");
+    put(lib_edit_path(done), "speed = 1\n");
     Path files[LIB_ITEM_FILES];
     T(lib_item_files(done, files) == 4 && !wcscmp(files[0].s, orig.s) && !wcscmp(files[1].s, clip.s));
     i64 mtime = 0;
     u64 h1 = 0, h2 = 0;
     T(render_edit_stamp(done, &mtime, &h1) && mtime > 0);
-    put(lib_edit_path(done), "edit 2");
+    put(lib_edit_path(done), "speed = 2\n");
     T(render_edit_stamp(done, &mtime, &h2) && h1 != h2);
 
     T(render_restore(done));
