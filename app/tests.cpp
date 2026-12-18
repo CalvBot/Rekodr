@@ -15129,10 +15129,16 @@ TEST(test_storeids)
         static decltype(g_gamedb.named) named_keep;
         memcpy(named_keep, g_gamedb.named, sizeof named_keep);
         i32 named_next = g_gamedb.named_next;
+        // picked.tsv in a local folder of its own
+        Path keep_local = g_app.paths.local_dir;
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-test-picked-%u", temp, GetCurrentProcessId());
+        CreateDirectoryW(g_app.paths.local_dir.s, 0);
         Path picked = gamedb_picked_file();
         DeleteFileW(picked.s);
         g_picked.loaded = false;
-        gamedb_dirs_make();
+        SHCreateDirectoryExW(0, path_join(gamedb_dir(), L"art").s, 0); // made once a run, and an earlier test may have cleared it
         GameInfo g;
         Path by_key = gamedb_art_json("s9123");
         T(write_whole(by_key, "{}", 2));
@@ -15160,6 +15166,8 @@ TEST(test_storeids)
         T(!gamedb_key_for("No Key Here Test", key, sizeof key));
         DeleteFileW(by_key.s);
         DeleteFileW(picked.s);
+        RemoveDirectoryW(g_app.paths.local_dir.s);
+        g_app.paths.local_dir = keep_local;
         g_picked.loaded = false;
         memcpy(g_gamedb.named, named_keep, sizeof named_keep);
         g_gamedb.named_next = named_next;
