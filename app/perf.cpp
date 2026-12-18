@@ -16,7 +16,7 @@
 #include <dxgi1_6.h>
 #include <intrin.h>
 
-static i32 quality_lost(u64 now);   // quality.cpp
+static i32 quality_lost();          // quality.cpp
 static f64 gpu_encode_load();       // export.cpp
 enum DriveKind : u8;
 static DriveKind drive_kind(wchar_t letter); // quality.cpp
@@ -268,7 +268,7 @@ static void perf_tick()
     u64 now = GetTickCount64();
     if (g_app.recorder.recording && now >= lost_next) {
         lost_next = now + PERF_SAMPLE_MS;
-        i32 lost = quality_lost(now);
+        i32 lost = quality_lost();
         if (lost >= 0) perf_sample(PERF_LOST, lost);
     }
     bool fb = g_app.recorder.cpu_fallback.s[0] != 0;

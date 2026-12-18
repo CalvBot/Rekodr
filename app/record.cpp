@@ -1860,7 +1860,7 @@ static void recorder_on_event(const Event &e)
         gpu_report_fallback(r.cpu_fallback.s);
         break;
     case REC_PACE:
-        quality_pace(GetTickCount64(), e.text);
+        quality_pace(g_app.audio.game.s, e.text);
         gpu_report_pace(e.text);
         break;
     case REC_BUFFER:

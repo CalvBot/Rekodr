@@ -797,6 +797,9 @@ static void ui_window_title(wchar_t *out, i32 cap, bool release, const char *com
     else swprintf(out, cap, L"%hs %hs dev%hs%hs", APP_NAME, REKODR_VERSION, commit[0] ? " " : "", commit);
 }
 
+static void state_place(RECT work, i32 *x, i32 *y, i32 *w, i32 *h); // state.cpp
+static bool state_open_max();                                         // state.cpp
+
 static bool ui_init()
 {
     HINSTANCE inst = GetModuleHandleW(0);
@@ -810,10 +813,11 @@ static bool ui_init()
     wc.lpszClassName = L"rekodr.window";
     RegisterClassExW(&wc);
 
-    // Centered on Windows' primary monitor, sized for it. A test copy (REKODR_HOME) starts on the rightmost monitor
-    // instead, away from the user's work, unless it's the dev window on the main one or REKODR_MONITOR=main asks for
-    // the main monitor (main_monitor: the fastest, for a test of how fast it draws), or REKODR_MONITOR=off for a place
-    // past every monitor, drawn but seen by no one. The dev window opens where it was.
+    // Where it was when Rekodr last ran (state_place), else centered on Windows' primary monitor, sized for it. A test
+    // copy (REKODR_HOME) starts on the rightmost monitor instead, away from the user's work, unless it's the dev window
+    // on the main one or REKODR_MONITOR=main asks for the main monitor (main_monitor: the fastest, for a test of how
+    // fast it draws), or REKODR_MONITOR=off for a place past every monitor, drawn but seen by no one. The dev window
+    // opens where it was.
     f32 scale = GetDpiForSystem() / 96.f;
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
@@ -827,6 +831,7 @@ static bool ui_init()
         scale = dx / 96.f;
     i32 w = ImMin((i32)(1280 * scale), (i32)(work.right - work.left)), h = ImMin((i32)(800 * scale), (i32)(work.bottom - work.top));
     i32 x = work.left + (work.right - work.left - w) / 2, y = work.top + (work.bottom - work.top - h) / 2;
+    state_place(work, &x, &y, &w, &h);
     live_place(work, &x, &y, &w, &h);
     if (off_screen()) x = off_screen_area().left, y = off_screen_area().top;
     wchar_t title[64];
@@ -860,7 +865,9 @@ static void ui_show(Screen screen)
     // A test copy (REKODR_HOME) shows itself without taking the foreground, so tests leave the user's work alone
     bool test = is_test_copy();
     if (!ui.shown) {
-        ShowWindow(ui.hwnd, IsZoomed(ui.hwnd) ? SW_SHOWMAXIMIZED : test ? SW_SHOWNOACTIVATE : SW_SHOW);
+        bool max = IsZoomed(ui.hwnd) || (state_open_max() && !ui.shown_once);
+        ShowWindow(ui.hwnd, max ? SW_SHOWMAXIMIZED : test ? SW_SHOWNOACTIVATE : SW_SHOW);
+        ui.shown_once = true;
         ui.shown = true;
         library_window_shown(true);
     }

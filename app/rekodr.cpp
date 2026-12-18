@@ -174,4 +174,5 @@ void imgui_debug_print(const char *fmt, ...)
 #include "render.cpp"
 #include "gpureport.cpp"
 #include "record.cpp"
+#include "state.cpp"
 #include "main.cpp"

@@ -6397,6 +6397,40 @@ TEST(test_log_queue)
     DeleteFileW(path);
 }
 
+// state.txt: the window, a step-down for the recording settings it was for, and the pace windows with their games,
+// oldest first, come back as they were; a step-down for other settings, or a bad line, is left out
+TEST(test_state_text)
+{
+    static QualityPace keep[COUNT(g_pace)];
+    memcpy(keep, g_pace, sizeof g_pace);
+    i32 keep_count = g_pace_count, keep_next = g_pace_next;
+    g_pace_count = g_pace_next = 0;
+    quality_pace("a.exe", "10000|9900|594|0");
+    quality_pace("b.exe", "10000|10000|500|100");
+    static char text[sizeof g_state.last];
+    StateWindow w = {-1910, 20, 1280, 800, true}, got;
+    LONG step;
+    state_text(w, SUP_STEP_ENCODER, 77, text, sizeof text);
+    T(strstr(text, "window = -1910 20 1280 800 1\n") && strstr(text, "stepdown = 2 000000000000004d\n") &&
+      strstr(text, "pace = 10000|9900|594|0|a.exe\npace = 10000|10000|500|100|b.exe\n"));
+    static char copy[sizeof text];
+    str_set(copy, text);
+    state_parse(copy, 77, &got, &step);
+    T(got.x == -1910 && got.y == 20 && got.w == 1280 && got.h == 800 && got.max && step == SUP_STEP_ENCODER);
+    T(g_pace_count == 2 && !strcmp(g_pace[0].game, "a.exe") && !strcmp(g_pace[1].game, "b.exe") &&
+      g_pace[1].drops == 100 && g_pace[1].video_ms == 10000);
+    str_set(copy, text);
+    state_parse(copy, 78, &got, &step); // the settings changed while closed
+    T(step == 0 && got.w == 1280 && g_pace_count == 2);
+    str_set(copy, "window = 1 2\nstepdown = 9 4d\npace = x\n");
+    state_parse(copy, 77, &got, &step);
+    T(got.w == 0 && step == 0 && g_pace_count == 0);
+    state_text({}, 0, 77, text, sizeof text);
+    T(!strstr(text, "window") && !strstr(text, "stepdown") && !strstr(text, "pace"));
+    memcpy(g_pace, keep, sizeof g_pace);
+    g_pace_count = keep_count, g_pace_next = keep_next;
+}
+
 // At start, update\ keeps only a setup newer than this version, and skip.txt
 TEST(test_update_downloads_tidy)
 {
@@ -9929,20 +9963,27 @@ TEST(test_quality)
     quality_check(c, hw, &w);
     T(!w.why[Q_RES][0] && !w.why[Q_FPS][0]);
 
-    // Measured: under a minute of play says nothing; then lag or drops, whichever lost more, from the last 10 min
+    // Measured: under a minute of play says nothing; then lag or drops, whichever lost more, from the last 10 min of
+    // play of the game played last
     g_pace_count = g_pace_next = 0;
-    u64 t = 100000000;
-    quality_pace(t, "10000|9900|594|0");
-    T(quality_lost(t) == -1);
-    for (i32 i = 1; i < 6; i++) quality_pace(t + i * 10000, "10000|9900|594|0");
-    T(quality_lost(t + 50000) == 1);
-    quality_pace(t + 60000, "10000|10000|500|100"); // 100 dropped: 2.4% of all frames, more than the lag
-    T(quality_lost(t + 60000) == 2);
-    T(quality_lost(t + 60000 + QUALITY_SPAN_MS) == -1); // all older than 10 min
-    quality_pace(t, "bad");
-    T(g_pace_count == 7);
-    for (i32 i = 0; i < 100; i++) quality_pace(t + i * 10000, "10000|9000|540|0"); // the ring keeps the newest
-    T(g_pace_count == COUNT(g_pace) && quality_lost(t + 990000) == 10);
+    T(quality_lost() == -1);
+    quality_pace("a.exe", "10000|9900|594|0");
+    T(quality_lost() == -1);
+    for (i32 i = 1; i < 6; i++) quality_pace("a.exe", "10000|9900|594|0");
+    T(quality_lost() == 1);
+    quality_pace("a.exe", "10000|10000|500|100"); // 100 dropped: 2.4% of all frames, more than the lag
+    T(quality_lost() == 2);
+    quality_pace("b.exe", "10000|10000|600|0"); // another game: its own play, under a minute of it
+    T(quality_lost() == -1);
+    for (i32 i = 0; i < 5; i++) quality_pace("b.exe", "10000|10000|600|0");
+    T(quality_lost() == 0);
+    quality_pace("a.exe", "bad");
+    T(g_pace_count == 13);
+    for (i32 i = 0; i < 60; i++) quality_pace("a.exe", "10000|10000|600|0"); // 10 min of play without loss
+    quality_pace("a.exe", "10000|9000|540|0"); // still 10 min looked at: the oldest window is left out
+    T(quality_lost() == 0);
+    for (i32 i = 0; i < 300; i++) quality_pace("a.exe", "10000|9000|540|0"); // the ring keeps the newest
+    T(g_pace_count == COUNT(g_pace) && quality_lost() == 10);
     hw.lost_pct = 10;
     c.fps = 60;
     quality_check(c, hw, &w);

@@ -484,6 +484,7 @@ enum Screen : u8 {
 struct Ui {
     HWND   hwnd;     // the main window; exists from startup, hidden until opened
     bool   shown;
+    bool   shown_once; // shown since the start (the first show may maximise it: state.cpp)
     bool   game_front; // a game's window is in front (game_window_in_front): only what plays is decoded for show
     Screen screen;
     bool   help_open;

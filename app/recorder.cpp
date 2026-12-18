@@ -40,7 +40,7 @@ enum RecEvent : i64 {
     REC_STEPDOWN,     // main's own: the recorder kept dying, so it records with safer settings; text: which
 };
 
-static void quality_pace(u64 tick, const char *text);
+static void quality_pace(const char *game, const char *text);
 
 static i32 codec_index(const char *codec)
 {

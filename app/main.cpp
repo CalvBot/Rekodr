@@ -786,6 +786,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             toast_share_watch();
             raw_tick();
             telemetry_tick();
+            state_save(false);
             render_tick();
             webcam_tick();
             soak_tick();
@@ -1064,6 +1065,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g_app.ui.setup_open = !g_app.config.setup_done;
     g_dev = g_app.config.dev_log || dev_env();
     live_load();
+    state_load(); // before the window and the recorder: they start as they were
     {
         wchar_t exe[MAX_PATH];
         GetModuleFileNameW(0, exe, MAX_PATH);
@@ -1169,6 +1171,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     g_main_running = false;
     live_save(true);
+    state_save(true);
     play_volume_flush(true);
     log_line("main: quitting");
     // Each part's stop, timed: the log names any that held the quit up
