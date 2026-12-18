@@ -2860,12 +2860,11 @@ static bool tl_ease_view(i64 *end, i64 *span, i64 to_end, i64 to_span, f64 k, f6
     return true;
 }
 
-// How far this frame's step of an ease goes (tl_ease_view's k): a fast ease-out, about 75 ms to 95%. The editors'
-// views ease with it too.
-static f64 tl_ease_k()
+// How far a frame `dt` s after the last steps an ease (tl_ease_view's k): a fast ease-out, about 75 ms to 95%. The
+// editors' views ease with it too.
+static f64 tl_ease_k(f32 dt)
 {
     const f64 TAU = 0.025;
-    f32 dt = ImGui::GetIO().DeltaTime;
     if (dt > 1 / 50.f) dt = 1 / 50.f; // the first frame after a quiet wait eases from where it was
     return 1 - exp(-(f64)dt / TAU);
 }
@@ -2877,7 +2876,7 @@ static void tl_ease(f32 w)
 {
     Timeline &tl = g_app.timeline;
     tl.shown_frame = ImGui::GetFrameCount();
-    f64 k = tl_ease_k();
+    f64 k = tl_ease_k(ImGui::GetIO().DeltaTime);
     if (tl.follow && tl.shown_last_follow && tl.view_span_us == tl.shown_last_span)
         tl.shown_end += tl.view_end_us - tl.shown_last_end;
     tl.shown_last_end = tl.view_end_us;

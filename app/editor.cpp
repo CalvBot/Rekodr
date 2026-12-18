@@ -1429,24 +1429,17 @@ static void ed_view_clamp()
     if (ed.view_from < 0) ed.view_from = 0;
 }
 
-// Zooms the view by `factor` around time `at`.
-static void ed_view_zoom(f64 factor, f64 at)
-{
-    Editor &ed = g_app.editor;
-    f64 frac = zoom_keep_frac(at, ed.view_from, ed.view_span);
-    ed.view_span *= factor;
-    ed_view_clamp();
-    ed.view_from = at - frac * ed.view_span;
-    ed_view_clamp();
-}
-
-// The zoom keys' glide: the view eases to where a key sends it, as the Timeline's does (a fast ease-out, the span
-// changing by even ratios around the time that stays put). Any other change to the view on the way stops it there.
+// The view's glide: a zoom, a wheel's pan or a zoom key eases the view to where it sends it, with the Timeline's own
+// ease (tl_ease_view, tl_ease_k): a fast ease-out, the span changing by even ratios around the time that stays put.
+// Wheel ticks move where it goes, so they stack. Any other change to the view on the way (a drag) stops it there.
 static struct {
     bool on;
     f64  from, span;          // where it goes
     f64  at_from, at_span;    // the view it set last, to see whether something else moved it
 } g_ed_glide;
+
+static bool tl_ease_view(i64 *end, i64 *span, i64 to_end, i64 to_span, f64 k, f64 w); // timeline.cpp
+static f64  tl_ease_k(f32 dt);                                                         // timeline.cpp
 
 // Where the view is going: the glide's end while it moves, else the view
 static void ed_view_goal(f64 *from, f64 *span)
@@ -1469,6 +1462,38 @@ static void ed_view_go(f64 from, f64 span)
     ui_wake();
 }
 
+// Zooms the view by `factor` around time `at`, from where it's going
+static void ed_view_zoom(f64 factor, f64 at)
+{
+    Editor &ed = g_app.editor;
+    f64 f0 = ed.view_from, s0 = ed.view_span;
+    ed_view_goal(&ed.view_from, &ed.view_span);
+    f64 frac = zoom_keep_frac(at, ed.view_from, ed.view_span);
+    ed.view_span *= factor;
+    ed_view_clamp();
+    ed.view_from = at - frac * ed.view_span;
+    ed_view_clamp();
+    f64 from = ed.view_from, span = ed.view_span;
+    ed.view_from = f0, ed.view_span = s0;
+    ed_view_go(from, span);
+}
+
+// Zooms by `factor` around the middle of where the view is going: the zoom keys and buttons
+static void ed_view_zoom_mid(f64 factor)
+{
+    f64 from, span;
+    ed_view_goal(&from, &span);
+    ed_view_zoom(factor, from + span / 2);
+}
+
+// Pans where the view is going by `by` seconds
+static void ed_view_pan(f64 by)
+{
+    f64 from, span;
+    ed_view_goal(&from, &span);
+    ed_view_go(from + by, span);
+}
+
 // The glide's step for a frame `dt` s after the last; `land` puts the view where it goes at once.
 static void ed_glide_step(f32 dt, bool land = false)
 {
@@ -1479,20 +1504,16 @@ static void ed_glide_step(f32 dt, bool land = false)
         g.on = false;
         return;
     }
-    if (dt > 1 / 50.f) dt = 1 / 50.f; // the first frame after a quiet wait eases from where it was
-    f64 k = land ? 1 : 1 - exp(-(f64)dt / 0.025);
-    f64 a0 = ed.view_from, s0 = ed.view_span, a1 = g.from, s1 = g.span;
-    f64 f = s0 != s1 ? (a1 - a0) / (s0 - s1) : 1e9; // where the still point sits across the view
-    f64 s = s0 + (s1 - s0) * k, a = a0 + (a1 - a0) * k;
-    if (fabs(f - 0.5) <= 1.5 && k < 1) {
-        s = exp(log(s0) + (log(s1) - log(s0)) * k);
-        a = a0 + f * s0 - f * s;
-    }
-    if (k >= 1 || (fabs(a1 - a) < s1 * 1e-4 && fabs(s1 - s) < s1 * 1e-4)) { // under half a pixel on any screen
-        a = a1, s = s1;
-        g.on = false;
-    } else {
+    auto us = [](f64 v) { return (i64)llround(v * 1e6); };
+    i64 end = us(ed.view_from + ed.view_span), span = us(ed.view_span);
+    // lands when under half a pixel off on a screen 10000 px across
+    bool moving = !land && tl_ease_view(&end, &span, us(g.from + g.span), us(g.span), tl_ease_k(dt), 10000);
+    f64 a = g.from, s = g.span;
+    if (moving) {
+        s = span / 1e6, a = end / 1e6 - s;
         ui_wake(2);
+    } else {
+        g.on = false;
     }
     ed.view_from = g.at_from = a;
     ed.view_span = g.at_span = s;
@@ -1804,8 +1825,7 @@ static void ed_view_input(bool over, bool idle, f32 bx0, f32 bx1, f32 area0, f32
         } else if (wh && my >= area0 && my < area1 && mx < bx0 && max_scroll > 0) {
             ed.lane_scroll -= wh * lane_h * 0.6f;
         } else {
-            ed.view_from -= (wh + io.MouseWheelH) * span * 0.15;
-            ed_view_clamp();
+            ed_view_pan(-(wh + io.MouseWheelH) * span * 0.15);
         }
     }
     if (over && idle && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
@@ -4107,12 +4127,12 @@ static void screen_editor()
         kit_next_tip("Zoom out\nWhole clip, again: back\nZoom to in and out\nClose around the playhead"
                      "\nZoom around the mouse\nZoom around the playhead",
                      "-\n\\\nCtrl+\\\nShift+\\\nAlt+Wheel\nAlt+Shift+Wheel");
-        if (kit_icon_button(ICON_ZOOM_OUT, "##view_out", KIT_GHOST, ed.view_span < alen)) ed_view_zoom(2, ed.view_from + ed.view_span / 2);
+        if (kit_icon_button(ICON_ZOOM_OUT, "##view_out", KIT_GHOST, ed.view_span < alen)) ed_view_zoom_mid(2);
         ImGui::SameLine(0, kit_px(2));
         kit_next_tip("Zoom in\nWhole clip, again: back\nZoom to in and out\nClose around the playhead"
                      "\nZoom around the mouse\nZoom around the playhead",
                      "+\n\\\nCtrl+\\\nShift+\\\nAlt+Wheel\nAlt+Shift+Wheel");
-        if (kit_icon_button(ICON_ZOOM_IN, "##view_in", KIT_GHOST, ed.view_span > 0.51)) ed_view_zoom(0.5, ed.view_from + ed.view_span / 2);
+        if (kit_icon_button(ICON_ZOOM_IN, "##view_in", KIT_GHOST, ed.view_span > 0.51)) ed_view_zoom_mid(0.5);
     }
     {
         bool lit = ed.edit.piece_count > 0 && !adv_on();
@@ -4255,8 +4275,8 @@ static void screen_editor()
         if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) ed_paste(p.pos);
         if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) ed_undo(io.KeyShift);
         if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) ed_undo(true);
-        if (!ctrl && (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd))) ed_view_zoom(0.5, ed.view_from + ed.view_span / 2);
-        if (!ctrl && (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract))) ed_view_zoom(2, ed.view_from + ed.view_span / 2);
+        if (!ctrl && (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd))) ed_view_zoom_mid(0.5);
+        if (!ctrl && (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract))) ed_view_zoom_mid(2);
         // Left and Right jump between keys, the trim's ends and the pieces (a second with Shift); comma and period
         // step a frame. All on the axis, so cuts are stepped over.
         for (i32 dir = -1; dir <= 1; dir += 2) {
