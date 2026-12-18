@@ -313,6 +313,7 @@ static struct {
     i32           gz_len;
     char          code[REPORT_ID_MAX];
     bool          open;        // open the window at the next frame
+    i32           drawn;       // the frame it was last drawn in
     bool          after_crash; // this copy was started after a crash: ask once whether to share
 } g_logs;
 

@@ -7676,6 +7676,8 @@ static void share_logs_window()
         ImGui::OpenPopup("##sharelogs");
     }
     if (!kit_dialog_begin("##sharelogs")) return;
+    g_logs.open = false; // a Share logs asked for while it is up is this one: Close doesn't open it again
+    g_logs.drawn = ImGui::GetFrameCount();
     static u64 copied_at;
     u64 now = GetTickCount64();
     bool service = g_gamedb.service[0] != 0, copied = copied_at && now - copied_at < 2000;

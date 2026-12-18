@@ -2196,9 +2196,12 @@ static const UitStep UIT_SHARE_LOGS[] = {
     uit_settle(1500),
     {UIT_END},
 };
+// Close shuts it and it stays shut, though Share logs was asked for again while it was up
+static bool uit_share_shut() { return ImGui::GetFrameCount() - g_logs.drawn > 30; }
 static const UitStep UIT_SHARE_LOGS_CLOSE[] = {
+    uit_do(share_logs_start),
     uit_click("Close", "Share logs: Close"),
-    uit_settle(1000),
+    uit_wait(uit_share_shut, "Share logs: Close shuts it for good", 5000),
     {UIT_END},
 };
 
