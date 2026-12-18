@@ -203,6 +203,36 @@ static void prune_activity(const RecSettings &s, i64 oldest_us, const wchar_t *n
     ReleaseSRWLockExclusive(&g_activity_lock);
 }
 
+// Drops the lines of <buffer>\gaps.tsv ("from_us<TAB>to_us<TAB>why") for gaps that end before the buffer's oldest
+// footage, so it holds only gaps the buffer still has. Rewritten only when a line goes.
+static void prune_gaps(const Path &buffer_dir, i64 oldest_us)
+{
+    Path path = path_join(buffer_dir, L"gaps.tsv");
+    char *text = read_file(path.s, 0);
+    if (!text) return;
+    static char kept[256 * 1024];
+    i32 n = 0, gone = 0;
+    for (char *line = text; *line;) {
+        char *next = strchr(line, '\n');
+        next = next ? next + 1 : line + strlen(line);
+        char *tab = strchr(line, '\t');
+        i64 to = tab && tab < next ? _strtoi64(tab + 1, 0, 10) : 0;
+        if (to < oldest_us || n + (next - line) > (i64)sizeof kept) {
+            gone++;
+        } else {
+            memcpy(kept + n, line, next - line);
+            n += (i32)(next - line);
+        }
+        line = next;
+    }
+    free(text);
+    if (!gone) return;
+    FILE *f = file_new(path);
+    if (!f) return;
+    fwrite(kept, 1, n, f);
+    if (file_new_done(f, path)) log_line("prune: %d gaps older than the buffer dropped from gaps.tsv", gone);
+}
+
 static void prune_pass()
 {
     static RecSettings s;
@@ -303,6 +333,7 @@ static void prune_pass()
     if (g_prune.passes++ % 120 == 0) { // at start, then hourly
         prune_activity(s, oldest ? oldest : cutoff, L"activity.tsv");
         prune_activity(s, oldest ? oldest : cutoff, L"focus.tsv");
+        prune_gaps(s.buffer_dir, oldest ? oldest : cutoff);
     }
 
     if (have_free) GetDiskFreeSpaceExW(s.buffer_dir.s, &free_bytes, 0, 0);

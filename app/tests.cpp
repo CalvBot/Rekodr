@@ -6397,6 +6397,30 @@ TEST(test_log_queue)
     DeleteFileW(path);
 }
 
+// gaps.tsv keeps only the gaps that end in the buffer, the oldest footage at 2000
+TEST(test_prune_gaps)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-tests-gaps-%lu", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, dir.s, 0);
+    Path gaps = path_join(dir, L"gaps.tsv");
+    FILE *f = _wfopen(gaps.s, L"wb");
+    fputs("100\t900\tcrashed\n1500\t2500\tstopped\n3000\t3100\tcrashed\n", f);
+    fclose(f);
+    prune_gaps(dir, 2000);
+    char *text = read_file(gaps.s, 0);
+    T(text && !strcmp(text, "1500\t2500\tstopped\n3000\t3100\tcrashed\n"));
+    free(text);
+    prune_gaps(dir, 2000); // nothing more to drop: left as it is
+    text = read_file(gaps.s, 0);
+    T(text && !strcmp(text, "1500\t2500\tstopped\n3000\t3100\tcrashed\n"));
+    free(text);
+    DeleteFileW(gaps.s);
+    T(RemoveDirectoryW(dir.s));
+}
+
 // A log that grows past LOG_ROLL_BYTES while running becomes <name>.old.log, and the next line starts a new one
 TEST(test_log_roll)
 {
