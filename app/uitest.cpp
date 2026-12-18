@@ -1173,6 +1173,58 @@ static const UitStep UIT_GAP_PLAY[] = {
     uit_drag("Video row", 320, 0, 240), uit_settle(2000), {UIT_END},
 };
 
+// "sound-only", over a buffer of a minute of tone and no video (uitest.ps1): 60 s in view ending 25 s past the
+// newest sound and no playhead; a click on the video row 5 s before the newest sound puts the playhead there, and
+// Play runs on over the sound
+static i64 g_uit_sound_at, g_uit_sound_to;
+static i32 g_uit_sound_frames;
+static bool uit_sound_read()
+{
+    const BufferIdx *b = g_app.timeline.idx;
+    return b && !b->seg_count && b->stream_count && b->newest_us;
+}
+static void uit_sound_view()
+{
+    Timeline &tl = g_app.timeline;
+    tl_play_stop();
+    tl.follow = false;
+    tl.view_span_us = 60 * 1000000LL;
+    tl.view_end_us = tl.idx->newest_us + 25 * 1000000LL; // the last 35 s of sound, and 25 s past it
+    tl.playhead_us = 0;
+    g_uit_sound_frames = 0;
+}
+// The Video row's place on screen is the last frame's: a few frames on, it is the view's set above
+static bool uit_sound_shown() { return ++g_uit_sound_frames > 10; }
+static bool uit_sound_head()
+{
+    const Timeline &tl = g_app.timeline;
+    if (tl.playhead_us != g_uit_sound_at)
+        log_line("uitest: playhead %+.3f s from the newest sound (%.1f s of sound)",
+                 (tl.playhead_us - tl.idx->newest_us) / 1e6, (tl.idx->newest_us - tl.idx->oldest_us) / 1e6);
+    g_uit_sound_at = tl.playhead_us;
+    return tl.playhead_us && tl.playhead_us >= tl.idx->oldest_us && tl.playhead_us <= tl.idx->newest_us;
+}
+static bool uit_sound_plays()
+{
+    const Timeline &tl = g_app.timeline;
+    g_uit_sound_to = tl.playhead_us;
+    return tl.playing && tl.playhead_us > g_uit_sound_at + 2000000;
+}
+static bool uit_sound_paused()
+{
+    const Timeline &tl = g_app.timeline;
+    log_line("uitest: paused at %+.3f s from where Play had got to", (tl.playhead_us - g_uit_sound_to) / 1e6);
+    return !tl.playing && tl.playhead_us >= g_uit_sound_to && tl.playhead_us < g_uit_sound_to + 1000000;
+}
+static const UitStep UIT_SOUND_ONLY[] = {
+    uit_wait(uit_sound_read, "the Timeline read a buffer of sound with no video", 20000), uit_do(uit_sound_view),
+    uit_wait(uit_sound_shown, "the Timeline shows the minute around the newest sound", 2000),
+    uit_scrub_drag("Video row", 0, 5, 5),
+    uit_wait(uit_sound_head, "a click on the video row put the playhead on the sound", 2000), uit_do(uit_gap_play),
+    uit_wait(uit_sound_plays, "Play runs on over the sound", 10000), uit_do(uit_gap_pause),
+    uit_wait(uit_sound_paused, "paused, the playhead stays where Play had got to", 2000), uit_settle(1000), {UIT_END},
+};
+
 // Tooltips, each held for a shot (uitest.ps1 -Shots): on the Timeline with an In and Out set ("tip-<target>"), and
 // in the editor on its 2-minute clip ("edit-tip-<target>"; edit-tip-split in Advanced)
 static void uit_select();
@@ -3215,7 +3267,7 @@ static const struct {
     {"frame-step", UIT_FRAME_STEP},
     {"redraw", UIT_REDRAW},
     {"head-in", UIT_HEAD}, {"head-out", UIT_HEAD}, {"head-mid", UIT_HEAD}, {"head-drag", UIT_HEAD_DRAG},
-    {"gap-play", UIT_GAP_PLAY},
+    {"gap-play", UIT_GAP_PLAY}, {"sound-only", UIT_SOUND_ONLY},
     {"viewbar-ends", UIT_VIEWBAR_ENDS},
     {"viewbar-left", UIT_VIEWBAR_LEFT},
     {"storage", UIT_STORAGE},

@@ -621,7 +621,7 @@ struct BufferIdx {
     i32             audio_seg_count, audio_seg_cap;
     ActivityEntry   activity[4096];
     i32             activity_count;
-    i64             oldest_us, newest_us; // video footage span (0 if none)
+    i64             oldest_us, newest_us; // video footage span; with no video the sound's (0 if none)
     i64             video_written_us;     // last write of the newest run's list.csv: recent = recording now
 };
 

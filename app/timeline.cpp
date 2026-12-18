@@ -1962,7 +1962,7 @@ static void tl_play_start(i64 at, bool range = false)
     tl.row_play[0] = 0;
     tl_status_drop(true);
     tl.play_error[0] = 0;
-    if (!b.seg_count) return;
+    if (!b.newest_us) return;
     i64 from = tl_play_from(at);
     if (!tl.eng || tl.parked_us != at) tl_play_park(from, at);
     if (!tl.eng) {
@@ -2263,7 +2263,7 @@ static void tl_play_update()
         return;
     }
     const BufferIdx &b = *tl.idx;
-    if (!b.seg_count) {
+    if (!b.newest_us) {
         tl_play_close();
         return;
     }
@@ -2937,11 +2937,11 @@ static void tl_set_edge(bool in, i64 t)
     tl_clamp_selection();
 }
 
-// The newest footage's first frame (its keyframe), 0 with none
+// The newest footage's first frame (its keyframe); with no video the end of the sound, 0 with neither
 static i64 tl_newest_frame()
 {
     const BufferIdx &b = *g_app.timeline.idx;
-    return b.seg_count ? b.segs[b.seg_count - 1].start_us : 0;
+    return b.seg_count ? b.segs[b.seg_count - 1].start_us : b.newest_us;
 }
 
 // The playhead: where it was put, or with none (Live) the live edge: now while the footage is being recorded
@@ -7463,7 +7463,7 @@ static void screen_timeline()
         take(grab_play);
         return to;
     };
-    if (ImGui::IsItemActivated() && b.seg_count) {
+    if (ImGui::IsItemActivated() && b.newest_us) {
         tl.drag_x = io.MousePos.x;
         tl.dragged = false;
         tl.drag_anchor_us = mouse_frame;
@@ -7608,7 +7608,7 @@ static void screen_timeline()
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     tl_ease(c.x1 - c.x0);
     set_view(); // the view may have moved: draw it where it is now
-    tl.hovering = bar_hovered && tl.drag == TL_DRAG_NONE && b.seg_count > 0;
+    tl.hovering = bar_hovered && tl.drag == TL_DRAG_NONE && b.newest_us;
     tl.hover_us = tl_t(c, mx);
     has_sel = tl.sel_in && tl.sel_out > tl.sel_in;
     i64 view_end = c.start + c.span;
@@ -8321,7 +8321,7 @@ static void screen_timeline()
     {
         f32 fw = floorf(32 * s);
         ImU32 solid = col32(COL_PANEL), clear = col32(COL_PANEL, 0);
-        bool more_before = b.seg_count && b.oldest_us < c.start, more_after = now > view_end;
+        bool more_before = b.newest_us && b.oldest_us < c.start, more_after = now > view_end;
         if (more_before)
             dl->AddRectFilledMultiColor(ImVec2(c.x0, y_tracks), ImVec2(c.x0 + fw, y_bottom), solid, clear, clear,
                                         solid);
@@ -8382,7 +8382,7 @@ static void screen_timeline()
     tl_menus();
     lib_note_draw(false); // a Share's note, such as why a link can't be shared, where it was pressed
     tl_marker_note(mark_open, &mark_show_at, s, fh);
-    if (!tl.loaded || !b.seg_count) {
+    if (!tl.loaded || !b.newest_us) {
         const char *msg = !tl.loaded ? "Reading the buffer..." : "Nothing recorded yet";
         ImVec2 sz = ImGui::CalcTextSize(msg);
         dl->AddText(ImVec2(floorf((c.x0 + c.x1 - sz.x) / 2), floorf(y_video + (video_h - th) / 2)), col32(COL_DIM), msg);
@@ -8424,7 +8424,7 @@ static void screen_timeline()
         ImGui::SetCursorScreenPos(ImVec2(x, ty));
         if (active) kit_next_tip("Pause", "Space");
         else kit_next_tip("Play\nPlay In to Out", "Space\nShift+Space or Shift+Click");
-        if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.seg_count > 0) && !play_early) {
+        if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.newest_us > 0) && !play_early) {
             if (ImGui::GetIO().KeyShift) tl_play_range(now);
             else tl_play_toggle();
         }
@@ -8463,7 +8463,7 @@ static void screen_timeline()
         f32 clock_px = ImGui::CalcTextSize(clock_w).x;
         ImGui::PopFont();
         bool typing_play =
-            time_slot(TL_EDIT_PLAY, x, clock_px, play ? play : now, b.seg_count > 0, "Go to a time", when);
+            time_slot(TL_EDIT_PLAY, x, clock_px, play ? play : now, b.newest_us > 0, "Go to a time", when);
         ImGui::PushFont(g_font_bold);
         if (!typing_play) dl->AddText(ImVec2(x, floorf(ty + (fh - ImGui::GetFontSize()) / 2)), col32(COL_TEXT), when);
         x += clock_px + 18 * s;

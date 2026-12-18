@@ -3639,6 +3639,27 @@ TEST(test_play_engine)
     T(bad.ended && bad.frames >= 12 * 60 - 2 && bad.frames < r.frames);
     T(bad.quiet_blocks == 0);
 
+    // Sound with no video at all: the span is the sound's, and it plays as the Timeline plays it, the tone to its end
+    {
+        remove_tree(path_join(root, L"video"));
+        BufferIdx *s = (BufferIdx *)calloc(1, sizeof(BufferIdx));
+        T(buffer_read(root, s) && !s->seg_count && s->stream_count == 1);
+        printf("sound only: %.1f s from %.1f s after the start\n", (s->newest_us - s->oldest_us) / 1e6,
+               (s->oldest_us - t0) / 1e6);
+        T(s->oldest_us >= t0 && s->oldest_us < t0 + TL_SEC && s->newest_us - s->oldest_us >= 19 * TL_SEC);
+        static PlayList o;
+        play_list_buffer(&o, *s, root, s->oldest_us, s->newest_us);
+        o.gaps = true;
+        o.end_us = s->newest_us;
+        PlayTestRun sr = play_test_play(o, s->oldest_us);
+        printf("play sound only: %d steps (60ths), %d frames, %d quiet blocks, ended %d\n", sr.steps, sr.frames,
+               sr.quiet_blocks, sr.ended);
+        T(sr.ended && sr.frames == 0 && sr.steps >= 19 * 60 && sr.quiet_blocks <= 1);
+        play_list_free(&o);
+        buffer_idx_free(s);
+        free(s);
+    }
+
     play_list_free(&l);
     buffer_idx_free(b);
     free(b);

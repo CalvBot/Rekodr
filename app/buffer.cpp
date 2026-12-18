@@ -199,6 +199,19 @@ static void video_span(BufferIdx *b)
     b->newest_us = b->segs[b->seg_count - 1].end_us;
 }
 
+// With no video at all, the span is the sound's, so a buffer of sound alone can be played. A segment still being
+// written counts from its start.
+static void sound_span(BufferIdx *b)
+{
+    if (b->seg_count) return;
+    for (i32 i = 0; i < b->audio_seg_count; i++) {
+        const AudioSeg &a = b->audio_segs[i];
+        i64 end = a.end_us ? a.end_us : a.start_us;
+        if (!b->oldest_us || a.start_us < b->oldest_us) b->oldest_us = a.start_us;
+        if (end > b->newest_us) b->newest_us = end;
+    }
+}
+
 static void read_video(const Path &video_dir, BufferIdx *b, BufferScratch *s)
 {
     list_dirs(video_dir, s);
@@ -435,6 +448,7 @@ static bool buffer_read(const Path &buffer_dir, BufferIdx *b, const BufferIdx *p
         read_video(video, b, s);
         read_audio(audio, b, s);
     }
+    sound_span(b);
     read_activity(buffer_dir, b);
     free(s->files);
     free(s->lines);
