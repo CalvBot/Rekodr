@@ -1008,6 +1008,7 @@ struct Player {
     f64               shown_pos;   // the scrub bar's knob as drawn, easing to `pos` after a jump
     i32               shown_frame; // the ImGui frame it was last drawn in
     u32               shown_gen;   // the open it was drawn for: a new clip's knob starts where it is
+    i64               pulse_us;    // when a Play started it: the knob's glow (play_pulse)
     bool              paused, ended, seeking; // seeking: the picture where it was moved to isn't in yet
     f64               start_at;  // where it starts once loaded
     bool              scrubbing; // the scrub bar is held: the scrub worker's pictures show until it's let go
@@ -1241,6 +1242,7 @@ struct Timeline {
     i64           view_end_us, view_span_us;
     bool          follow;       // the right edge stays at now; a pan turns it off, going live or panning back on
     i64           shown_end, shown_span, shown_play; // the view and playhead as drawn, easing to the real ones
+    i64           play_pulse_us; // when Space or Play started playing: the playhead's glow (play_pulse)
     i64           shown_last_end, shown_last_span;   // the view the ease went toward last frame
     bool          shown_last_follow;                 // and whether it followed now
     i32           shown_frame;  // the ImGui frame the ease last ran in

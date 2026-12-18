@@ -1958,7 +1958,7 @@ static void tl_play_start(i64 at, bool range = false)
     tl.playhead_us = tl.play_set_us = play_pos(tl.eng);
 }
 
-// Play or Pause.
+// Play or Pause. A Play gives the playhead its glow (play_pulse), whether or not the footage is in yet.
 static void tl_play_toggle()
 {
     Timeline &tl = g_app.timeline;
@@ -1967,12 +1967,13 @@ static void tl_play_toggle()
         if (!p.paused && !p.ended) player_pause(&p);
         else {
             if (p.ended) player_seek(&p, 0);
+            tl.play_pulse_us = now_us();
             player_play(&p);
         }
         return;
     }
     if (tl.playing) tl_play_stop();
-    else tl_play_start(tl_playhead());
+    else tl.play_pulse_us = now_us(), tl_play_start(tl_playhead());
 }
 
 // Range play (Shift+Space, Shift+click on Play) zooms to In-Out as it starts. Off: the view stays as it is.
@@ -1989,6 +1990,7 @@ static void tl_play_range(i64 now)
     i64 at = tl_playhead();
     if (at < tl.sel_in || at >= tl.sel_out) at = tl.sel_in;
     tl.playhead_us = at;
+    tl.play_pulse_us = now_us();
     tl_play_start(at, true);
     if (!tl.playing) return;
     log_line("timeline: plays In to Out");
@@ -7898,7 +7900,15 @@ static void screen_timeline()
     if (tl.drag != TL_DRAG_NONE && tl.dragged) tl.shown_play = tl_playhead();
     tl_zoom_bar_draw(dl);
     i64 play = tl.shown_play;
-    if (play) wa_draw_playhead(dl, tl_x(c, play), y_tracks, y_bottom, tl.playhead_us ? COL_ACCENT : COL_RED);
+    if (play) {
+        // The glow around the line and around the head (wa_draw_playhead's shapes)
+        f32 px = tl_x(c, play), lw = wa_line_w(), left = wa_line_left(px, lw), mid = left + lw / 2;
+        f32 pulse = play_pulse(tl.play_pulse_us), hw = floorf(5 * s) + lw / 2, body = floorf(y_tracks - 3 * s) - floorf(4 * s);
+        play_pulse_draw(dl, ImVec2(left, y_tracks), ImVec2(left + lw, y_bottom), lw / 2, pulse);
+        play_pulse_draw(dl, ImVec2(mid - hw, body - floorf(7 * s)), ImVec2(mid + hw, body), floorf(2 * s), pulse);
+        g_uit_seen.pulse = pulse, g_uit_seen.pulse_at = ImVec2(mid, y_tracks), g_uit_seen.pulse_r = lw / 2;
+        wa_draw_playhead(dl, px, y_tracks, y_bottom, tl.playhead_us ? COL_ACCENT : COL_RED);
+    }
     // The time under the mouse, or at the edge being dragged, on the ruler
     {
         i64 t = pill_t;

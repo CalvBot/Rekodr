@@ -3904,6 +3904,22 @@ TEST(test_scrub_shot_off)
     T(scrub_shot_off(k, 115.0) == 0 && scrub_shot_off(k, 115.0005) == 0 && scrub_shot_off(k, 115.002) > 0);
 }
 
+// Play's glow: from a press it runs PLAY_PULSE_US, asking for frames only while it shows; none before a press
+TEST(test_play_pulse)
+{
+    i32 keep = g_app.ui.frames_left;
+    g_app.ui.frames_left = 0;
+    T(play_pulse(0) < 0 && g_app.ui.frames_left == 0);
+    f32 t = play_pulse(now_us());
+    T(t >= 0 && t < 0.5f && g_app.ui.frames_left > 0);
+    g_app.ui.frames_left = 0;
+    t = play_pulse(now_us() - PLAY_PULSE_US / 2);
+    T(t > 0.4f && t < 0.9f && g_app.ui.frames_left > 0);
+    g_app.ui.frames_left = 0;
+    T(play_pulse(now_us() - PLAY_PULSE_US) < 0 && g_app.ui.frames_left == 0);
+    g_app.ui.frames_left = keep;
+}
+
 // dev_scrub_light: only while a game runs; then every pool ask goes to the first decoder and the others' are dropped
 TEST(test_scrub_light)
 {

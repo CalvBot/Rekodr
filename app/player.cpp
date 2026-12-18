@@ -985,9 +985,10 @@ static void player_step(Player *p, i32 dir, f64 fps)
     player_seek(p, (shown > 0 ? shown / 1e6 : p->pos) + dir / (fps > 1 ? fps : 60));
 }
 
+// Play or Pause; a Play gives the knob its glow (play_pulse)
 static void player_toggle(Player *p)
 {
-    if (p->paused) player_play(p);
+    if (p->paused) p->pulse_us = now_us(), player_play(p);
     else player_pause(p);
 }
 
@@ -1215,6 +1216,30 @@ static void fmt_time(f64 s, char *out, i32 cap, bool tenths = false)
     }
 }
 
+// Play's acknowledgement: one short glow in the accent around the playhead after Space or Play started playing
+// at `since_us` (now_us), so a press shows even before the picture moves. How far through it is, 0 to 1, or -1 when
+// it's over; it asks for the frames it needs while it shows, and none after.
+static const i64 PLAY_PULSE_US = 350000;
+static f32 play_pulse(i64 since_us)
+{
+    i64 us = since_us ? now_us() - since_us : PLAY_PULSE_US;
+    if (us < 0 || us >= PLAY_PULSE_US) return -1;
+    ui_wake(2);
+    return (f32)us / PLAY_PULSE_US;
+}
+
+// The glow at `t` (play_pulse): layers around the rect a..z (corner `round`), reaching out further as it fades,
+// eased out. Drawn under what it's around.
+static void play_pulse_draw(ImDrawList *dl, ImVec2 a, ImVec2 z, f32 round, f32 t)
+{
+    if (t < 0) return;
+    f32 fade = (1 - t) * (1 - t), reach = kit_px(3 + 6 * (1 - (1 - t) * (1 - t) * (1 - t)));
+    for (i32 i = 4; i >= 1; i--) {
+        f32 g = reach * i / 4;
+        dl->AddRectFilled(ImVec2(a.x - g, a.y - g), ImVec2(z.x + g, z.y + g), col32(COL_ACCENT, 0.22f * fade), round + g);
+    }
+}
+
 // A seek bar: a thin track, the played part in the accent, a knob at the playhead; track and knob grow under the
 // mouse. Dragging scrubs (approximate seeks while held, exact when let go). `inset`: how far in from the ends the
 // line runs (default: room for the knob). `hover_t`, if given: the time under the mouse while it's over the bar and
@@ -1267,6 +1292,10 @@ static bool scrub_bar(const char *id, Player *p, f32 width, f32 height, f32 inse
     f32 kx = x0 + len * frac;
     dl->AddRectFilled(ImVec2(x0, cy - th / 2), ImVec2(x1, cy + th / 2), col32(COL_HOVER), th);
     dl->AddRectFilled(ImVec2(x0, cy - th / 2), ImVec2(kx, cy + th / 2), col32(COL_ACCENT), th);
-    dl->AddCircleFilled(ImVec2(kx, cy), kit_px(hot ? 7.f : 5.f), col32(0xffffff));
+    f32 kr = kit_px(hot ? 7.f : 5.f);
+    f32 pulse = play_pulse(p->pulse_us);
+    play_pulse_draw(dl, ImVec2(kx - kr, cy - kr), ImVec2(kx + kr, cy + kr), kr, pulse);
+    g_uit_seen.pulse = pulse, g_uit_seen.pulse_at = ImVec2(kx, cy), g_uit_seen.pulse_r = kr;
+    dl->AddCircleFilled(ImVec2(kx, cy), kr, col32(0xffffff));
     return held;
 }

@@ -94,6 +94,9 @@ struct UitSeen {
     bool hover;        // the Library player's seek bar shows the moment under the mouse
     f64 hover_t;       // and that moment, s
     f64 hover_at;      // the time of the picture it shows, -1 with none yet
+    f32 pulse;         // Play's glow (play_pulse) on the playhead or knob drawn last: how far through, -1 none
+    ImVec2 pulse_at;   // and where: the Timeline's playhead line where the tracks start, or the knob's centre
+    f32 pulse_r;       // the line's half width or the knob's radius
 };
 static UitSeen g_uit_seen, g_uit_seen_last;
 static f64     g_tl_sharp_ms_sum; // the Timeline's full-resolution frames at rest: their time, summed
@@ -2077,6 +2080,263 @@ static const UitStep UIT_LIB_SEEK_NAV[] = {
     uit_click("seek"),
     uit_wait(uit_seek_landed, "a click on the seek bar jumps there", 5000),
     uit_wait(uit_held, "held after the jump", 5000),
+// Play's glow (play_pulse) on the Timeline's playhead and the Library player's knob, read back from what's drawn.
+// The frame before Space is the baseline; from the press, every frame for UIT_PULSE_US is read around the playhead
+// or knob (g_uit_seen.pulse_at): glow pixels are the baseline's tinted toward the accent, in a band beside
+// the line (below the head) or a ring round the knob that leaves the seek bar out. Each frame's count is logged and
+// its crop goes to <local>\pulse\<where>-<ms>.png, the baseline's to <where>-base.png.
+static const i64 UIT_PULSE_US = 600000;
+static const i32 UIT_PULSE_HALF = 96; // the crops' half size, px
+static const i32 UIT_PULSE_MAX = 128; // frames read after a press
+static struct {
+    i32    stage;   // 0 off, 1 the baseline is read next frame, 2 waiting for the press, 3 reading, 4 done
+    char   where[16];
+    bool   knob;    // the player's knob, not the Timeline's playhead
+    i64    old_us;  // the pulse's start before the press
+    i64    press_us;
+    u32    base[UIT_PULSE_HALF * 2 * UIT_PULSE_HALF * 2];
+    u32    cur[UIT_PULSE_HALF * 2 * UIT_PULSE_HALF * 2];
+    i32    base_c[2]; // where the playhead or knob is in the baseline's crop
+    i32    n;
+    i32    ms[UIT_PULSE_MAX], glow[UIT_PULSE_MAX];
+    f32    drawn[UIT_PULSE_MAX];
+    ID3D11Texture2D *staging;
+} g_uit_pulse;
+
+static i64 uit_pulse_start_us()
+{
+    return g_uit_pulse.knob ? g_app.library.player.pulse_us : g_app.timeline.play_pulse_us;
+}
+
+// The crop around `at` (ImGui's coordinates) into `out`, centred on it unless that would leave the back buffer;
+// `centre`: where `at` is in the crop. False when the back buffer is smaller than a crop.
+static bool uit_pulse_read(ImVec2 at, u32 *out, i32 centre[2])
+{
+    const i32 n = UIT_PULSE_HALF * 2;
+    ImVec2 o = ImGui::GetMainViewport()->Pos; // the back buffer's 0,0
+    i32 ax = (i32)floorf(at.x - o.x), ay = (i32)floorf(at.y - o.y);
+    ID3D11Texture2D *back = 0;
+    if (FAILED(g_gpu.swapchain->GetBuffer(0, IID_PPV_ARGS(&back)))) return false;
+    D3D11_TEXTURE2D_DESC d;
+    back->GetDesc(&d);
+    bool ok = (i32)d.Width >= n && (i32)d.Height >= n;
+    i32 x = ImClamp(ax - UIT_PULSE_HALF, 0, (i32)d.Width - n), y = ImClamp(ay - UIT_PULSE_HALF, 0, (i32)d.Height - n);
+    centre[0] = ax - x, centre[1] = ay - y;
+    if (ok && !g_uit_pulse.staging) {
+        d.Width = d.Height = n;
+        d.MipLevels = d.ArraySize = 1;
+        d.SampleDesc = {1, 0};
+        d.Usage = D3D11_USAGE_STAGING;
+        d.BindFlags = 0;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        d.MiscFlags = 0;
+        ok = SUCCEEDED(g_gpu.device->CreateTexture2D(&d, 0, &g_uit_pulse.staging));
+    }
+    if (ok) {
+        D3D11_BOX box = {(UINT)x, (UINT)y, 0, (UINT)(x + n), (UINT)(y + n), 1};
+        g_gpu.context->CopySubresourceRegion(g_uit_pulse.staging, 0, 0, 0, 0, back, 0, &box);
+        D3D11_MAPPED_SUBRESOURCE m;
+        ok = SUCCEEDED(g_gpu.context->Map(g_uit_pulse.staging, 0, D3D11_MAP_READ, 0, &m));
+        if (ok) {
+            for (i32 r = 0; r < n; r++) memcpy(out + r * n, (u8 *)m.pData + r * m.RowPitch, n * 4);
+            g_gpu.context->Unmap(g_uit_pulse.staging, 0);
+            for (i32 i = 0; i < n * n; i++) out[i] |= 0xff000000;
+        }
+    }
+    back->Release();
+    return ok;
+}
+
+static void uit_pulse_png(const char *name, const u32 *px)
+{
+    const i32 n = UIT_PULSE_HALF * 2;
+    Path dir = path_join(g_app.paths.local_dir, L"pulse");
+    CreateDirectoryW(dir.s, 0);
+    wchar_t wname[64];
+    swprintf(wname, 64, L"%hs-%hs.png", g_uit_pulse.where, name);
+    Path file = path_join(dir, wname);
+    IWICImagingFactory *wic = 0;
+    IWICStream *stream = 0;
+    IWICBitmapEncoder *enc = 0;
+    IWICBitmapFrameEncode *frame = 0;
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+              SUCCEEDED(wic->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromFilename(file.s, GENERIC_WRITE)) &&
+              SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, 0, &enc)) &&
+              SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) && SUCCEEDED(enc->CreateNewFrame(&frame, 0)) &&
+              SUCCEEDED(frame->Initialize(0)) && SUCCEEDED(frame->SetSize(n, n)) &&
+              SUCCEEDED(frame->SetPixelFormat(&fmt)) && IsEqualGUID(fmt, GUID_WICPixelFormat32bppBGRA) &&
+              SUCCEEDED(frame->WritePixels(n, n * 4, n * n * 4, (BYTE *)px)) && SUCCEEDED(frame->Commit()) &&
+              SUCCEEDED(enc->Commit());
+    if (frame) frame->Release();
+    if (enc) enc->Release();
+    if (stream) stream->Release();
+    if (wic) wic->Release();
+    if (!ok) log_line("uitest: pulse: couldn't write %ls", file.s);
+}
+
+// Whether `cur` is `base` tinted toward the accent: on the way from one to the other, a visible step along it
+static bool uit_pulse_tinted(u32 cur, u32 base)
+{
+    f32 d[3], e[3], de = 0, ee = 0;
+    for (i32 k = 0; k < 3; k++) {
+        d[k] = (f32)(i32)((cur >> (8 * k)) & 0xff) - (f32)(i32)((base >> (8 * k)) & 0xff);
+        e[k] = (f32)(i32)((COL_ACCENT >> (8 * k)) & 0xff) - (f32)(i32)((base >> (8 * k)) & 0xff);
+        de += d[k] * e[k], ee += e[k] * e[k];
+    }
+    if (ee < 900) return false; // the baseline is the accent already
+    f32 a = de / ee, off = 0, step = 0;
+    for (i32 k = 0; k < 3; k++) off += fabsf(d[k] - a * e[k]), step += fabsf(d[k]);
+    return a > 0.04f && step >= 9 && off <= 10;
+}
+
+// The glow pixels in the crop: tinted toward the accent from the baseline's at the same place beside the line or knob
+static i32 uit_pulse_count(const u32 *cur, const i32 cc[2], const u32 *base, const i32 bc[2], f32 r)
+{
+    const i32 n = UIT_PULSE_HALF * 2, c = UIT_PULSE_HALF;
+    i32 in = (i32)ceilf(r) + 2, out = in + (i32)(12 * g_dpi_scale), count = 0;
+    for (i32 y = 0; y < n; y++)
+        for (i32 x = 0; x < n; x++) {
+            i32 dx = x - c, dy = y - c;
+            if (g_uit_pulse.knob) {
+                f32 d = sqrtf((f32)(dx * dx + dy * dy));
+                if (d < in || d > out || abs(dy) <= (i32)(4 * g_dpi_scale)) continue; // the ring, the seek bar left out
+            } else if (abs(dx) < in || abs(dx) > out || dy < 4 || dy > 60) continue; // beside the line, below the head
+            i32 cx = cc[0] + dx, cy = cc[1] + dy, bx = bc[0] + dx, by = bc[1] + dy;
+            if (cx < 0 || cy < 0 || cx >= n || cy >= n || bx < 0 || by < 0 || bx >= n || by >= n) continue;
+            if (uit_pulse_tinted(cur[cy * n + cx], base[by * n + bx])) count++;
+        }
+    return count;
+}
+
+// After each frame is drawn, before it's shown
+static void uit_drawn()
+{
+    if (!g_uit.on || !g_uit_pulse.stage || g_uit_pulse.stage == 4 || g_uit_seen.pulse_r <= 0) return;
+    if (g_uit_pulse.stage == 1) {
+        if (!uit_pulse_read(g_uit_seen.pulse_at, g_uit_pulse.base, g_uit_pulse.base_c)) return;
+        uit_pulse_png("base", g_uit_pulse.base);
+        g_uit_pulse.old_us = uit_pulse_start_us();
+        g_uit_pulse.stage = 2;
+        return;
+    }
+    if (g_uit_pulse.stage == 2) {
+        if (uit_pulse_start_us() == g_uit_pulse.old_us) return;
+        g_uit_pulse.press_us = uit_pulse_start_us();
+        g_uit_pulse.stage = 3;
+    }
+    i64 us = now_us() - g_uit_pulse.press_us;
+    if (us > UIT_PULSE_US || g_uit_pulse.n == UIT_PULSE_MAX) {
+        g_uit_pulse.stage = 4;
+        return;
+    }
+    i32 cc[2];
+    if (!uit_pulse_read(g_uit_seen.pulse_at, g_uit_pulse.cur, cc)) return;
+    i32 i = g_uit_pulse.n++;
+    g_uit_pulse.ms[i] = (i32)(us / 1000);
+    g_uit_pulse.glow[i] = uit_pulse_count(g_uit_pulse.cur, cc, g_uit_pulse.base, g_uit_pulse.base_c, g_uit_seen.pulse_r);
+    g_uit_pulse.drawn[i] = g_uit_seen.pulse;
+    char name[16];
+    snprintf(name, sizeof name, "%03d", g_uit_pulse.ms[i]);
+    uit_pulse_png(name, g_uit_pulse.cur);
+}
+
+static void uit_pulse_arm(const char *where, bool knob)
+{
+    ID3D11Texture2D *staging = g_uit_pulse.staging;
+    memset(&g_uit_pulse, 0, sizeof g_uit_pulse);
+    g_uit_pulse.staging = staging;
+    snprintf(g_uit_pulse.where, sizeof g_uit_pulse.where, "%s", where);
+    g_uit_pulse.knob = knob;
+    g_uit_pulse.stage = 1;
+}
+static bool uit_pulse_armed() { return g_uit_pulse.stage == 2; }
+static bool uit_pulse_done() { return g_uit_pulse.stage == 4; }
+
+// Each frame's glow logged; then: Space played, the glow showed at once and faded, and it's gone by 400 ms
+static void uit_pulse_report()
+{
+    const auto &g = g_uit_pulse;
+    i32 peak = 0, first = -1, mid = -1, late = 0, late_n = 0;
+    bool drawn_late = false;
+    for (i32 i = 0; i < g.n; i++) {
+        log_line("uitest: pulse %s +%d ms: drawn %.2f, %d glow px", g.where, g.ms[i], g.drawn[i], g.glow[i]);
+        if (g.glow[i] > peak) peak = g.glow[i];
+        if (g.ms[i] < 60 && g.glow[i] > first) first = g.glow[i]; // the press may come after the knob is drawn
+        if (mid < 0 && g.ms[i] >= 200) mid = g.glow[i];
+        if (g.ms[i] >= 400) late = late > g.glow[i] ? late : g.glow[i], late_n++, drawn_late |= g.drawn[i] >= 0;
+    }
+    bool played = g.knob ? !g_app.library.player.paused : g_app.timeline.playing;
+    char what[160];
+    snprintf(what, sizeof what, "%s: Space started Play and its glow began", g.where);
+    uit_check(played && g.press_us, what);
+    snprintf(what, sizeof what, "%s: the glow shows within 60 ms of the press (%d px at most)", g.where, first);
+    uit_check(first >= 20, what);
+    snprintf(what, sizeof what, "%s: it fades (%d px at 200 ms, %d at its peak)", g.where, mid, peak);
+    uit_check(mid >= 0 && mid < peak, what);
+    snprintf(what, sizeof what, "%s: it's gone by 400 ms (%d px at most over %d frames)", g.where, late, late_n);
+    uit_check(late_n > 0 && late <= peak / 20 && !drawn_late, what);
+}
+
+static void uit_pulse_tl_arm() { uit_pulse_arm("timeline", false); }
+static void uit_pulse_tl_cold_arm() { uit_pulse_arm("timeline-cold", false); }
+static void uit_pulse_player_arm() { uit_pulse_arm("player", true); }
+// Live off, the playhead 5 s back with 5 minutes in view, so it barely moves while the glow is read
+static void uit_pulse_place()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.idx || !tl.idx->seg_count) return;
+    tl_live_to(false, now_us());
+    tl.follow = false;
+    tl.playhead_us = tl.idx->newest_us - 5 * 1000000LL;
+    tl.view_span_us = 5 * 60 * 1000000LL;
+    tl.view_end_us = tl.idx->newest_us + 10 * 1000000LL;
+}
+// Paused, and the playhead 3 s further back: Space comes before that spot's footage is in
+static void uit_pulse_cold_place()
+{
+    Timeline &tl = g_app.timeline;
+    tl_play_stop();
+    tl.playhead_us = tl.idx->newest_us - 8 * 1000000LL;
+}
+static bool uit_tl_paused() { return !g_app.timeline.playing; }
+static const UitStep UIT_PULSE_TIMELINE[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 30000),
+    uit_wait(uit_recorded, "8 s on", 12000),
+    uit_do(uit_pulse_place),
+    uit_wait(uit_parked, "Play is parked at the playhead", 5000),
+    uit_do(uit_pulse_tl_arm),
+    uit_wait(uit_pulse_armed, "the frame before Space is read", 2000),
+    uit_key(ImGuiKey_Space),
+    uit_wait(uit_pulse_done, "the frames after Space are read", 3000),
+    uit_do(uit_pulse_report),
+    uit_do(uit_pulse_cold_place),
+    uit_wait(uit_tl_paused, "paused", 2000),
+    uit_do(uit_pulse_tl_cold_arm),
+    uit_wait(uit_pulse_armed, "the frame before Space is read", 2000),
+    uit_key(ImGuiKey_Space),
+    uit_wait(uit_pulse_done, "the frames after Space are read", 3000),
+    uit_do(uit_pulse_report),
+    {UIT_END},
+};
+static void player_seek(Player *p, f64 t); // player.cpp
+// Halfway in, so the knob's crop is clear of the bar's ends
+static void uit_pulse_player_middle() { player_seek(&g_app.library.player, g_app.library.player.duration / 2); }
+static const UitStep UIT_PULSE_PLAYER[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_click("card 0"),
+    uit_wait(uit_lp_open, "a click on a card plays it", 20000),
+    uit_key(ImGuiKey_Space),
+    uit_wait(uit_lp_paused, "Space pauses", 3000),
+    uit_do(uit_pulse_player_middle),
+    uit_wait(uit_held, "held paused halfway in", 5000),
+    uit_do(uit_pulse_player_arm),
+    uit_wait(uit_pulse_armed, "the frame before Space is read", 2000),
+    uit_key(ImGuiKey_Space),
+    uit_wait(uit_pulse_done, "the frames after Space are read", 3000),
+    uit_do(uit_pulse_report),
     {UIT_END},
 };
 
@@ -2102,6 +2362,8 @@ static const struct {
     {"library", UIT_LIBRARY},
     {"lib-player", UIT_LIB_PLAYER},
     {"lib-seek-nav", UIT_LIB_SEEK_NAV},
+    {"pulse-timeline", UIT_PULSE_TIMELINE},
+    {"pulse-player", UIT_PULSE_PLAYER},
     {"menus", UIT_MENUS},
     {"delete", UIT_DELETE},
     {"editor", UIT_EDITOR},
