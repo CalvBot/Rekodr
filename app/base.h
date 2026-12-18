@@ -92,7 +92,7 @@ static BOOL CALLBACK log_start(INIT_ONCE *, void *, void **)
 // development log, written only in dev mode: the Timeline's re-reads and colour timings, scrub and full-picture
 // timings, art lookups, pipe messages, every click, key and focus change, and the 5-minute resource line. Dev mode is
 // on with dev_log = true in settings.txt (`rekodr.exe dev` sets it), REKODR_DEV=1, and in every test copy
-// (REKODR_HOME) unless REKODR_DEV=0.
+// (REKODR_HOME) unless REKODR_DEV=0. An export worker follows main's (EXPORT_DEV).
 static volatile bool g_dev;
 #define DEV_LOG(...) do { if (g_dev) log_line(__VA_ARGS__); } while (0)
 

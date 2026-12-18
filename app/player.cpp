@@ -783,7 +783,7 @@ static bool player_open(Player *p, const Path &path, f64 start, bool autoplay, b
     p->probe = r;
     char p8[MAX_PATH * 3];
     wide_to_utf8(path.s, p8, sizeof p8);
-    log_line("player %d: open %s at %.2f s", p->id, p8, start);
+    DEV_LOG("player %d: open %s at %.2f s", p->id, p8, start);
     ui_wake();
     return true;
 }
@@ -815,7 +815,7 @@ static void player_start(Player *p)
     p->pos = t;
     play_seek(p->eng, (i64)llround(t * 1e6));
     p->seeking = true;
-    log_line("player %d: %ux%u, %.2f s, %d audio streams", p->id, p->width, p->height, p->duration, p->audio_count);
+    DEV_LOG("player %d: %ux%u, %.2f s, %d audio streams", p->id, p->width, p->height, p->duration, p->audio_count);
     if (p->autoplay) player_play(p);
 }
 
@@ -1028,7 +1028,7 @@ static void player_switch(Player *p, const Path &path)
     p->seeking = true;
     char p8[MAX_PATH * 3];
     wide_to_utf8(path.s, p8, sizeof p8);
-    log_line("player %d: on %s", p->id, p8);
+    DEV_LOG("player %d: on %s", p->id, p8);
 }
 
 // To sequence time u (seconds)

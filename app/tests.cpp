@@ -1404,12 +1404,17 @@ TEST(test_export_worker)
     str_set(o->opts, "preset=ultrafast");
     quick.out_path = clip;
     str_set(quick.out_format, "mp4");
+    // The slow one with the development log on in main, the quick one with it off: only the first logs its turn
     Proc a, b;
+    bool dev = g_dev;
+    g_dev = true;
     T(export_media_start(&slow, EXPORT_QUEUE | EXPORT_IDLE, &a));
+    g_dev = false;
     char line[256];
     T(pipe_read_line(a.out, line, sizeof line) && starts_with(line, "progress ")); // running
     T(GetPriorityClass(a.process) == IDLE_PRIORITY_CLASS);
     T(export_media_start(&quick, EXPORT_QUEUE, &b));
+    g_dev = dev;
     T(proc_wait(&b, 1500) == -1); // waiting for its turn
     proc_kill(&a);
     T(proc_wait(&a, 5000) != 0);
@@ -1419,11 +1424,12 @@ TEST(test_export_worker)
     proc_close(&b);
     DeleteFileW(clip.s);
 
-    // Each worker logged its job, by its process id
+    // Each worker logged its job, by its process id: how it ended always, its turn only in the development log
     Path local = local_dir_from_env(), log = path_join(local, L"export.log");
     i64 len = 0;
     char *text = read_file(log.s, &len);
     T(text && strstr(text, ": media, flags 3, waited") != 0 && strstr(text, ": media ended with 0") != 0);
+    T(text && !strstr(text, ": media, flags 1, waited"));
     free(text);
     DeleteFileW(log.s);
     RemoveDirectoryW(local.s);
@@ -6253,6 +6259,50 @@ TEST(test_log_queue)
     if (f) fclose(f);
     T(next == 300);
     DeleteFileW(path);
+}
+
+// A setting changed reaches the normal log with its new value, a key only as changed or removed, a hotkey taken away
+// as removed; the first save (no file before) and a save that changes nothing log nothing
+TEST(test_settings_logged)
+{
+    static Paths paths;
+    wchar_t temp[MAX_PATH], log[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(paths.config_dir.s, MAX_PATH, L"%srekodr-tests-setlog-%lu", temp, GetCurrentProcessId());
+    paths.local_dir = paths.config_dir;
+    paths.settings = path_join(paths.config_dir, L"settings.txt");
+    CreateDirectoryW(paths.config_dir.s, 0);
+    swprintf(log, MAX_PATH, L"%srekodr-tests-setlog-%lu.log", temp, GetCurrentProcessId());
+    DeleteFileW(log);
+    static Config c;
+    config_defaults(&c, paths);
+    bool dev = g_dev;
+    g_dev = false;
+    wcscpy_s(g_log_path, log);
+    T(config_save(c, paths));
+    T(config_save(c, paths));
+    c.fps = c.fps == 144 ? 120 : 144;
+    str_set(c.sgdb_key, "test-not-a-real-key-123");
+    T(c.hotkey_count == 1);
+    c.hotkey_count = 0; // its line goes, "hotkeys = none" comes
+    T(config_save(c, paths));
+    c.sgdb_key[0] = 0;
+    T(config_save(c, paths));
+    log_flush();
+    g_log_path[0] = 0;
+    g_dev = dev;
+    char *text = read_file(log, 0), want[64];
+    snprintf(want, sizeof want, "] settings: fps = %d\r", c.fps);
+    i32 lines = 0;
+    for (const char *p = text; p && (p = strstr(p, "] settings: ")) != 0; p++) lines++;
+    T(text && strstr(text, want) && strstr(text, "] settings: sgdb_key changed") &&
+      strstr(text, "] settings: sgdb_key removed") && !strstr(text, "not-a-real-key"));
+    T(text && strstr(text, "] settings: removed hotkey = ") && strstr(text, "] settings: hotkeys = none"));
+    T(lines == 5);
+    free(text);
+    DeleteFileW(log);
+    DeleteFileW(paths.settings.s);
+    RemoveDirectoryW(paths.config_dir.s);
 }
 
 // A capture that fails: what ended it is the reason given, and FFmpeg's last error lines reach the log once per kind

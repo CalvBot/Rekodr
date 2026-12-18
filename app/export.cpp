@@ -33,6 +33,7 @@ enum ExportKind : u32 { EXPORT_MEDIA = 1, EXPORT_PROBE, EXPORT_FRAMES, EXPORT_CO
 enum ExportFlags : u32 {
     EXPORT_QUEUE = 1, // wait for the export turn
     EXPORT_IDLE  = 2, // idle priority rather than below normal: a scan in the background
+    EXPORT_DEV   = 4, // the development log is on in main, so the worker writes its lines too (export_send)
 };
 
 struct ExportHead {
@@ -47,6 +48,7 @@ static bool export_send(ExportHead head, const void *const *parts, const i32 *si
     wchar_t self[MAX_PATH];
     if (!GetModuleFileNameW(0, self, COUNT(self))) return false;
     if (!proc_start(self, L"export", PROC_STDIN | PROC_STDOUT, p)) return false;
+    if (g_dev) head.flags |= EXPORT_DEV;
     DWORD wrote = 0;
     bool ok = WriteFile(p->in, &head, sizeof head, &wrote, 0) && wrote == sizeof head;
     for (i32 i = 0; ok && i < n; i++)
@@ -708,7 +710,7 @@ static i32 export_colours_job(DWORD id)
         read += c[3] == 1;
         export_put(c, 8);
     }
-    log_line("export %lu: %d of %d colours in %llu ms", id, read, n, GetTickCount64() - started);
+    DEV_LOG("export %lu: %d of %d colours in %llu ms", id, read, n, GetTickCount64() - started);
     return 0;
 }
 
@@ -744,11 +746,11 @@ static i32 export_scrub_job(DWORD id)
         export_put(&ans, sizeof ans);
         if (k) export_put(k->px, (i64)k->w * k->h * 4);
     }
-    log_line("export %lu: scrub: %u frames (%u failed), %llu ms busy", id, n, failed, busy_ms);
+    DEV_LOG("export %lu: scrub: %u frames (%u failed), %llu ms busy", id, n, failed, busy_ms);
     if (g_spool.n)
-        log_line("export %lu: scrub pool: %u walks, %u seeks, %u taken from other work, %u dropped, %d closed idle, "
-                 "%d held back by the cap or the GPU's load", id, g_spool.walks, g_spool.seeks, g_spool.retargets,
-                 g_spool.cancels, g_spool.closes, g_spool.held);
+        DEV_LOG("export %lu: scrub pool: %u walks, %u seeks, %u taken from other work, %u dropped, %d closed idle, "
+                "%d held back by the cap or the GPU's load", id, g_spool.walks, g_spool.seeks, g_spool.retargets,
+                g_spool.cancels, g_spool.closes, g_spool.held);
     scrub_free(&s);
     return 0;
 }
@@ -812,6 +814,8 @@ static i32 export_work()
         log_line("export %lu: the job is incomplete", id);
         return -1;
     }
+    g_dev = (head.flags & EXPORT_DEV) != 0;
+    head.flags &= ~(u32)EXPORT_DEV;
     // Its threads and children start at its priority too
     SetPriorityClass(GetCurrentProcess(), head.flags & EXPORT_IDLE ? IDLE_PRIORITY_CLASS : BELOW_NORMAL_PRIORITY_CLASS);
 
@@ -825,8 +829,8 @@ static i32 export_work()
     }
     u64 started = GetTickCount64();
     static const char *kinds[] = {"", "media", "probe", "frames", "colours", "scrub"};
-    log_line("export %lu: %s, flags %u, waited %llu ms for the turn", id, kinds[head.kind], head.flags,
-             started - asked);
+    DEV_LOG("export %lu: %s, flags %u, waited %llu ms for the turn", id, kinds[head.kind], head.flags,
+            started - asked);
     switch (head.kind) {
     case EXPORT_MEDIA: return export_media_job(id, started);
     case EXPORT_PROBE: return export_probe_job(id);

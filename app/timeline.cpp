@@ -2280,7 +2280,7 @@ static void tl_play_update()
         i64 pos = play_pos(tl.eng, &ended);
         if (!tl.play_shown && play_frames(tl.eng) > tl.play_frames + 1) {
             tl.play_shown = true;
-            log_line("timeline: playing %llu ms after Play", ms - tl.play_asked);
+            DEV_LOG("timeline: playing %llu ms after Play", ms - tl.play_asked);
             perf_sample(PERF_PLAY, (i64)(ms - tl.play_asked));
         }
         if (pos >= tl.play_end || ended) { // Play In to Out pauses on Out's frame

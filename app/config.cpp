@@ -1843,6 +1843,67 @@ static void config_write(const Config &c, FILE *f)
 }
 
 // Writes settings.txt (through a temp file, so a crash mid-write never leaves half a file).
+// The settings that changed between two settings.txt texts, one line each in the normal log: "settings: key = value"
+// for a line that's new, "settings: removed <line>" for one gone whose key has no new line (a hotkey, an app). A
+// key's value isn't logged (sgdb_key, r2_access_key): only that it changed. Over 20 at once are only counted.
+static void config_log_changes(const char *was, const char *now)
+{
+    struct Line {
+        const char *s;
+        i32 n;
+    };
+    auto lines = [](const char *t, Line *out, i32 cap) {
+        i32 n = 0;
+        for (const char *p = t; p && *p && n < cap;) {
+            const char *e = strchr(p, '\n');
+            i32 len = e ? (i32)(e - p) : (i32)strlen(p);
+            while (len && (p[len - 1] == '\r' || p[len - 1] == ' ')) len--;
+            if (len && p[0] != '#') out[n++] = {p, len};
+            p = e ? e + 1 : 0;
+        }
+        return n;
+    };
+    auto has = [](const Line *in, i32 n, Line l) {
+        for (i32 i = 0; i < n; i++)
+            if (in[i].n == l.n && !memcmp(in[i].s, l.s, l.n)) return true;
+        return false;
+    };
+    auto key_len = [](Line l) {
+        const char *eq = (const char *)memchr(l.s, '=', l.n);
+        i32 k = eq ? (i32)(eq - l.s) : l.n;
+        while (k && l.s[k - 1] == ' ') k--;
+        return k;
+    };
+    static Line a[1024], b[1024];
+    i32 an = lines(was, a, COUNT(a)), bn = lines(now, b, COUNT(b));
+    // Each change: a line that's new, or one gone that no new line of its key replaces
+    auto each = [&](auto fn) {
+        for (i32 i = 0; i < bn; i++)
+            if (!has(a, an, b[i])) fn(b[i], true);
+        for (i32 i = 0; i < an; i++) {
+            if (has(b, bn, a[i])) continue;
+            i32 k = key_len(a[i]);
+            bool replaced = false;
+            for (i32 j = 0; j < bn && !replaced; j++)
+                replaced = key_len(b[j]) == k && !memcmp(b[j].s, a[i].s, k) && !has(a, an, b[j]);
+            if (!replaced) fn(a[i], false);
+        }
+    };
+    i32 changed = 0;
+    each([&](Line, bool) { changed++; });
+    if (changed > 20) {
+        log_line("settings: %d lines changed", changed);
+        return;
+    }
+    each([&](Line l, bool added) {
+        i32 k = key_len(l);
+        if (k >= 4 && !memcmp(l.s + k - 4, "_key", 4))
+            log_line("settings: %.*s %s", k, l.s, added ? "changed" : "removed");
+        else if (added) log_line("settings: %.*s", l.n, l.s);
+        else log_line("settings: removed %.*s", l.n, l.s);
+    });
+}
+
 static bool config_save(const Config &c, const Paths &paths)
 {
     Path tmp = paths.settings;
@@ -1854,7 +1915,11 @@ static bool config_save(const Config &c, const Paths &paths)
     }
     config_write(c, f);
     bool ok = fclose(f) == 0;
+    char *was = ok ? read_file(paths.settings.s, 0) : 0, *now = ok ? read_file(tmp.s, 0) : 0;
     ok = ok && replace_file(tmp.s, paths.settings.s);
     if (!ok) log_line("couldn't save settings (%d)", (int)GetLastError());
+    else if (was && now) config_log_changes(was, now);
+    free(was);
+    free(now);
     return ok;
 }
