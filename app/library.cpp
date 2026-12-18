@@ -1456,16 +1456,27 @@ static bool lib_layers_read(const LibItem &it, LayerSet *set)
     return layers_read(p, set);
 }
 
-enum { LIB_ITEM_FILES = 6 };
+// Where a saved session's record is (sessions.cpp): <save_dir>\Data\<name>.session.txt. A clip has none.
+static Path lib_session_record_path(const LibItem &it)
+{
+    if (it.dir || it.kind != LIB_SESSIONS) return {};
+    wchar_t name[256];
+    utf8_to_wide(it.name, name, COUNT(name));
+    Path p = {};
+    swprintf(p.s, MAX_PATH, L"%s\\%s.session.txt", save_data_dir(g_app.config.save_dir).s, name);
+    return p;
+}
 
-// A card's files that are there: its original, its rendered copy, its edit, its render note, its layers and its
-// waveform. Returns how many.
+enum { LIB_ITEM_FILES = 7 };
+
+// A card's files that are there: its original, its rendered copy, its edit, its render note, its layers, its
+// waveform and a session's record. Returns how many.
 static i32 lib_item_files(const LibItem &it, Path *out)
 {
     i32 n = 0;
     out[n++] = lib_item_path(it);
     Path more[] = {it.rendered ? lib_playable_path(it) : Path{}, lib_edit_path(it), lib_render_note_path(it),
-                   lib_layers_path(it), lib_wave_path(it)};
+                   lib_layers_path(it), lib_wave_path(it), lib_session_record_path(it)};
     for (const Path &p : more)
         if (p.s[0] && path_exists(p.s)) out[n++] = p;
     return n;
@@ -2037,9 +2048,10 @@ static void lib_drop_queued_thumbs()
 static void lib_message(bool error, const char *fmt, ...);
 static void library_rescan();
 
-// Sets the lines of n keys (names[i] is keys[i]'s file name) in a "<key> | <value> | <file name>" file (games.txt,
-// names.txt) to one value: their old lines go, and an empty value leaves none. Then a rescan shows it.
-static bool lib_keyed_write(const wchar_t *file, const u64 *keys, const char *const *names, i32 n_keys, const char *value)
+// Sets the lines of n keys (names[i] is keys[i]'s file name, read only with a value) in a "<key> | <value> | <file
+// name>" file (games.txt, names.txt) to one value: their old lines go, and an empty value leaves none.
+static bool lib_keyed_lines(const wchar_t *file, const u64 *keys, const char *const *names, i32 n_keys,
+                            const char *value)
 {
     char v[128];
     str_set(v, value);
@@ -2055,10 +2067,7 @@ static bool lib_keyed_write(const wchar_t *file, const u64 *keys, const char *co
     }
     old[n] = 0;
     FILE *f = file_new(path);
-    if (!f) {
-        lib_message(true, "Couldn't save that for %s", n_keys == 1 ? names[0] : "them");
-        return false;
-    }
+    if (!f) return false;
     for (char *line = old; *line;) {
         char *end = strchr(line, '\n');
         size_t len = end ? (size_t)(end - line + 1) : strlen(line);
@@ -2071,7 +2080,14 @@ static bool lib_keyed_write(const wchar_t *file, const u64 *keys, const char *co
     }
     if (*t)
         for (i32 i = 0; i < n_keys; i++) fprintf(f, "%llx | %s | %s\r\n", (unsigned long long)keys[i], t, names[i]);
-    bool ok = file_new_done(f, path);
+    return file_new_done(f, path);
+}
+
+// lib_keyed_lines, then a rescan shows it
+static bool lib_keyed_write(const wchar_t *file, const u64 *keys, const char *const *names, i32 n_keys,
+                            const char *value)
+{
+    bool ok = lib_keyed_lines(file, keys, names, n_keys, value);
     if (!ok) lib_message(true, "Couldn't save that for %s", n_keys == 1 ? names[0] : "them");
     library_rescan();
     return ok;
@@ -2167,6 +2183,26 @@ static bool lib_dimmed(u64 key)
     return false;
 }
 
+// Files deleted in the app take their lines in games.txt, names.txt, comments.txt, tags.txt and folders.txt along
+static void lib_notes_drop(const u64 *keys, i32 n)
+{
+    if (!n) return;
+    lib_keyed_lines(L"games.txt", keys, 0, n, "");
+    lib_keyed_lines(L"names.txt", keys, 0, n, "");
+    bool comments = false, tags = false, folders = false;
+    for (i32 i = 0; i < n; i++) {
+        comments |= lib_comment(keys[i])[0] != 0;
+        tags |= lib_tags(keys[i])[0] != 0;
+        folders |= lib_folder_mask(keys[i]) != 0;
+        lib_comment_put(keys[i], "", "");
+        lib_tags_put(keys[i], "", "");
+        lib_folder_mask_set(keys[i], 0);
+    }
+    if (comments) lib_comments_save();
+    if (tags) lib_tags_save();
+    if (folders) lib_folders_save();
+}
+
 static void lib_delete_job_free(LibDeleteJob *job)
 {
     free(job->files);
@@ -2200,7 +2236,7 @@ static void library_on_event(const Event &e)
     case LIB_EV_DELETED: {
         i32 all = (i32)(e.b >> 32), gone = (i32)(e.b & 0xffffffff);
         lib.deleting = false;
-        if (LibDeleteJob *job = g_lib_delete_job) { // the share copies and links of those that went go too
+        if (LibDeleteJob *job = g_lib_delete_job) { // the share copies, links and notes of those that went go too
             g_lib_delete_job = 0;
             g_lib_dim_count = 0;
             for (i32 i = 0; i < job->count; i++)
@@ -2208,6 +2244,7 @@ static void library_on_event(const Event &e)
                     share_clip_delete(job->keys[i]);
                     g_lib_dim[g_lib_dim_count++] = job->keys[i];
                 }
+            lib_notes_drop(g_lib_dim, g_lib_dim_count);
             lib_delete_job_free(job);
         }
         if (gone == all) lib_message(false, "%d %s went to the Recycle Bin", gone, lib_noun(gone));
@@ -4964,15 +5001,16 @@ static bool lib_rename_apply()
         LibItem renamed = lib.target;
         str_set(renamed.name, t);
         Path from = lib_item_path(lib.target), to = lib_item_path(renamed);
-        // The rendered copy, the edit, the render note, the layers and the waveform go with it. If one of them
-        // can't, those moved go back and so does the clip, so its files never have two names.
+        // The rendered copy, the edit, the render note, the layers, the waveform and a session's record go with it.
+        // If one of them can't, those moved go back and so does the clip, so its files never have two names.
         Path copy = lib.target.rendered ? lib_playable_path(lib.target) : Path{};
         Path pairs[][2] = {{from, to},
                            {copy, lib_playable_path(renamed)},
                            {lib_edit_path(lib.target), lib_edit_path(renamed)},
                            {lib_render_note_path(lib.target), lib_render_note_path(renamed)},
                            {lib_layers_path(lib.target), lib_layers_path(renamed)},
-                           {lib_wave_path(lib.target), lib_wave_path(renamed)}};
+                           {lib_wave_path(lib.target), lib_wave_path(renamed)},
+                           {lib_session_record_path(lib.target), lib_session_record_path(renamed)}};
         bool taken = false;
         for (auto &p : pairs) taken |= p[1].s[0] && path_exists(p[1].s);
         if (taken) str_set(lib.rename_error, "There's already a file with that name");
@@ -5010,6 +5048,12 @@ static bool lib_rename_apply()
             if (clip_new) {
                 r2_retitle(from.s, to.s, lib.target.display_name[0] ? lib.target.display_name : t);
                 saved_renamed(from.s, to.s);
+                if (lib.target.kind == LIB_SESSIONS) {
+                    char old_file[300], new_file[300];
+                    snprintf(old_file, sizeof old_file, "%s%s", lib.target.name, lib.target.ext);
+                    snprintf(new_file, sizeof new_file, "%s%s", t, lib.target.ext);
+                    sessions_video_renamed(old_file, new_file);
+                }
                 lib_item_renamed(lib.target, t);
                 library_rescan();
             }

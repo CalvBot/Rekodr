@@ -9581,6 +9581,37 @@ TEST(test_sessions_layers_from)
     g_app.config = keep;
 }
 
+// A saved session's video renamed in the Library (its record moved along by it): the session takes the new names,
+// and the record's video line says the new one, its other lines as they were
+TEST(test_sessions_video_renamed)
+{
+    static Config keep;
+    keep = g_app.config;
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(g_app.config.save_dir.s, MAX_PATH, L"%srekodr-tests-rename-%lu", temp, GetCurrentProcessId());
+    Path data = save_data_dir(g_app.config.save_dir);
+    SHCreateDirectoryExW(0, data.s, 0);
+    Sessions &ss = g_app.sessions;
+    memset(&ss, 0, sizeof ss);
+    ss.loaded = true;
+    Session *s = session_new("game.exe", "Game", 1000000000000ll, 1000060000000ll);
+    T(s);
+    s->state = SES_SAVED;
+    str_set(s->video, "Game 1.mp4");
+    str_set(s->record, "Data\\Game 1.session.txt");
+    Path record = path_join(data, L"Game 2.session.txt");
+    put_file(record, "name = Game\nvideo = Game 1.mp4\nstart_us = 5\n");
+    sessions_video_renamed("Game 1.mp4", "Game 2.mp4");
+    T(!strcmp(s->video, "Game 2.mp4") && !strcmp(s->record, "Data\\Game 2.session.txt") && ss.dirty);
+    char *text = read_file(record.s, 0);
+    T(text && !strcmp(text, "name = Game\nvideo = Game 2.mp4\nstart_us = 5\n"));
+    free(text);
+    install_delete_now(g_app.config.save_dir.s);
+    memset(&ss, 0, sizeof ss);
+    g_app.config = keep;
+}
+
 // A session that ended while main was down, with the recorder watching, is asked about at main's start as if main
 // had seen it end, and only once: sessions.txt keeps it. One that ended while nothing watched (or before this
 // recorder started) waits under unsaved sessions. The recorder reads sessions.txt for how far back the layers go.
@@ -12395,12 +12426,39 @@ TEST(test_lib_side_files)
     RemoveDirectoryW(file_new_tmp(comments).s);
     lib_comment_put(0x1234, "", "");
     lib_tags_put(0x1234, "", "");
+
+    // A file deleted in the app takes its lines along; another file's stay
+    Path games = path_join(g_app.paths.config_dir, L"games.txt");
+    Path names = path_join(g_app.paths.config_dir, L"names.txt");
+    put_file(games, "1234 | Game | a\r\n5678 | Game | b\r\n");
+    put_file(names, "1234 | Name | a\r\n5678 | Name | b\r\n");
+    lib_comment_put(0x1234, "a.mp4", "gone");
+    lib_comment_put(0x5678, "b.mp4", "stays");
+    lib_tags_put(0x1234, "a.mp4", "gone");
+    lib_tags_put(0x5678, "b.mp4", "stays");
+    T(lib_comments_save() && lib_tags_save());
+    u64 deleted = 0x1234;
+    lib_notes_drop(&deleted, 1);
+    lib_comments_load();
+    lib_tags_load();
+    T(!lib_comment(0x1234)[0] && !strcmp(lib_comment(0x5678), "stays"));
+    T(!lib_tags(0x1234)[0] && !strcmp(lib_tags(0x5678), "stays"));
+    char *text = read_file(games.s, 0);
+    T(text && !strcmp(text, "5678 | Game | b\r\n"));
+    free(text);
+    text = read_file(names.s, 0);
+    T(text && !strcmp(text, "5678 | Name | b\r\n"));
+    free(text);
+    lib_comment_put(0x5678, "", "");
+    lib_tags_put(0x5678, "", "");
+    DeleteFileW(games.s);
+    DeleteFileW(names.s);
     DeleteFileW(comments.s);
     DeleteFileW(tags.s);
     // custom_games.txt the same way: written whole, and a write that can't finish leaves the old one
     Path custom = path_join(g_app.paths.config_dir, L"custom_games.txt");
     game_set_custom("Rekodr Test Game", true);
-    char *text = read_file(custom.s, 0);
+    text = read_file(custom.s, 0);
     T(text && strstr(text, "Rekodr Test Game\r\n"));
     T(GetFileAttributesW(file_new_tmp(custom).s) == INVALID_FILE_ATTRIBUTES);
     free(text);

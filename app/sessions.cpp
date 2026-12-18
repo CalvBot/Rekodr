@@ -206,6 +206,41 @@ static bool session_save(Session *s)
 
 static bool library_set_display_name(u64 key, const char *text, const char *name, const wchar_t *path); // library.cpp
 
+// A saved session's video renamed in the Library, its record moved along by it: the session takes the new names,
+// and the record's video line says the new one.
+static void sessions_video_renamed(const char *from, const char *to)
+{
+    char stem[256], rel[300];
+    str_set(stem, to);
+    if (char *dot = strrchr(stem, '.')) *dot = 0;
+    snprintf(rel, sizeof rel, "Data\\%s.session.txt", stem);
+    Sessions &ss = g_app.sessions;
+    for (i32 i = 0; i < COUNT(ss.items); i++) {
+        Session *s = &ss.items[i];
+        if (s->state == SES_FREE || _stricmp(s->video, from)) continue;
+        str_set(s->video, to);
+        str_set(s->record, rel);
+        ss.dirty = true;
+    }
+    wchar_t wrel[300];
+    utf8_to_wide(rel, wrel, COUNT(wrel));
+    Path file = path_join(g_app.config.save_dir, wrel);
+    char *text = read_file(file.s, 0);
+    if (!text) return;
+    FILE *f = file_new(file);
+    if (f) {
+        for (char *line = text; *line;) {
+            char *end = strchr(line, '\n');
+            size_t len = end ? (size_t)(end - line + 1) : strlen(line);
+            if (!strncmp(line, "video = ", 8)) fprintf(f, "video = %s\n", to);
+            else fwrite(line, 1, len, f);
+            line += len;
+        }
+        file_new_done(f, file);
+    }
+    free(text);
+}
+
 // Follows the save jobs of sessions being saved.
 static void sessions_check_saves()
 {
