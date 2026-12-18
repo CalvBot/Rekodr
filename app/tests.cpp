@@ -9,6 +9,8 @@
 #define wWinMain rekodr_main
 #include "rekodr.cpp"
 #undef wWinMain
+#include <restartmanager.h>
+#pragma comment(lib, "rstrtmgr.lib")
 
 static i32 g_failed, g_checked;
 
@@ -13399,6 +13401,39 @@ static DWORD test_file_pid(const wchar_t *name)
     return 0;
 }
 
+// Prints which processes hold the files left in `dir` (and its folders), as Windows' Restart Manager sees it: what
+// keeps a test's folder from being deleted.
+static void print_holders(const Path &dir, i32 depth = 0)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(dir, L"*").s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        Path p = path_join(dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (depth < 8) print_holders(p, depth + 1);
+            continue;
+        }
+        DWORD session = 0;
+        WCHAR key[CCH_RM_SESSION_KEY + 1] = {};
+        if (RmStartSession(&session, 0, key) != ERROR_SUCCESS) continue;
+        LPCWSTR files[1] = {p.s};
+        RM_PROCESS_INFO info[8];
+        UINT need = 0, n = COUNT(info);
+        DWORD reasons = 0;
+        if (RmRegisterResources(session, 1, files, 0, 0, 0, 0) == ERROR_SUCCESS &&
+            RmGetList(session, &need, &n, info, &reasons) == ERROR_SUCCESS) {
+            if (!n) printf("    %ls: no process holds it\n", fd.cFileName);
+            for (UINT i = 0; i < n; i++)
+                printf("    %ls: held by %ls (pid %lu)\n", fd.cFileName, info[i].strAppName,
+                       info[i].Process.dwProcessId);
+        }
+        RmEndSession(session);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 // Deletes the rekodr-test* files and folders in %TEMP% named with a process id: with `own`, this run's (at its end,
 // whatever its tests left), else those of runs whose process is gone (stopped midway). Each one it can't delete is
 // printed; returns how many.
@@ -13427,6 +13462,7 @@ static i32 remove_test_files(bool own)
         bool gone = fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? remove_tree(old) : DeleteFileW(old.s) != 0;
         if (!gone) {
             printf("left in %%TEMP%%, can't be deleted: %ls\n", fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) print_holders(old);
             left++;
         }
     } while (FindNextFileW(h, &fd));
@@ -19908,6 +19944,9 @@ TEST(test_recorder_crash)
     // its ffmpeg runs on until the recorder is ended, so the video can reach past the moment it hung
     T(from < to && to > hung_us + 5000000 && !strcmp(why, "stopped responding"));
 
+    // Each save above started the after-save readers (its waveform and its preview), which read the clip and write
+    // into this home: they finish before the home goes
+    T(pump(120000, [] { return !after_save_busy(); }));
     recorder_stop();
     T(WaitForSingleObject(g_sup.process, 0) == WAIT_OBJECT_0);
     save_stop();

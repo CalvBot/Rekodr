@@ -4743,6 +4743,11 @@ static void toast_save_failed(SaveKind kind, const char *why);
 static void render_on_save(u32 id, i64 what, const char *text); // render.cpp
 static void render_saved_clip(const SaveJobView &v);
 static void wave_after_save(const char *path); // wave.cpp
+static bool wave_queue_busy();                 // wave.cpp
+static bool preview_queue_busy();              // preview.cpp
+
+// Whether a saved file's readers (its waveform, its preview) are still at work on it
+static bool after_save_busy() { return wave_queue_busy() || preview_queue_busy(); }
 
 // Whether a finished save of `kind` says Clip saved (sound and popup). A link isn't a saved file, and a
 // Share's copy says Share ready when Share ends instead.

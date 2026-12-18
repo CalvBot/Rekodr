@@ -862,6 +862,15 @@ static struct {
     bool    running;
 } g_pv_queue;
 
+// Whether previews are waiting to be built, or one is being built
+static bool preview_queue_busy()
+{
+    AcquireSRWLockShared(&g_pv_queue.lock);
+    bool busy = g_pv_queue.running;
+    ReleaseSRWLockShared(&g_pv_queue.lock);
+    return busy;
+}
+
 static DWORD WINAPI pv_queue_thread(void *)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);

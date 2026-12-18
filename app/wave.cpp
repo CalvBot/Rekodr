@@ -586,6 +586,15 @@ static struct {
     bool    running;
 } g_wave_queue = {SRWLOCK_INIT};
 
+// Whether saved files are waiting to be measured, or one is being measured
+static bool wave_queue_busy()
+{
+    AcquireSRWLockShared(&g_wave_queue.lock);
+    bool busy = g_wave_queue.running;
+    ReleaseSRWLockShared(&g_wave_queue.lock);
+    return busy;
+}
+
 static DWORD WINAPI wave_queue_thread(void *)
 {
     for (;;) {
