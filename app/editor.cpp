@@ -1919,6 +1919,17 @@ static void ed_view_bar(const char *id, ImDrawList *dl, f32 bx0, f32 bx1, f32 ba
                     bx(mark_z), bx(play_u));
 }
 
+// The axis time between frames on an editor's picture strip, for frames at least `least` apart: the first of a
+// few round steps, so the frames sit on a fixed grid that a pan moves with the footage, as the Timeline's
+// (tl_thumb_step).
+static f64 ed_strip_step(f64 least)
+{
+    static const f64 steps[] = {0.1, 0.25, 0.5, 1, 2, 4, 10, 20, 30, 60, 120, 300, 600, 1800, 3600};
+    for (f64 st : steps)
+        if (st >= least) return st;
+    return least;
+}
+
 static void ed_timeline(ImVec2 o, f32 w, f32 h)
 {
     Editor &ed = g_app.editor;
@@ -2124,20 +2135,26 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
         dl->PopClipRect();
     }
 
-    // The video: frames from the file's strip at the picture's shape.
+    // The video: frames from the file's strip at the picture's shape, one at each step of a fixed grid on the axis
+    // (ed_strip_step) and cut off where the footage ends, as on the Timeline's video row.
     {
         f32 y0 = video_y, y1 = video_y + video_h;
         dl->AddRectFilled(ImVec2(bx0, y0), ImVec2(bx1, y1), col32(COL_PANEL2));
         dl->PushClipRect(ImVec2(bx0, y0), ImVec2(bx1, y1), true);
         if (lib_want_strip(ed.item) && lib.strip_frames > 0) {
             f32 aspect = ed.item.info.height > 0 ? (f32)ed.item.info.width / ed.item.info.height : 16.f / 9;
-            f32 tile = video_h * (aspect > 0.3f ? aspect : 1.f);
-            for (f32 x = bx0; x < bx1; x += tile) {
-                f64 t = t_of(x + tile / 2);
-                i32 f = (i32)(t / dur * lib.strip_frames);
+            f32 tile = floorf(video_h * (aspect > 0.3f ? aspect : 1.f));
+            f64 step = ed_strip_step(tile / bw * span);
+            for (f64 u = floor(from / step) * step; u < from + span && u < alen; u += step) {
+                f32 xa = floorf(xu_of(u)), xb = ImMin(floorf(xu_of(alen)), xa + tile);
+                i32 f = (i32)(ed_s(u) / dur * lib.strip_frames);
                 f = f < 0 ? 0 : f >= lib.strip_frames ? lib.strip_frames - 1 : f;
                 f32 u0 = (f32)f / lib.strip_frames, u1 = (f32)(f + 1) / lib.strip_frames;
-                dl->AddImage((ImTextureID)(intptr_t)lib.strip, ImVec2(x, y0), ImVec2(x + tile, y1), ImVec2(u0, 0), ImVec2(u1, 1));
+                dl->PushClipRect(ImVec2(xa, y0), ImVec2(xb, y1), true);
+                dl->AddImage((ImTextureID)(intptr_t)lib.strip, ImVec2(xa, y0), ImVec2(xa + tile, y1), ImVec2(u0, 0),
+                             ImVec2(u1, 1));
+                dl->PopClipRect();
+                dl->AddLine(ImVec2(xa + 0.5f, y0), ImVec2(xa + 0.5f, y1), col32(COL_BG, 0.8f));
             }
         }
         // The transitions: black shading over the fades, a light band over each crossfade
