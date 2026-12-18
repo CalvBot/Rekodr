@@ -294,6 +294,13 @@ static const UitTarget *uit_find(const char *name)
     return 0;
 }
 
+// The target's middle is inside the window
+static bool uit_in_window(const UitTarget *t)
+{
+    ImVec2 size = ImGui::GetIO().DisplaySize, m((t->a.x + t->z.x) / 2, (t->a.y + t->z.y) / 2);
+    return m.x >= 0 && m.y >= 0 && m.x < size.x && m.y < size.y;
+}
+
 static void uit_check(bool ok, const char *what)
 {
     (ok ? g_uit.ok : g_uit.failed)++;
@@ -419,9 +426,13 @@ static void uit_measure_report(const char *what)
 // to the vertical blank that first showed it: DXGI's frame statistics for the window name the newest Present shown
 // and its blank, and a thread of their own reads them every half millisecond while a press is timed (frames come
 // only when a picture is due, too seldom to see each one). The first blank showing that Present or a later one is
-// the picture's. Two pictures: Play's first, and the first one after it (the picture moving). The Timeline's first is the frame at the playhead the still
-// already showed, so its moving one is when Play is seen to start; the Library's player goes on from where it was
-// paused, so its first is a new frame. Each round's times are logged and kept for uit_ff_summary.
+// the picture's. Two pictures: Play's first, and the first one after it (the picture moving). The Timeline's first
+// is the frame at the playhead the still already showed, so its moving one is when Play is seen to start; the
+// Library's player goes on from where it was paused, so its first is a new frame. Windows at times names no Present
+// for a while (often while other windows are busy) and then a much later one: a round whose blank showed a Present
+// two or more after the picture's has no screen time, only its Present times. Presents carry on at their pace
+// through such a gap, so nothing stalled: with one frame queued at most, a compositor that stops taking frames
+// stops Present within two. Each round's times are logged and kept for uit_ff_summary.
 static u32 play_frames(Play *p); // play.cpp
 static const i32 UIT_FF_MAX = 16;
 static struct {
@@ -432,10 +443,18 @@ static struct {
     u32  pic_id, new_id;   // that Present's number
     i64  pic_scr, new_scr; // QPC of the blank that showed them, 0 not known yet
     bool pic_exact, new_exact; // that blank is the one Windows said showed that very Present
-    i32  n;                // rounds kept
-    f64  pic_ms[UIT_FF_MAX], new_ms[UIT_FF_MAX];
-    i32  exact_n;          // rounds whose two blanks were both exact
+    u32  pic_shown, new_shown; // the Present Windows said that blank showed
+    u32  pr_id[32];        // this round's Presents after the press: number and QPC after it
+    i64  pr_t[32];
+    i32  pr_n;
 } g_uit_ff;
+
+// The rounds kept for uit_ff_summary: screen times of rounds with their blanks known, Present times of all
+static struct {
+    i32 n, pr_n;  // rounds with screen times; all rounds
+    i32 exact_n;  // rounds whose two blanks were both exact
+    f64 pic_ms[UIT_FF_MAX], new_ms[UIT_FF_MAX], pic_pr[UIT_FF_MAX], new_pr[UIT_FF_MAX];
+} g_uit_ffk;
 
 // The blanks read on their thread: each Present Windows said it showed, in order, with its blank's QPC
 static struct {
@@ -488,13 +507,13 @@ static void uit_blanks_start()
     if (g_gpu.swapchain) g_uit_blanks.thread = CreateThread(0, 0, uit_blanks_thread, 0, 0, 0);
 }
 
-// The blank that first showed Present `id` or a later one, 0 not yet; `exact`: it was that very Present
-static i64 uit_blank_of(u32 id, bool *exact)
+// The blank that first showed Present `id` or a later one, 0 not yet; `shown`: the Present it showed
+static i64 uit_blank_of(u32 id, u32 *shown)
 {
     i64 q = 0;
     AcquireSRWLockShared(&g_uit_blanks.lock);
     for (i32 i = 0; i < g_uit_blanks.n && !q; i++)
-        if (g_uit_blanks.id[i] >= id) q = g_uit_blanks.qpc[i], *exact = g_uit_blanks.id[i] == id;
+        if (g_uit_blanks.id[i] >= id) q = g_uit_blanks.qpc[i], *shown = g_uit_blanks.id[i];
     ReleaseSRWLockShared(&g_uit_blanks.lock);
     return q;
 }
@@ -514,14 +533,7 @@ static u32 uit_ff_source_count()
 // The next click (its release) is a Play press to time, on the Timeline's preview or the Library's player
 static void uit_ff_arm(bool lib)
 {
-    i32 n = g_uit_ff.n, exact = g_uit_ff.exact_n;
-    f64 pic[UIT_FF_MAX], nw[UIT_FF_MAX];
-    memcpy(pic, g_uit_ff.pic_ms, sizeof pic);
-    memcpy(nw, g_uit_ff.new_ms, sizeof nw);
     g_uit_ff = {};
-    g_uit_ff.n = n, g_uit_ff.exact_n = exact;
-    memcpy(g_uit_ff.pic_ms, pic, sizeof pic);
-    memcpy(g_uit_ff.new_ms, nw, sizeof nw);
     g_uit_ff.armed = true;
     g_uit_ff.lib = lib;
 }
@@ -542,8 +554,10 @@ static void uit_ff_press()
 static void uit_ff_blanks()
 {
     if (!g_uit_ff.on) return;
-    if (g_uit_ff.pic_id && !g_uit_ff.pic_scr) g_uit_ff.pic_scr = uit_blank_of(g_uit_ff.pic_id, &g_uit_ff.pic_exact);
-    if (g_uit_ff.new_id && !g_uit_ff.new_scr) g_uit_ff.new_scr = uit_blank_of(g_uit_ff.new_id, &g_uit_ff.new_exact);
+    if (g_uit_ff.pic_id && !g_uit_ff.pic_scr) g_uit_ff.pic_scr = uit_blank_of(g_uit_ff.pic_id, &g_uit_ff.pic_shown);
+    if (g_uit_ff.new_id && !g_uit_ff.new_scr) g_uit_ff.new_scr = uit_blank_of(g_uit_ff.new_id, &g_uit_ff.new_shown);
+    g_uit_ff.pic_exact = g_uit_ff.pic_scr && g_uit_ff.pic_shown == g_uit_ff.pic_id;
+    g_uit_ff.new_exact = g_uit_ff.new_scr && g_uit_ff.new_shown == g_uit_ff.new_id;
 }
 
 // After Present: whether this frame drew Play's first picture or the one after it
@@ -554,6 +568,7 @@ static void uit_ff_presented(i64 now)
     u32 c = uit_ff_count(g_uit_seen);
     UINT id = 0;
     g_gpu.swapchain->GetLastPresentCount(&id);
+    if (g_uit_ff.pr_n < COUNT(g_uit_ff.pr_id)) g_uit_ff.pr_id[g_uit_ff.pr_n] = id, g_uit_ff.pr_t[g_uit_ff.pr_n++] = now;
     if (!g_uit_ff.pic_t) {
         if (c > g_uit_ff.base) g_uit_ff.pic_t = now, g_uit_ff.pic_id = id, g_uit_ff.first_n = c;
     } else if (!g_uit_ff.new_t && c > g_uit_ff.first_n) {
@@ -582,15 +597,19 @@ static void uit_ff_round(const char *what)
         uit_check(false, line);
         return;
     }
-    // Windows not saying: the time after Present, which is sooner than the screen
-    i64 ps = g_uit_ff.pic_scr ? g_uit_ff.pic_scr : g_uit_ff.pic_t, ns = g_uit_ff.new_scr ? g_uit_ff.new_scr : g_uit_ff.new_t;
-    f64 pic = uit_ms(ps - g_uit_ff.in_t), nw = uit_ms(ns - g_uit_ff.in_t);
+    // A blank is known when it showed the picture's Present or the one after it
+    bool pk = g_uit_ff.pic_scr && g_uit_ff.pic_shown <= g_uit_ff.pic_id + 1;
+    bool nk = g_uit_ff.new_scr && g_uit_ff.new_shown <= g_uit_ff.new_id + 1;
+    f64 pic = uit_ms(g_uit_ff.pic_scr - g_uit_ff.in_t), nw = uit_ms(g_uit_ff.new_scr - g_uit_ff.in_t);
+    f64 pic_pr = uit_ms(g_uit_ff.pic_t - g_uit_ff.in_t), new_pr = uit_ms(g_uit_ff.new_t - g_uit_ff.in_t);
+    auto how = [](bool known, bool exact, i64 scr) {
+        return !scr ? "blank unknown" : !known ? "Windows skipped Presents" : exact ? "its blank"
+                                                                             : "with the Present after it";
+    };
     log_line("uitest: time %s: first picture on screen %.1f ms (presented %.1f ms, %s), the next %.1f ms "
              "(presented %.1f ms, %s)",
-             what, pic, uit_ms(g_uit_ff.pic_t - g_uit_ff.in_t),
-             !g_uit_ff.pic_scr ? "blank unknown" : g_uit_ff.pic_exact ? "its blank" : "with the Present after it",
-             nw, uit_ms(g_uit_ff.new_t - g_uit_ff.in_t),
-             !g_uit_ff.new_scr ? "blank unknown" : g_uit_ff.new_exact ? "its blank" : "with the Present after it");
+             what, pk ? pic : 0, pic_pr, how(pk, g_uit_ff.pic_exact, g_uit_ff.pic_scr), nk ? nw : 0, new_pr,
+             how(nk, g_uit_ff.new_exact, g_uit_ff.new_scr));
     // What Windows said it showed after the press: each Present's number and its blank, ms after the press
     char shown[400];
     i32 w = snprintf(shown, sizeof shown, "uitest: %s: Presents %u and %u; shown:", what, g_uit_ff.pic_id,
@@ -599,9 +618,16 @@ static void uit_ff_round(const char *what)
         w += snprintf(shown + w, sizeof shown - w, " %u at %.1f", g_uit_blanks.id[i],
                       uit_ms(g_uit_blanks.qpc[i] - g_uit_ff.in_t));
     log_line("%s", shown);
-    if (g_uit_ff.n < UIT_FF_MAX) {
-        g_uit_ff.pic_ms[g_uit_ff.n] = pic, g_uit_ff.new_ms[g_uit_ff.n] = nw, g_uit_ff.n++;
-        if (g_uit_ff.pic_exact && g_uit_ff.new_exact) g_uit_ff.exact_n++;
+    w = snprintf(shown, sizeof shown, "uitest: %s: presented:", what);
+    for (i32 i = 0; i < g_uit_ff.pr_n && w < (i32)sizeof shown - 24; i++)
+        w += snprintf(shown + w, sizeof shown - w, " %u at %.1f", g_uit_ff.pr_id[i],
+                      uit_ms(g_uit_ff.pr_t[i] - g_uit_ff.in_t));
+    log_line("%s", shown);
+    if (g_uit_ffk.pr_n < UIT_FF_MAX)
+        g_uit_ffk.pic_pr[g_uit_ffk.pr_n] = pic_pr, g_uit_ffk.new_pr[g_uit_ffk.pr_n] = new_pr, g_uit_ffk.pr_n++;
+    if (pk && nk && g_uit_ffk.n < UIT_FF_MAX) {
+        g_uit_ffk.pic_ms[g_uit_ffk.n] = pic, g_uit_ffk.new_ms[g_uit_ffk.n] = nw, g_uit_ffk.n++;
+        if (g_uit_ff.pic_exact && g_uit_ff.new_exact) g_uit_ffk.exact_n++;
     }
 }
 
@@ -615,26 +641,31 @@ static f64 uit_ff_median(f64 *v, i32 n)
     return n ? (n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2) : 0;
 }
 
-// The rounds' median and worst, checked against the limits (ms) for the first picture and the moving one
+// The rounds' median and worst, checked against the limits (ms) for the first picture and the moving one: on screen
+// in the rounds whose blanks are known (one at least), presented in all of them
 static void uit_ff_summary(const char *what, f64 pic_max, f64 new_max)
 {
-    i32 n = g_uit_ff.n;
-    f64 pic[UIT_FF_MAX], nw[UIT_FF_MAX];
-    memcpy(pic, g_uit_ff.pic_ms, sizeof pic);
-    memcpy(nw, g_uit_ff.new_ms, sizeof nw);
-    f64 pm = uit_ff_median(pic, n), nm = uit_ff_median(nw, n);
-    f64 pw = n ? pic[n - 1] : 0, ww = n ? nw[n - 1] : 0;
-    log_line("uitest: time %s, %d rounds (%d with both Presents shown themselves): first picture median %.1f ms, worst %.1f ms; "
-             "moving median %.1f ms, worst %.1f ms",
-             what, n, g_uit_ff.exact_n, pm, pw, nm, ww);
+    i32 n = g_uit_ffk.n, pn = g_uit_ffk.pr_n;
+    f64 *pic = g_uit_ffk.pic_ms, *nw = g_uit_ffk.new_ms, *pp = g_uit_ffk.pic_pr, *np = g_uit_ffk.new_pr;
+    f64 pm = uit_ff_median(pic, n), nm = uit_ff_median(nw, n), ppm = uit_ff_median(pp, pn), npm = uit_ff_median(np, pn);
+    f64 pw = n ? pic[n - 1] : 0, ww = n ? nw[n - 1] : 0, ppw = pn ? pp[pn - 1] : 0, npw = pn ? np[pn - 1] : 0;
+    log_line("uitest: time %s, %d rounds, %d with blanks known (%d with both Presents shown themselves): on screen, "
+             "first picture median %.1f ms, worst %.1f ms; moving median %.1f ms, worst %.1f ms", what, pn, n,
+             g_uit_ffk.exact_n, pm, pw, nm, ww);
+    log_line("uitest: time %s, presented: first picture median %.1f ms, worst %.1f ms; moving median %.1f ms, "
+             "worst %.1f ms", what, ppm, ppw, npm, npw);
     char line[160];
-    snprintf(line, sizeof line, "%s: %d rounds timed", what, n);
-    uit_check(n >= 3, line);
+    snprintf(line, sizeof line, "%s: %d rounds timed, %d with blanks known", what, pn, n);
+    uit_check(pn >= 3 && n >= 1, line);
     snprintf(line, sizeof line, "%s: first picture on screen within %.0f ms every time (worst %.1f)", what, pic_max, pw);
     uit_check(n && pw <= pic_max, line);
     snprintf(line, sizeof line, "%s: moving on screen within %.0f ms every time (worst %.1f)", what, new_max, ww);
     uit_check(n && ww <= new_max, line);
+    snprintf(line, sizeof line, "%s: presented within %.0f and %.0f ms every time (worst %.1f, %.1f)", what, pic_max,
+             new_max, ppw, npw);
+    uit_check(pn && ppw <= pic_max && npw <= new_max, line);
     g_uit_ff = {};
+    g_uit_ffk = {};
 }
 
 // A playhead drag or click on the Timeline, measured from the press: the still frames shown while the mouse was
@@ -1608,7 +1639,24 @@ static void uit_show_library()
     g_app.ui.screen = SCREEN_LIBRARY;
     if (g_app.library.view != LIB_CLIPS) lib_set_view(LIB_CLIPS);
 }
-static bool uit_library_ready() { return g_app.ui.screen == SCREEN_LIBRARY && uit_find("card 0"); }
+// The Library on show with its first card inside the window, where it has stayed for 3 frames: a card's place in
+// the frames just after the page changes can be far outside it, and a click there hits nothing
+static bool uit_library_ready()
+{
+    static ImVec2 at;
+    static u32 seen_frame, still;
+    const UitTarget *t = g_app.ui.screen == SCREEN_LIBRARY ? uit_find("card 0") : 0;
+    ImVec2 size = ImGui::GetIO().DisplaySize;
+    if (!t || t->a.x < 0 || t->a.y < 0 || t->z.x > size.x || t->z.y > size.y) {
+        still = 0;
+        return false;
+    }
+    if (t->frame != seen_frame) {
+        still = t->a.x == at.x && t->a.y == at.y ? still + 1 : 0;
+        at = t->a, seen_frame = t->frame;
+    }
+    return still >= 3;
+}
 static bool uit_editor_ready()
 {
     const Player &p = g_app.editor.player;
@@ -2211,6 +2259,14 @@ static bool uit_lp_open()
 static void uit_lp_mark() { g_uit_lp_key = g_app.library.playing.key; }
 static bool uit_lp_other() { return g_app.library.playing.key != g_uit_lp_key && uit_lp_open(); }
 static bool uit_lp_paused() { return g_app.library.player.paused; }
+static void player_seek(Player *p, f64 t); // player.cpp
+// lib-play's rounds: a clip within 4 s of its end starts again, so each round's click pauses it and not its end
+static void uit_lp_rewind()
+{
+    Player &p = g_app.library.player;
+    if (p.duration > 0 && p.pos > p.duration - 4) player_seek(&p, 0);
+}
+static bool uit_lp_settled() { return !g_app.library.player.seeking && g_app.library.player.frame_ready; }
 static bool uit_lp_knob_moving() { return g_app.library.player.shown_pos != g_app.library.player.pos; }
 static bool uit_lp_knob_landed() { return g_app.library.player.shown_pos == g_app.library.player.pos; }
 static bool uit_lp_zoom_moving() { return lib_view_easing(); }
@@ -2753,7 +2809,7 @@ static void uit_ff_tl_place()
     Timeline &tl = g_app.timeline;
     tl_play_stop();
     uit_play_place();
-    tl.playhead_us = tl.idx->newest_us - (60 + 13 * g_uit_ff.n) * 1000000LL;
+    tl.playhead_us = tl.idx->newest_us - (60 + 13 * g_uit_ffk.pr_n) * 1000000LL;
 }
 static void uit_ff_tl_round() { uit_ff_round("Timeline Play"); }
 static void uit_ff_tl_summary() { uit_ff_summary("Timeline Play", 50, 100); }
@@ -2773,13 +2829,14 @@ static const UitStep UIT_PLAY_FIRST[] = {
 static void uit_ff_open_report()
 {
     uit_ff_round("Library: a card's click, its clip");
-    g_uit_ff.n = g_uit_ff.exact_n = 0; // the rounds are Play's own
+    g_uit_ffk = {}; // the rounds are Play's own
 }
 static void uit_ff_lib_round() { uit_ff_round("Library Play"); }
 static void uit_ff_lib_summary() { uit_ff_summary("Library Play", 50, 100); }
 #define UIT_FF_LIB_ROUND                                                                                               \
-    uit_click("video"), uit_wait(uit_lp_paused, "a click in the middle pauses", 3000),                                \
-        uit_wait(uit_held, "held paused", 5000), uit_do(uit_ff_arm_lib), uit_click("video"),                          \
+    uit_do(uit_lp_rewind), uit_wait(uit_lp_settled, "the clip plays on, from its start near its end", 5000),           \
+        uit_click("video"), uit_wait(uit_lp_paused, "a click in the middle pauses", 3000),                             \
+        uit_wait(uit_held, "held paused", 5000), uit_do(uit_ff_arm_lib), uit_click("video"),                           \
         uit_wait(uit_ff_done, "Play's pictures show", 5000), uit_do(uit_ff_lib_round),                                 \
         uit_wait(uit_held, "held playing", 5000)
 static const UitStep UIT_LIB_PLAY[] = {
@@ -3109,7 +3166,14 @@ static void uit_frame()
     case UIT_DCLICK:
     case UIT_DRAG:
     case UIT_WHEEL:
-        if (const UitTarget *t = uit_find(s.target)) {
+        if (const UitTarget *t = uit_find(s.target); t && !uit_in_window(t)) {
+            // Drawn outside the window this frame (a page just shown lays out again): a click there hits nothing
+            if (waited > 5000) {
+                snprintf(what, sizeof what, "%s is inside the window (at %.0f,%.0f)", s.target, t->a.x, t->a.y);
+                uit_check(false, what);
+                uit_next();
+            }
+        } else if (t) {
             g_uit.at = ImVec2(floorf((t->a.x + t->z.x) / 2), floorf((t->a.y + t->z.y) / 2));
             g_uit.button = s.op == UIT_RCLICK ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
             g_uit.in_at = 0;

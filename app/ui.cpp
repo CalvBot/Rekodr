@@ -301,6 +301,13 @@ static bool gpu_init(HWND hwnd)
     d.BufferCount = 2;
     d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     hr = factory->CreateSwapChainForHwnd(g_gpu.device, hwnd, &d, 0, 0, &g_gpu.swapchain);
+    // One frame queued at most, not DXGI's 3: a frame shows a vblank or two after its Present, so a click's answer
+    // (Play's first picture) is on screen sooner
+    IDXGIDevice1 *dxgi1 = 0;
+    if (SUCCEEDED(dxgi_device->QueryInterface(IID_PPV_ARGS(&dxgi1)))) {
+        dxgi1->SetMaximumFrameLatency(1);
+        dxgi1->Release();
+    }
     factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
     factory->Release();
     adapter->Release();

@@ -6377,6 +6377,34 @@ static void lib_seek_preview(Player &p, f64 t, f32 x0, f32 w, f32 bar)
     uit_target("seek preview", ta, tz);
 }
 
+// Play and pause act before the player's picture is fetched (lib_player_toggle_early), so Play's first picture is in
+// the frame of the click: the picture's button and Play's as drawn last frame, and whether that ran this frame
+static ImGuiID g_lib_toggle_id[2];
+static ImRect  g_lib_toggle_rect[2];
+static bool    g_lib_toggled_early;
+
+static void lib_toggle_target(i32 i)
+{
+    g_lib_toggle_id[i] = ImGui::GetItemID();
+    g_lib_toggle_rect[i] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+}
+
+// A click on the picture (not a pan) or on Play let go this frame over where it was drawn, or Space: plays or pauses
+static bool lib_player_toggle_early()
+{
+    ImGuiIO &io = ImGui::GetIO();
+    if (!io.WantTextInput && !ImGui::IsPopupOpen((const char *)0, ImGuiPopupFlags_AnyPopupId) &&
+        ImGui::IsKeyPressed(ImGuiKey_Space, false))
+        return true;
+    if (!ImGui::IsMouseReleased(ImGuiMouseButton_Left)) return false;
+    ImGuiID active = ImGui::GetActiveID();
+    for (i32 i = 0; i < 2; i++)
+        if (active && active == g_lib_toggle_id[i] && !kit_closed_here(active) &&
+            g_lib_toggle_rect[i].Contains(io.MousePos) && !(i == 0 && g_lib_view_pan))
+            return true;
+    return false;
+}
+
 // The picture in `area` at `pos`, as big as fits, on black. A click plays or pauses; the wheel zooms round the
 // mouse, and a drag pans what's zoomed; a right-click has Copy frame.
 static void lib_player_picture(ImVec2 pos, ImVec2 area)
@@ -6417,6 +6445,7 @@ static void lib_player_picture(ImVec2 pos, ImVec2 area)
     ImGui::SetCursorScreenPos(pos);
     ImGui::InvisibleButton("video", area);
     uit_item("video");
+    lib_toggle_target(0);
     bool over_pic = ImGui::IsItemHovered() || side_hot >= 0;
     bool active = ImGui::IsItemActive() || side_held;
     if (over_pic && vio.MouseWheel != 0 && pw > 0 && ph > 0) {
@@ -6447,7 +6476,7 @@ static void lib_player_picture(ImVec2 pos, ImVec2 area)
         }
     }
     if (ImGui::IsItemDeactivated()) {
-        if (!g_lib_view_pan && over_pic) player_toggle(&p);
+        if (!g_lib_view_pan && over_pic && !g_lib_toggled_early) player_toggle(&p);
         g_lib_view_pan = false;
     }
     lib_view_ease(pw, ph);
@@ -6501,7 +6530,9 @@ static bool lib_player_controls(ImVec2 r0, f32 fh)
     kit_next_tip("Back 10 s\nBack 5 s", "Shift+Left\nLeft");
     if (kit_icon_button(ICON_BACK10, "##back10", KIT_GHOST)) player_seek(&p, p.pos - 10);
     ImGui::SameLine(0, kit_px(2));
-    if (kit_icon_button(p.paused ? ICON_PLAY : ICON_PAUSE, "##play", KIT_GHOST)) player_toggle(&p);
+    bool play_hit = kit_icon_button(p.paused ? ICON_PLAY : ICON_PAUSE, "##play", KIT_GHOST);
+    lib_toggle_target(1);
+    if (play_hit && !g_lib_toggled_early) player_toggle(&p);
     kit_tip(p.paused ? "Play\nStep a frame" : "Pause\nStep a frame", "Space\n, or .");
     ImGui::SameLine(0, kit_px(2));
     kit_next_tip("Forward 30 s\nForward 5 s", "Shift+Right\nRight");
@@ -6618,7 +6649,6 @@ static bool lib_player_keys(bool step_rate)
         if (ImGui::IsKeyPressed(dir < 0 ? ImGuiKey_Comma : ImGuiKey_Period)) player_step(&p, dir, lib.playing.info.fps);
 
     if (!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen((const char *)0, ImGuiPopupFlags_AnyPopupId)) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) player_toggle(&p);
         if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) player_seek(&p, p.pos - (ImGui::GetIO().KeyShift ? 10 : 5));
         if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) player_seek(&p, p.pos + (ImGui::GetIO().KeyShift ? 30 : 5));
         if (ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) lib_play_next(-1);
@@ -6633,6 +6663,8 @@ static void lib_player_view()
 {
     Library &lib = g_app.library;
     Player &p = lib.player;
+    g_lib_toggled_early = lib_player_toggle_early();
+    if (g_lib_toggled_early) player_toggle(&p);
     player_update(&p);
     f32 fh = ImGui::GetFrameHeight(), full_w = ImGui::GetContentRegionAvail().x;
 

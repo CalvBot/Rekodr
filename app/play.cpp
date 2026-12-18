@@ -20,7 +20,9 @@
 // waits for the picture.
 //
 // Stopped, a Play parks at the playhead: the frames there and after decoded, each lane's next sound decoded, the
-// device open. Play then only starts the clock.
+// device open. Play then only starts the clock, and wakes the output at once. Its next picture shows straight away:
+// the picture leads the sound by what was left to it (PLAY_LEAD_MAX_US at most), easing back to none over
+// PLAY_LEAD_EASE_US, so Play moves on the next frame and not a frame's time later.
 
 static const i32 PLAY_LANES = 24, PLAY_SLOTS = 6;
 static const i32 PLAY_RATE = 48000;
@@ -31,6 +33,8 @@ static const i32 PLAY_LEAD = PLAY_RATE / 4;  // the feed keeps this much decoded
 static const i32 PLAY_BLOCK = 960;           // the feed's step, 20 ms
 static const i32 PLAY_RAMP = PLAY_RATE / 100; // a gain change eases over 10 ms
 static const i64 PLAY_GAP_US = 50000;        // video clips further apart than this are a gap, skipped
+static const f64 PLAY_LEAD_MAX_US = 50000;   // Play's next picture is shown early by at most this
+static const f64 PLAY_LEAD_EASE_US = 250000; // and the picture's lead eases back to none over this
 
 // ---------------------------------------------------------------------------------------------------------------
 // The play list
@@ -316,7 +320,7 @@ struct Play {
     PlayList     list;
     u32          list_serial;
     HANDLE       thread[3];
-    HANDLE       v_wake, f_wake;
+    HANDLE       v_wake, f_wake, o_wake; // the picture thread, the feed, the output
     volatile i32 quit;
     bool         manual; // no output thread: play_test_pull takes the sound, and the clock is what it took
     f64          end_t;  // the list's end, for a list with no picture or whose gaps play
@@ -326,6 +330,8 @@ struct Play {
     f64          seek_t;
     i64          seek_S;
     bool         running;
+    f64          lead_us; // the picture's lead on the sound as Play started (list time), easing from lead_at
+    i64          lead_at; // (100 ns QPC units)
     bool         audible; // a test copy's Play is heard only when the user started it (sound_by_user)
     PlayAnchor   anchors[PLAY_ANCHORS];
     i32          anchor_n;
@@ -1316,8 +1322,10 @@ static DWORD WINAPI play_out_thread(void *arg)
     f32 *buf = (f32 *)malloc(sizeof(f32) * 2 * PLAY_RATE);
     u32 gen = 0;
     while (!p->quit && buf) {
-        if (dev) WaitForSingleObject(o.ev, 10);
-        else Sleep(5);
+        if (dev) {
+            HANDLE evs[2] = {o.ev, p->o_wake};
+            WaitForMultipleObjects(2, evs, FALSE, 10);
+        } else WaitForSingleObject(p->o_wake, 5);
         AcquireSRWLockExclusive(&p->lock);
         bool reset = p->gen != gen, run = p->running && p->gen;
         if (reset) {
@@ -1451,6 +1459,7 @@ static Play *play_create(const PlayList &l, ID3D11Device *ui, bool manual = fals
     play_dev_open(p);
     p->v_wake = CreateEventW(0, FALSE, FALSE, 0);
     p->f_wake = CreateEventW(0, FALSE, FALSE, 0);
+    p->o_wake = CreateEventW(0, FALSE, FALSE, 0);
     p->thread[0] = CreateThread(0, 0, play_video_thread, p, 0, 0);
     p->thread[1] = CreateThread(0, 0, play_feed_thread, p, 0, 0);
     if (!manual) p->thread[2] = CreateThread(0, 0, play_out_thread, p, 0, 0);
@@ -1482,6 +1491,7 @@ static void play_free(Play *p)
     p->quit = 1;
     SetEvent(p->v_wake);
     SetEvent(p->f_wake);
+    SetEvent(p->o_wake);
     for (HANDLE t : p->thread)
         if (t) {
             WaitForSingleObject(t, INFINITE);
@@ -1506,6 +1516,7 @@ static void play_free(Play *p)
     if (p->ui) p->ui->Release();
     CloseHandle(p->v_wake);
     CloseHandle(p->f_wake);
+    CloseHandle(p->o_wake);
     play_list_free(&p->list);
     free(p);
 }
@@ -1586,9 +1597,17 @@ static bool g_play_audible;
 static void play_run(Play *p, bool on, bool resume = false)
 {
     AcquireSRWLockExclusive(&p->lock);
+    // From a parked picture, the next one decoded shows at once (the lead, play_lead_locked)
+    p->lead_us = 0;
+    if (on && !p->running && p->gen && p->cur >= 0 && p->cur_gen == p->gen && p->q_n &&
+        p->slots[p->q[0]].gen == p->gen) {
+        f64 lead = p->slots[p->q[0]].t - play_time_at(p, play_heard(p));
+        if (lead > 0 && lead <= PLAY_LEAD_MAX_US) p->lead_us = lead, p->lead_at = play_qpc100();
+    }
     p->running = on;
     if (on) p->audible = g_play_audible = resume ? g_play_audible : sound_by_user();
     ReleaseSRWLockExclusive(&p->lock);
+    SetEvent(p->o_wake); // the clock starts (or stops) now, not at the output's next turn
 }
 
 // The list time being heard (shown), and whether the list has ended there
@@ -1673,11 +1692,19 @@ static bool play_source(Play *p, i64 t, f64 *s)
 // The picture to show now (0 when there is none yet), its size, and when the next is due (now_us time; 0: none
 // waiting); with `keep`, the one before a seek shows until the seek's own is in. The window draws it between
 // play_render_begin and play_render_end.
+// The picture's lead on the sound now (list time; under the lock): what Play started with, eased back to none
+static f64 play_lead_locked(const Play *p)
+{
+    if (!p->running || p->lead_us <= 0) return 0;
+    f64 left = 1 - (play_qpc100() - p->lead_at) / 10.0 / PLAY_LEAD_EASE_US;
+    return left > 0 ? p->lead_us * left : 0;
+}
+
 static ID3D11ShaderResourceView *play_picture(Play *p, i32 *w, i32 *h, i64 *due_us = 0, bool keep = false)
 {
     AcquireSRWLockExclusive(&p->lock);
     i64 S = play_heard(p);
-    f64 pos = play_time_at(p, S);
+    f64 pos = play_time_at(p, S) + play_lead_locked(p);
     bool moved = false;
     while (p->q_n) {
         PlaySlot &s = p->slots[p->q[0]];
