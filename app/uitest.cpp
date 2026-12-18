@@ -2091,6 +2091,37 @@ static const UitStep UIT_DELETE[] = {
     {UIT_END},
 };
 
+// Deletes that Ctrl+Z takes back: two cards, one after the other, then two presses, each bringing one back from
+// the Recycle Bin. Run where deleting sends files to a Recycle Bin (uitest.ps1 runs it in the test machine).
+static bool uit_card_back() { return g_app.library.item_count == g_uit_cards && !g_app.library.deleting; }
+static i32  g_uit_cards_full;
+static void uit_cards_full() { g_uit_cards_full = g_app.library.item_count; }
+static bool uit_cards_all_back() { return g_app.library.item_count == g_uit_cards_full && !g_app.library.deleting; }
+static const UitStep UIT_DELETE_UNDO[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_do(uit_cards_full),
+    uit_do(uit_cards_mark),
+    uit_rclick("card 0"), uit_settle(),
+    uit_click("Delete..."), uit_settle(),
+    uit_click("Delete"), uit_settle(),
+    uit_wait(uit_card_gone, "a card's Delete takes its clip away", 10000),
+    uit_settle(),
+    uit_do(uit_cards_mark),
+    uit_rclick("card 0"), uit_settle(),
+    uit_click("Delete..."), uit_settle(),
+    uit_click("Delete"), uit_settle(),
+    uit_wait(uit_card_gone, "a second card's Delete takes its clip away", 10000),
+    uit_settle(),
+    uit_key(ImGuiKey_Z, "Ctrl+Z", true),
+    uit_wait(uit_card_back, "Ctrl+Z brings the last clip deleted back", 10000),
+    uit_settle(),
+    uit_key(ImGuiKey_Z, "Ctrl+Z again", true),
+    uit_wait(uit_cards_all_back, "Ctrl+Z again brings the first one back", 10000),
+    {UIT_END},
+};
+
 // A delete that leaves files held open by another program (uitest.ps1 holds them): the Timeline's erase of a
 // stretch says some of it couldn't be deleted, never Footage deleted, and an old buffer's row stays with what's left.
 static bool tl_erase_left_now();     // timeline.cpp
@@ -3431,6 +3462,7 @@ static const struct {
     {"erase", UIT_ERASE},
     {"menus", UIT_MENUS},
     {"delete", UIT_DELETE},
+    {"delete-undo", UIT_DELETE_UNDO},
     {"editor", UIT_EDITOR},
     {"editor-marks", UIT_EDITOR_MARKS},
     {"save-panel", UIT_SAVE_PANEL},
