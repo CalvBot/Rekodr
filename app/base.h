@@ -419,6 +419,24 @@ static const char *log_path_end(const char *p)
     return e;
 }
 
+static bool log_letter(char c) { return isalnum((u8)c) || (u8)c >= 0x80; }
+
+// Whether a quote opens at `s` in the text `in`. A ' after a letter doesn't: it is in a word ("couldn't") or ends one.
+static bool log_quote_at(const char *in, const char *s)
+{
+    return *s == '"' || (*s == '\'' && (s == in || !log_letter(s[-1])));
+}
+
+// Where the quote opened at `s` closes: at its next mark that isn't a ' between two letters, which is in a name
+// ("Zebra's clip"). With only such ones left, the last of them. 0 when there is none.
+static const char *log_quote_end(const char *s)
+{
+    for (const char *e = s; (e = strchr(e + 1, *s)) != 0;)
+        if (*s == '"' || e == s + 1 || !log_letter(e[-1]) || !log_letter(e[1])) return e;
+    const char *last = strrchr(s, *s);
+    return last > s ? last : 0;
+}
+
 // Each path in a message not written here (FFmpeg's) becomes its file's log_tag. A path ends after the last extension
 // in the rest of the message, or with the message: a file's name can hold anything, a quote or ": " too. A dot in a
 // network path's server or share is no extension.

@@ -191,9 +191,9 @@ static const char *scrub_ext_end(const char *d, const char *e)
 }
 
 // The end of the path at `s`, as far as it must be cleaned: a file's name can hold ", ", " (" or a quote mark, so it
-// ends after the last extension before what surely isn't the path's (log_path_end, another path, a link). Without an
-// extension it ends where a folder's name likely does: at ", ", " (", a quote mark or ")", or at a space after a dot and
-// a few letters or digits.
+// ends after the last extension before what surely isn't the path's (log_path_end, another path, a link, a later
+// word with a / in it, which no name can hold). Without an extension it ends where a folder's name likely does: at
+// ", ", " (", a quote mark or ")", or at a space after a dot and a few letters or digits.
 static const char *scrub_path_end(const char *s)
 {
     const char *end = log_path_end(s);
@@ -202,6 +202,15 @@ static const char *scrub_path_end(const char *s)
         if (!strncmp(p, "://", 3)) {
             while (p > s + 3 && p[-1] != ' ') p--;
             end = p;
+        }
+        if (*p == '/') {
+            const char *w = p;
+            bool own = false; // right after the path's own text a / only parts two folders
+            while (w > s + 3 && w[-1] != ' ') {
+                w--;
+                if (*w == '\\' || (*w == '.' && scrub_ext_end(w, p))) own = true;
+            }
+            if (!own && w > s + 3) end = w;
         }
     }
     const char *last = s + 2, *file = 0; // its last part, and where a file's name ends in it
@@ -224,8 +233,9 @@ static const char *scrub_path_end(const char *s)
     return e;
 }
 
-// A path's text from s to e into put: the user's folder as <user>, a file's name as <file> with its extension, a
-// folder that is one of the player's names as <name>.
+// A path's text from s to e into put: the user's folder as <user>, also with words after it, a file's name as <file>
+// with its extension, a folder that is one of the player's names as <name>. A part with an extension before more
+// words or a / is a file and the text up to a later path ("cut.mp4 to Clips\Source"): all <file>.
 template <typename Put> static void scrub_path(const char *s, const char *e, const ScrubKnown &k, Put put)
 {
     i32 ul = (i32)strlen(k.user);
@@ -245,12 +255,20 @@ template <typename Put> static void scrub_path(const char *s, const char *e, con
             const char *x = *p == '.' ? scrub_ext_end(p, dot) : 0;
             if (x && *x != '.') program = false;
         }
-        if (ul && n == ul && !_strnicmp(s, k.user, ul)) put("<user>", 6);
+        bool user = ul && n >= ul && !_strnicmp(s, k.user, ul), words = false;
+        for (const char *p = s + 1; sep < e && p < sep; p++)
+            if (*p == '.')
+                if (const char *x = scrub_ext_end(p, sep)) words |= *x == ' ' || (x == sep && *sep == '/');
+        if (user && n == ul) put("<user>", 6);
         else if (file && !program) {
             put("<file>", 6);
             put(dot, (i32)(sep - dot));
-        } else if (known) put("<name>", 6);
-        else put(s, n);
+        } else if (words) put("<file>", 6);
+        else if (known) put("<name>", 6);
+        else if (user && s[ul] == ' ') {
+            put("<user>", 6);
+            put(s + ul, n - ul);
+        } else put(s, n);
         if (sep < e) put(sep, 1);
         s = sep + (sep < e);
     }
@@ -304,8 +322,8 @@ static void scrub_text(const char *in, const ScrubKnown &k, char *out, i32 cap)
             s++;
             continue;
         }
-        if (*s == '"' || *s == '\'') {
-            const char *e = strchr(s + 1, *s);
+        if (log_quote_at(in, s)) {
+            const char *e = log_quote_end(s);
             if (e) {
                 put(s, 1);
                 put("<text>", 6);

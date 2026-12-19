@@ -7870,6 +7870,12 @@ TEST(test_crash_reports)
         {"open C:\\Users\\Someone\\Zebra's clips (5)", "open %USERPROFILE%"},
         {"open \\\\NAS\\Zebra's clips isn't there (5): tried again later", "open <path>: tried again later"},
         {"open \"D:\\Zebra's clips\" failed (5)", "open \"<text>\" failed (5)"},
+        // A ' in a word opens no quote, and one in a name closes none
+        {"3 old files couldn't be deleted and stay in D:\\Zebra's clips\\Old",
+         "3 old files couldn't be deleted and stay in <path>"},
+        {"isn't 'Zebra's secret' or 'Violet'", "isn't '<text>' or '<text>'"},
+        {"open 'Zebra's secret", "open '<text>'s secret"},
+        {"couldn't start 'player's.exe'", "couldn't start 'player's.exe'"},
     };
     for (const auto &p : PATHS) {
         bool is = crash_scrub_line(p[0], prof, out, sizeof out) && !strcmp(out, p[1]);
@@ -8700,6 +8706,16 @@ TEST(test_charge_reports)
     T(is("r2: 'D:\\Clips\\zebra's.mp4' gone", "r2: 'D:\\Clips\\<file>.mp4' gone"));
     T(is("r2: D:\\Clips\\zebra's.mp4 in player.exe", "r2: D:\\Clips\\<file>.exe"));
     T(is("r2: D:\\Games\\player.exe (5)", "r2: D:\\Games\\player.exe (5)"));
+    // No name can hold a /, so the path ends before the word with one
+    T(is("r2: D:\\Clips\\Zebra cut.mp4 at 10 MB/s", "r2: D:\\Clips\\<file>.mp4 at 10 MB/s"));
+    T(is("r2: D:\\Clips\\Zebra cut.mp4 (1/3)", "r2: D:\\Clips\\<file>.mp4 (1/3)"));
+    T(is("r2: D:\\Clips, token Kq9vT3xLm2Pz8Rw4Yb7Nc1Hd 1/3", "r2: D:\\Clips, token <id> 1/3"));
+    T(is("r2: D:\\Clips\\Zebra cut.mp4/extra", "r2: D:\\Clips\\<file>/extra"));
+    T(is("r2: D:\\Clips/Zebra cut.mp4 gone", "r2: D:\\Clips/<file>.mp4 gone"));
+    // A file and words up to a later folder, the user's folder itself and words after it, a ' in a quoted text
+    T(is("r2: D:\\Clips\\Zebra cut.mp4 to Clips\\Source", "r2: D:\\Clips\\<file>\\Source"));
+    T(is("r2: C:\\Users\\Someone can't be read", "r2: C:\\Users\\<user> can't be read"));
+    T(is("r2: couldn't find 'Zebra's secret' (5)", "r2: couldn't find '<text>' (5)"));
     T(is("r2: the Worker on tag \"my tag\" is deleted", "r2: the Worker on tag \"<text>\" is deleted"));
     T(is("r2: the domain clips.example.com is back", "r2: the domain <name> is back"));
     T(is("r2: no billing email player@example.com", "r2: no billing email <name>"));

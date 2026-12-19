@@ -644,8 +644,8 @@ static bool crash_scrub_line(const char *in, const char *profile, char *out, i32
             while (*s && *s != ' ' && *s != '\r' && *s != '\n' && *s != '"' && *s != '\'' && *s != ')') s++;
             continue;
         }
-        if (*s == '"' || (*s == '\'' && !path_at(s + 1))) { // a path can hold a single quote
-            const char *e = strchr(s + 1, *s);
+        if (log_quote_at(in, s) && (*s == '"' || !path_at(s + 1))) { // a path can hold a single quote
+            const char *e = log_quote_end(s);
             if (e) {
                 if (crash_is_exe(s + 1, (i32)(e - s - 1))) put(s, (i32)(e - s + 1));
                 else {
