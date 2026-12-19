@@ -582,11 +582,17 @@ static void raw_start()
     g_raw.thread = CreateThread(0, 0, raw_thread, 0, 0, 0);
 }
 
-// Whether a raw file link can be made at all: Share raw file's own switch is on and its service is set (test copies
-// have none). Game detection's switch plays no part.
-static bool raw_can_share()
+// Whether Share raw file's service is set (test copies have none)
+static bool raw_has_service() { return g_gamedb.raw_service[0] && g_gamedb.raw_service_key[0]; }
+
+// Whether a raw file link can be made at all: Share raw file's own switch is on and its service is set. Game
+// detection's switch plays no part.
+static bool raw_can_share() { return g_app.config.raw_share && raw_has_service(); }
+
+// Whether links kept from before are there to take up: with the switch off too, as their stop is still to be said
+static bool raw_to_start()
 {
-    return g_app.config.raw_share && g_gamedb.raw_service[0] && g_gamedb.raw_service_key[0];
+    return !g_raw.thread && raw_has_service() && GetFileAttributesW(raw_store_path().s) != INVALID_FILE_ATTRIBUTES;
 }
 
 // A new share of `path` (a saved file), or of the session whose save job is `save_job` (path then comes from it),
@@ -619,20 +625,24 @@ static u32 raw_share_new(const wchar_t *path, u32 save_job, bool pin, i32 days)
     return id;
 }
 
-// Stop sharing: the link ends now, for everyone
+// The link of `r` ends now, for everyone; the caller holds g_raw.lock
+static void raw_stop_locked(RawShare &r)
+{
+    log_line("raw: link %u stopped", r.id);
+    if (r.state >= RAW_OPENING && r.state <= RAW_LIVE) { // raw_thread ends it, and the signaller hears stop
+        r.stopping = true;
+        g_raw.dirty = true;
+    } else {
+        raw_end_locked(r, RAW_END_NONE);
+    }
+}
+
+// Stop sharing
 static void raw_share_stop(u32 id)
 {
     AcquireSRWLockExclusive(&g_raw.lock);
     for (RawShare &r : g_raw.items)
-        if (r.id == id && r.state != RAW_FREE && !r.closing) {
-            log_line("raw: link %u stopped", id);
-            if (r.state >= RAW_OPENING && r.state <= RAW_LIVE) { // raw_thread ends it, and the signaller hears stop
-                r.stopping = true;
-                g_raw.dirty = true;
-            } else {
-                raw_end_locked(r, RAW_END_NONE);
-            }
-        }
+        if (r.id == id && r.state != RAW_FREE && !r.closing) raw_stop_locked(r);
     raw_view_publish_locked();
     ReleaseSRWLockExclusive(&g_raw.lock);
 }
@@ -708,16 +718,19 @@ static bool raw_file_ready(RawShare &r)
     return true;
 }
 
-// Every second (main.cpp's tick): saves finishing, network checks to start, the upload limit's inputs, the file
+// Every second (main.cpp's tick): with Share raw file off, every link stopped; saves finishing, network checks to
+// start, the upload limit's inputs, the file
 static void raw_tick()
 {
-    if (!g_raw.thread) {
-        if (GetFileAttributesW(raw_store_path().s) == INVALID_FILE_ATTRIBUTES || !raw_can_share()) return;
-        raw_start(); // links kept from before come back
-    }
+    if (raw_to_start()) raw_start(); // links kept from before come back
+    if (!g_raw.thread) return;
     InterlockedExchange(&g_raw.upload, g_app.config.raw_upload);
     InterlockedExchange(&g_raw.recording_game, g_app.recorder.recording && g_app.audio.game.s[0]);
     AcquireSRWLockExclusive(&g_raw.lock);
+    if (!g_app.config.raw_share)
+        for (RawShare &r : g_raw.items)
+            if (r.state != RAW_FREE && r.state != RAW_FAILED && !r.ending && !r.stopping && !r.closing)
+                raw_stop_locked(r);
     u64 now = GetTickCount64();
     if (!g_raw.checked_ms || now - g_raw.checked_ms >= 3600 * 1000) { // at the start, then hourly
         g_raw.checked_ms = now;

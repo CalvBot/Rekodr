@@ -20186,6 +20186,74 @@ TEST(test_raw_store)
     RemoveDirectoryW(dir.s);
 }
 
+// Share raw file turned off: every link stops as Stop sharing does, one whose session is still saving too, and a start
+// with the switch off takes the stopped ones up again, until the signaller has heard it
+TEST(test_raw_switch_off)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path keep_local = g_app.paths.local_dir, dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-raw-off-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, dir.s, 0);
+    g_app.paths.local_dir = dir;
+    static RawShares keep;
+    keep = g_raw;
+    bool keep_on = g_app.config.raw_share;
+    char keep_service[sizeof g_gamedb.raw_service], keep_key[sizeof g_gamedb.raw_service_key];
+    str_set(keep_service, g_gamedb.raw_service);
+    str_set(keep_key, g_gamedb.raw_service_key);
+    str_set(g_gamedb.raw_service, "127.0.0.1:9");
+    str_set(g_gamedb.raw_service_key, "line-key");
+    auto fresh = [&](HANDLE thread) {
+        g_raw = {};
+        InitializeSRWLock(&g_raw.lock);
+        InitializeSRWLock(&g_raw.view_lock);
+        g_raw.thread = thread;
+        g_raw.checked_ms = GetTickCount64(); // the footage isn't looked for: there is none
+    };
+    fresh((HANDLE)1); // as if running: nothing reaches for the signaller
+    RawShare &live = g_raw.items[0], &opening = g_raw.items[1], &saving = g_raw.items[2];
+    live.id = 1;
+    live.state = RAW_LIVE;
+    str_set(live.name, "Game.mp4");
+    live.file_count = 1;
+    live.files[0].size = 5;
+    str_set(live.files[0].name, "Game.mp4");
+    live.files[0].path = path_join(dir, L"Game.mp4");
+    T(p2p_link_make(&live.share.link, true, 7));
+    str_set(live.share.link.code, "AbCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+    live.share.link.expires = _time64(0) + 7 * 86400;
+    opening = live;
+    opening.id = 2;
+    opening.state = RAW_OPENING;
+    str_set(opening.share.link.code, "ZZCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+    g_app.config.raw_share = true;
+    raw_tick();
+    T(!live.stopping && !opening.stopping && live.state == RAW_LIVE);
+    saving.id = 3;
+    saving.state = RAW_SAVING;
+    g_app.config.raw_share = false;
+    raw_tick();
+    T(live.stopping && opening.stopping && saving.state == RAW_FREE && !g_raw.ended_count);
+
+    // The next start, the switch still off, the signaller not reached before Rekodr closed
+    fresh(0);
+    T(raw_to_start());
+    raw_load_locked();
+    T(g_raw.items[0].id && g_raw.items[0].stopping && g_raw.items[1].id && g_raw.items[1].stopping);
+    for (RawShare &r : g_raw.items) r = {}; // heard: nothing left to keep
+    raw_save_locked();
+    T(!raw_to_start());
+
+    g_raw = keep;
+    g_app.config.raw_share = keep_on;
+    str_set(g_gamedb.raw_service, keep_service);
+    str_set(g_gamedb.raw_service_key, keep_key);
+    g_app.paths.local_dir = keep_local;
+    RemoveDirectoryW(dir.s);
+    T(GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES);
+}
+
 // A raw file link's footage: one a different size ends "footage changed", one missing "footage moved or deleted",
 // one the Library deletes "footage deleted"; the others go on. The Share menu and the card read why
 // (raw_ended_for), until a new link of the same file is made.
