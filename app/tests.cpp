@@ -27848,6 +27848,65 @@ TEST(test_save_name_held)
     parts_sweep();
     T(!path_exists(list.s));
 
+    // A list that can't be read is never written over: the files waiting in it are kept
+    parts_note(far_part, PART_WHOLE);
+    g_read_fail = [](const wchar_t *path, i32) -> DWORD {
+        return wcsstr(path, L"parts.txt") ? ERROR_SHARING_VIOLATION : 0;
+    };
+    T(!parts_note(part, PART_WHOLE) && !parts_note(far_part, PART_GONE));
+    g_read_fail = 0;
+    char *kept_list = read_file(list.s, 0);
+    T(kept_list && strstr(kept_list, "Far.mp4.part") && !strstr(kept_list, "Clip.mp4.part"));
+    free(kept_list);
+    DeleteFileW(list.s);
+
+    // The list can't be written while the file waits: it's noted once that works, and never left listed as half-written
+    DeleteFileW(file.s);
+    Path tmp_list = path_join(root, L"parts.txt.tmp");
+    const bool comes_back[] = {true, false};
+    for (bool back : comes_back) {
+        write_whole_file(part.s, "x");
+        T(hold());
+        static Path blocked;
+        blocked = tmp_list;
+        auto unblock = [](void *) -> DWORD {
+            Sleep(100);
+            RemoveDirectoryW(blocked.s);
+            return 0;
+        };
+        {
+            PartNote n(part);
+            T(CreateDirectoryW(tmp_list.s, 0)); // nothing can be written by that name
+            HANDLE t = back ? thread_start(unblock, 0) : 0;
+            g_save_name_ms = back ? 1500 : 150;
+            T(!save_give_name(&n, file, true) && n.whole && n.listed == back);
+            char said[256];
+            save_waits_text(n, 32, said, sizeof said);
+            T(!!strstr(said, "ending in .mp4.part") == !back);
+            if (t) WaitForSingleObject(t, INFINITE), CloseHandle(t);
+        }
+        RemoveDirectoryW(tmp_list.s);
+        T(path_exists(list.s) == back);
+        CloseHandle(held);
+        parts_sweep();
+        T(path_exists(part.s) == !back && path_exists(file.s) == back);
+        DeleteFileW(part.s);
+        DeleteFileW(file.s);
+    }
+
+    // Rekodr's other process starts meanwhile and names it
+    write_whole_file(part.s, "x");
+    T(hold());
+    {
+        PartNote n(part);
+        n.whole = n.listed = parts_note(part, PART_WHOLE);
+        T(n.listed);
+        CloseHandle(held);
+        parts_name_waiting();
+        T(save_give_name(&n, file, true) && !n.whole && path_exists(file.s) && !path_exists(part.s));
+    }
+    T(!path_exists(list.s));
+
     DeleteFileW(far_file.s);
     RemoveDirectoryW(away.s);
     DeleteFileW(file.s);

@@ -931,15 +931,18 @@ static char *parts_line(char *line, bool *whole)
     return line + (*whole ? sizeof PART_WHOLE_MARK - 1 : 0);
 }
 
-static void parts_note(const Path &part, i32 state)
+// False when the list couldn't be read or written: it's as it was then.
+static bool parts_note(const Path &part, i32 state)
 {
     char p8[MAX_PATH * 3];
     wide_to_utf8(part.s, p8, sizeof p8);
     Path list = path_join(g_app.paths.local_dir, L"parts.txt");
     AcquireSRWLockExclusive(&g_parts_lock);
-    char *text = read_file(list.s, 0);
+    DWORD err = 0;
+    char *text = read_file(list.s, 0, &err);
+    bool ok = false;
     size_t cap = (text ? strlen(text) : 0) + sizeof PART_WHOLE_MARK + strlen(p8) + 4;
-    char *out = (char *)malloc(cap);
+    char *out = err ? 0 : (char *)malloc(cap);
     if (out) {
         size_t n = 0;
         for (char *line = text, *next; line && *line; line = next) {
@@ -957,15 +960,18 @@ static void parts_note(const Path &part, i32 state)
             n += (size_t)snprintf(out + n, cap - n, "%s%s\n", state == PART_WHOLE ? PART_WHOLE_MARK : "", p8);
         out[n] = 0;
         Path tmp = path_join(g_app.paths.local_dir, L"parts.txt.tmp");
-        if (!n) delete_file(list.s);
-        else if (!write_whole_file(tmp.s, out) || !replace_file(tmp.s, list.s)) {
-            DeleteFileW(tmp.s);
-            log_line("save: couldn't note %s in parts.txt", log_tag(p8).s);
+        if (!n) {
+            ok = delete_file(list.s) || !path_exists(list.s);
+        } else {
+            ok = write_whole_file(tmp.s, out) && replace_file(tmp.s, list.s);
+            if (!ok) DeleteFileW(tmp.s);
         }
     }
     free(out);
     free(text);
     ReleaseSRWLockExclusive(&g_parts_lock);
+    if (!ok) log_line("save: couldn't note %s in parts.txt", log_tag(p8).s);
+    return ok;
 }
 
 // Whether a clip can't be called `file`: one is there, or the original of an edited clip by that name is in Source
@@ -997,6 +1003,7 @@ static void save_free_name(const Path &dir, const wchar_t *stem, Path *file, Pat
 struct PartNote {
     Path part;
     bool whole = false; // finished, and waiting for its name
+    bool listed = false; // as that, in parts.txt
     PartNote(const Path &p) : part(p) { parts_note(part, PART_WRITING); }
     ~PartNote() { if (!whole) parts_note(part, PART_GONE); }
 };
@@ -1005,7 +1012,7 @@ static u32 g_save_name_ms = 5000; // how long a finished file's name is tried fo
 
 // Gives a job's finished .part its name. Another program that has the file open, as a virus scanner does with a new
 // one, stops that for a moment, so it's tried again for g_save_name_ms. With `keep`, a file that still can't get it
-// is `whole` then: it stays, and gets it later. False with the move's error left for GetLastError.
+// is `whole` then: it stays, and gets it later when it's `listed`. False with the move's error left for GetLastError.
 static bool save_give_name(PartNote *n, const Path &file, bool keep)
 {
     for (u64 until = GetTickCount64() + g_save_name_ms;;) {
@@ -1014,13 +1021,20 @@ static bool save_give_name(PartNote *n, const Path &file, bool keep)
             return true;
         }
         DWORD e = GetLastError();
-        // Listed at once, so that a crash while it's tried again doesn't get it deleted as half-written
-        if (keep && !n->whole) {
-            parts_note(n->part, PART_WHOLE);
-            n->whole = true;
+        // Rekodr's other process named it meanwhile (parts_name_waiting)
+        if (n->listed && e == ERROR_FILE_NOT_FOUND && path_exists(file.s)) {
+            n->whole = false;
+            return true;
         }
+        // Listed at once, so that a crash while it's tried again doesn't get it deleted as half-written
+        n->whole = keep;
+        if (keep && !n->listed) n->listed = parts_note(n->part, PART_WHOLE);
         bool held = e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION;
         if (!held || GetTickCount64() >= until) {
+            // Never left listed as half-written: the next start would delete it
+            if (keep && !n->listed && !parts_note(n->part, PART_GONE))
+                log_line("save: %s is finished but still listed as half-written: rename it before the next start",
+                         log_tag(n->part.s).s);
             SetLastError(e);
             return false;
         }
@@ -1029,9 +1043,10 @@ static bool save_give_name(PartNote *n, const Path &file, bool keep)
 }
 
 // What the player is told of a finished file that waits for its name
-static void save_waits_text(DWORD err, char *out, i32 cap)
+static void save_waits_text(const PartNote &n, DWORD err, char *out, i32 cap)
 {
-    snprintf(out, cap, "couldn't name the new file (%d); it's listed after the next save or start", (int)err);
+    snprintf(out, cap, n.listed ? "couldn't name the new file (%d); it's listed after the next save or start"
+                                : "couldn't name the new file (%d); it's in its folder, ending in .mp4.part", (int)err);
 }
 
 // The finished files that couldn't get their names get them now, or a free one when theirs was taken since. One that
@@ -1070,13 +1085,11 @@ static void parts_name_waiting()
             save_free_name(dir, stem.s, &file, &other);
         }
         if (!MoveFileExW(part.s, file.s, 0)) {
-            log_line("save: %s is finished, but still can't get its name (%d)", p8, (int)GetLastError());
+            log_line("save: %s is finished, but still can't get its name (%d)", log_tag(p8).s, (int)GetLastError());
             continue;
         }
         parts_note(part, PART_GONE);
-        char name[MAX_PATH * 3];
-        wide_to_utf8(file.s, name, sizeof name);
-        log_line("save: %s has its name now", name);
+        log_line("save: %s has its name now", log_tag(file.s).s);
     }
     free(text);
 }
@@ -2227,7 +2240,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         if (code == -2) {
             result = SAVE_EV_CANCELLED;
         } else if (noted.whole) {
-            save_waits_text(move_err, out, out_cap);
+            save_waits_text(noted, move_err, out, out_cap);
             result = SAVE_EV_FAILED;
         } else {
             if (code == 0) snprintf(out, out_cap, "couldn't rename the finished file (%d)", (int)move_err);
@@ -4238,7 +4251,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         if (code == -2) {
             result = SAVE_EV_CANCELLED;
         } else if (noted.whole) {
-            save_waits_text(move_err, out, out_cap);
+            save_waits_text(noted, move_err, out, out_cap);
             result = SAVE_EV_FAILED;
         } else {
             if (code == 0) snprintf(out, out_cap, "couldn't rename the finished file (%d)", (int)move_err);
