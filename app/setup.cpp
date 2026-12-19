@@ -846,12 +846,12 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
         options_apply(0);
     }
     // What detection sends; with Options' switch holding it off (the page can't turn it back on), that instead
-    const char *line = c.game_lookup ? "Sends each game's exe and folder names and store id, never a path."
+    const char *line = c.game_lookup ? "Sends each game's exe and folder names, store id and install clues such as mods, never a path."
                                      : "Look up games online is off in Options, so this is too.";
     opt_text_at(dl, g_font_small, ImVec2(x0, y + pair_h + dp(10)), COL_DIM, line, x1);
     f32 ey = y + pair_h + dp(10) + g_font_small->FontSize + dp(16);
     if (setup_toggle_row(dl, x0, x1, ey, "Share raw file", "##setuprawshare", &c.raw_share,
-                         "Sends a link code, the PIN check and both PCs' addresses. The clip goes PC to PC.")) {
+                         "The clip goes PC to PC. Our service, Cloudflare and Google see your address.")) {
         log_line("setup: share raw file %s", c.raw_share ? "on" : "off");
         options_apply(0);
     }
@@ -871,9 +871,10 @@ static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pa
     y = setup_page_head(dl, x0, x1, y, "Help development?",
                         "We learn how " APP_NAME " runs on PCs like yours. Once a day: the version, Windows build, "
                         "encoder, FPS and resolution, your PC's parts (CPU, graphics card, RAM, monitors), how fast "
-                        "saves, shares and the Timeline are, slow-PC warnings and crashes, and how much it gets used in "
-                        "each game. We also read your settings, to make better defaults. Never your clips, names, files "
-                        "or paths.", true);
+                        "saves, shares and the Timeline are, slow-PC warnings and crashes, how many clips, saves and "
+                        "shares you make, and how much it gets used in each game. We also read your settings, to make "
+                        "better defaults. If Cloudflare charges you for sharing or a limit stops it, we get a report. "
+                        "Never your clips, names, files or paths.", true);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     static const char *const titles[] = {"Sure, send", "No thanks"};
     static const char *const subs[] = {0, 0};
@@ -888,7 +889,8 @@ static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pa
     y += pair_h + dp(16);
     bool crashes = c.send_crashes && c.game_lookup;
     ImGui::BeginDisabled(!c.game_lookup);
-    if (setup_toggle_row(dl, x0, x1, y, "Send crash reports", "##setupcrashes", &crashes)) {
+    if (setup_toggle_row(dl, x0, x1, y, "Send crash reports", "##setupcrashes", &crashes,
+                         "What failed after a crash. On some PCs also a graphics report.")) {
         c.send_crashes = crashes;
         log_line("setup: crash reports %s", c.send_crashes ? "on" : "off");
         options_apply(0);
