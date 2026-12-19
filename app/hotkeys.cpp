@@ -253,9 +253,10 @@ static i32 hotkeys_plan(const Config &c, const char *game, InputBind *out)
             if (!hotkey_active(c, i, game) || !hotkey_parse(c.hotkeys[i].keys.s, &k)) continue;
             u32 more = HOTKEY_HELD[held];
             if (more && (k.pad || (k.mods & more))) continue;
-            // AltGr is Ctrl+Alt to Windows: with Alt+E set, AltGr+E still types its character
+            // Never Ctrl on a letter or digit: Ctrl+C is every program's copy, and AltGr+E, which is Ctrl+Alt+E to
+            // Windows, types a character
             bool types = (k.vk >= '0' && k.vk <= '9') || (k.vk >= 'A' && k.vk <= 'Z');
-            if ((more & MOD_CONTROL) && (k.mods & MOD_ALT) && types) continue;
+            if ((more & MOD_CONTROL) && types) continue;
             k.mods |= more;
             bool had = false;
             for (i32 j = 0; j < n; j++) had |= hotkey_same(out[j].keys, k);

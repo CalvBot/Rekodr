@@ -12806,6 +12806,14 @@ TEST(test_hotkeys_held_too)
     hotkeys_apply(c, 0, "");
     T(fake_key_press("Alt+E") == 0 && fake_key_press("Shift+Alt+E") == 0 && fake_key_press("Ctrl+Alt+E") == -1 &&
       fake_key_press("Ctrl+Shift+Alt+E") == -1);
+    // And Ctrl+C, Ctrl+V and Ctrl+Z stay every program's own
+    c.hotkey_count = 0;
+    set(0, "C"), set(1, "Shift+V"), set(2, "5"), set(3, "Num5");
+    hotkeys_apply(c, 0, "");
+    T(fake_key_press("C") == 0 && fake_key_press("Shift+C") == 0 && fake_key_press("Ctrl+C") == -1 &&
+      fake_key_press("Ctrl+Shift+C") == -1);
+    T(fake_key_press("Shift+V") == 1 && fake_key_press("Ctrl+V") == -1 && fake_key_press("Ctrl+Shift+V") == -1);
+    T(fake_key_press("Ctrl+5") == -1 && fake_key_press("Ctrl+Num5") == 3);
     // Every key given back
     hotkeys_clear(0);
     T(g_fake_key_count == 0 && g_hotkeys_ours_count == 0);
