@@ -24252,6 +24252,9 @@ TEST(test_uninstall_parts)
 
     T(install_library_file(L"sessions.txt") && install_library_file(L"markers.tsv.bak2") && install_library_file(L"names.txt"));
     T(install_library_file(L"picked.tsv"));
+    BackupFolder from = {}, to = {};
+    Path copies = backup_list_path(from, to);
+    T(install_library_file(wcsrchr(copies.s, L'\\') + 1));
     T(install_library_file(L"games.txt") && install_library_file(L"folders.txt"));
     T(!install_library_file(L"settings.txt") && !install_library_file(L"markers.tsvx") && !install_library_file(L"stats.txt"));
     T(!install_library_file(L"custom_games.txt") && !install_library_file(L"player.txt"));

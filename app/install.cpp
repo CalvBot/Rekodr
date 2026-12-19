@@ -1381,8 +1381,9 @@ static const char INSTALL_NO_SETTINGS[] = "Its settings can't be read, and they 
                                           "program may have settings.txt open. Nothing was deleted: try again later.";
 
 // Files in the settings and local folders that are the library's: lists of what clips and sessions there are, and
-// what was put on them (names, games and the games picked by hand, folders, markers, comments, shares). Like the
-// footage, neither uninstall nor a settings reset deletes them.
+// what was put on them (names, games and the games picked by hand, folders, markers, comments, shares), and the
+// backup's lists of its copies (backup_list_path), without which it knows none that changed since. Like the footage,
+// neither uninstall nor a settings reset deletes them.
 static bool install_library_file(const wchar_t *name)
 {
     static const wchar_t *const FILES[] = {L"sessions.txt", L"markers.tsv",  L"saved.tsv",      L"made-shares.tsv",
@@ -1392,7 +1393,7 @@ static bool install_library_file(const wchar_t *name)
         size_t n = wcslen(f);
         if (!_wcsnicmp(name, f, n) && (!name[n] || name[n] == L'.')) return true; // markers.tsv.bak1 too
     }
-    return false;
+    return !_wcsnicmp(name, L"backup-", 7);
 }
 
 struct InstallItem { Path path; i32 part; };
