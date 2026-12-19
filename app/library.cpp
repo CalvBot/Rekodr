@@ -1314,6 +1314,7 @@ static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const
 }
 
 static i32 edit_files_migrate(const Path &data); // editor.cpp
+static bool update_edits_kept(const Path &data); // update.cpp
 
 // Whether a folder the library lists from was read in full: it's there, or it's gone from a drive that is (a drive
 // or share that isn't there may come back with its files).
@@ -1359,7 +1360,7 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
     static u64 seen[LIB_MAX_ITEMS * 2];
     memset(seen, 0, sizeof seen);
     LONG writes = InterlockedCompareExchange(&g_lib_note_writes, 0, 0);
-    edit_files_migrate(save_data_dir(save_dir));
+    if (update_edits_kept(save_data_dir(save_dir))) edit_files_migrate(save_data_dir(save_dir));
     // The year folders of Clips, then of Sessions
     for (i32 top = 0; top < 2; top++) {
         WIN32_FIND_DATAW fd;

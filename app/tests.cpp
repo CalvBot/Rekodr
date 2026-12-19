@@ -22654,6 +22654,24 @@ TEST(test_update_goes_back)
     }
     g_read_fail = 0;
 
+    // The Data folder's drive off at the update's start, and back during the trial: its edits are copied before the
+    // library rewrites them, or they stay as they are
+    Path off = path_join(dir, L"Off"), kept_edits = path_join(kept, L"edits");
+    T(MoveFileW(data.s, off.s) && update_keep(config, local, data) && !path_exists(kept_edits.s));
+    T(MoveFileW(off.s, data.s));
+    put_file(edit, "old");
+    LONG keep_trial = g_update_trial;
+    g_update_trial = TRIAL_OPEN;
+    g_read_fail = read_fail_one;
+    t_fail_path = data, t_fail_entry = 1, t_fail_times = 1;
+    T(!update_edits_kept(data) && !t_fail_times && !path_exists(kept_edits.s));
+    g_read_fail = 0;
+    T(update_edits_kept(data) && file_is(path_join(kept_edits, L"Ace.edit.txt"), "old", 3));
+    DeleteFileW(edit.s); // as rewritten
+    T(update_edits_kept(data) && path_exists(path_join(kept_edits, L"Ace.edit.txt").s)); // once
+    T(update_kept_restore() && file_is(edit, "old", 3));
+    g_update_trial = keep_trial;
+
     // A list that can't be copied: nothing is kept, so the update doesn't go on
     HANDLE held = CreateFileW(shares.s, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
     T(!update_keep(config, local, data) && !path_exists(kept.s) && !g_update_kept_n);
