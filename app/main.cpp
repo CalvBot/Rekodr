@@ -651,11 +651,17 @@ static const Command COMMANDS[] = {
          log_line("main: test hang for %lld s", s);
          for (u64 end = GetTickCount64() + (u64)s * 1000; GetTickCount64() < end;) Sleep(100);
      }},
-    // The same: quit-crash <part> quits and crashes at the stop of that part (wWinMain's list); gpu-lost takes the
-    // window's graphics device as lost (main_gpu_lost)
+    // The same: quit-crash <part> quits and crashes at the stop of that part (wWinMain's list), and quit-crash gpu
+    // <part> does in the restart for a lost graphics device; gpu-lost takes that device as lost (main_gpu_lost)
     {"quit-crash", true,
      [](const char *, char *arg) {
          if (!is_test_copy()) return;
+         if (starts_with(arg, "gpu ")) {
+             str_set(g_quit_crash, arg + 4);
+             log_line("main: told to restart for a lost graphics device and crash at %s", g_quit_crash);
+             g_gpu.lost = true;
+             return;
+         }
          str_set(g_quit_crash, arg);
          log_line("main: told to quit and crash at %s", arg);
          g_app.quitting = true;
@@ -898,12 +904,16 @@ static bool g_after_gpu;   // and by one whose graphics device was lost (main_gp
 static bool g_after_hang;  // and by one whose main thread was stuck (main_hang_restart)
 static bool g_gpu_restart; // this copy quits to start a new one with a new device
 
+// Whether a crash while quitting still starts Rekodr again: in a rollback, and in a restart for a new graphics device
+// (`gpu`), whose recorder records on and would be left with no main and no tray icon.
+static bool crash_restarts(bool quitting, bool gpu, bool going_back) { return !quitting || gpu || going_back; }
+
 static void restart_after_crash()
 {
     static volatile LONG once;
     if (InterlockedExchange(&once, 1)) return;
     bool rolled_back = update_rollback(); // a new version that crashed straight away: the one before it restarts
-    if (g_app.quitting && !update_going_back()) return;
+    if (!crash_restarts(g_app.quitting, g_gpu_restart, update_going_back())) return;
     if (!rolled_back && g_after_crash && GetTickCount64() - g_started_ms < 60000) {
         log_line("main: not restarting: this copy was started after a crash and ran for under a minute");
         return;
@@ -1383,6 +1393,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (g_gpu_restart) {
         CloseHandle(single); // the mutex is gone before the new copy looks for it, however long this one takes to end
         DWORD started = main_restart_start(L"gpu");
+        if (started) g_gpu_restart = false; // a crash from here on starts no second one
         if (started) log_line("main: started again (pid %lu)", started);
         else log_line("main: couldn't start again");
         log_flush();

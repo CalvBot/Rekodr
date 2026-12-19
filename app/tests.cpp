@@ -587,6 +587,9 @@ TEST(test_main_restart_allowed)
     T(main_restart_allowed(true, 1000, 1000 + MAIN_HANG_AGAIN_MS, MAIN_HANG_AGAIN_MS));
     T(!main_restart_allowed(true, 0, MAIN_GPU_AGAIN_MS - 1, MAIN_GPU_AGAIN_MS));
     T(main_restart_allowed(true, 0, MAIN_GPU_AGAIN_MS, MAIN_GPU_AGAIN_MS));
+    // A crash while quitting starts nothing, but in the restart for a new graphics device or a rollback it does
+    T(crash_restarts(false, false, false) && !crash_restarts(true, false, false));
+    T(crash_restarts(true, true, false) && crash_restarts(true, false, true));
     T(MAIN_HANG_AGAIN_MS > (u64)DIAG_RESTART_MS); // a copy stuck from its start never restarts twice
 }
 
