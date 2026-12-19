@@ -541,6 +541,7 @@ enum { CODEC_COUNT = 3 };                                                       
 struct Recorder {
     bool   paused;
     bool   recording;          // ffmpeg is capturing right now (it has run for a few seconds)
+    bool   finishing;          // it isn't any more, and its last video is still being written
     Str64  encoder_used;       // "h264_nvenc"; empty while not recording
     u8     vendor;             // Vendor of encoder_used
     bool   wgc;                // capturing with Windows Graphics Capture (else Desktop Duplication)

@@ -11180,6 +11180,228 @@ TEST(test_capture_drive_save)
     T(capture_code(t.c) == 0);
 }
 
+// While a stop waits for a slow drive nothing is recorded, so "Recording" isn't said from then on, nor to a main that
+// connects meanwhile. It's no trouble either: a clip asked for then is saved, with the video still to be written.
+TEST(test_capture_drive_shown)
+{
+    TestDriveRun t(L"drive-shown", 1000000);
+    g_test_drive.each_ms = 100;
+    T(t.start() && t.until([&]() { return t.c->q.n >= 20; }));
+    Recorder was = g_app.recorder;
+    Recorder &r = g_app.recorder;
+    bool keep_has[COUNT(g_rr.has)];
+    memcpy(keep_has, g_rr.has, sizeof keep_has);
+    Event e;
+    while (event_take(&e)) {}
+    r = {};
+    recorder_on_event({EV_RECORDER, REC_STARTED, VENDOR_CPU, "libx264|20261219_120000_000|dxgi|0|auto"});
+    T(r.recording && !r.finishing && save_waits_for_video(r));
+
+    HANDLE stop = thread_start([](void *c) -> DWORD {
+        capture_stop((Capture *)c, 0, true, 200);
+        return 0;
+    }, t.c);
+    auto take = [&]() {
+        while (event_take(&e)) {
+            if (e.kind != EV_RECORDER || e.a != REC_STOPPED) continue;
+            r.recording = true, r.finishing = false;
+            rr_apply(e);
+            T(!r.recording && r.finishing == (e.b != 0));
+            rr_keep_state(e);
+            T(!g_rr.has[REC_STARTED] && g_rr.has[REC_STOPPED] == (e.b != 0));
+            r.recording = true;
+            recorder_on_event(e);
+            return true;
+        }
+        return false;
+    };
+    T(t.until(take, 1000) && capture_code(t.c) < 0);
+    T(!r.recording && r.finishing && save_waits_for_video(r) && !r.last_error.s[0] && !tray_failing(r, true, false));
+    T(t.until(take) && WaitForSingleObject(stop, 20000) == WAIT_OBJECT_0);
+    T(capture_code(t.c) == 0 && !r.recording && !r.finishing && !save_waits_for_video(r));
+    CloseHandle(stop);
+    g_app.recorder = was;
+    memcpy(g_rr.has, keep_has, sizeof keep_has);
+}
+
+// Only the first capture's writer gets the tests' drive: the next one's files are on another
+static volatile LONG g_test_drive_writer;
+static int test_drive_first(i64 us)
+{
+    LONG me = (LONG)GetCurrentThreadId(), first = InterlockedCompareExchange(&g_test_drive_writer, me, 0);
+    return !first || first == me ? test_drive(us) : 0;
+}
+
+// The first run folder in `buffer` that has its anchor: when its first frame was, 0 while there is none
+static i64 test_drive_run(const Path &buffer, Path *run)
+{
+    Path video = path_join(buffer, L"video");
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(video, L"2*").s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FindClose(h);
+    *run = path_join(video, fd.cFileName);
+    char *anchor = read_file(path_join(*run, L"anchor.txt").s, 0);
+    i64 at = anchor ? _atoi64(anchor) : 0;
+    free(anchor);
+    return at;
+}
+
+// Another buffer folder while the old one's drive is slow: the recorder waits 5 s for it, then records into the new
+// folder, and the old run still gets all its video. Nothing is called recording between the two.
+TEST(test_capture_drive_folder)
+{
+    wchar_t temp[MAX_PATH], path[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(path, MAX_PATH, L"%srekodr-tests-drivefolder-%lu.log", temp, GetCurrentProcessId());
+    DeleteFileW(path);
+    AcquireSRWLockExclusive(&g_rec.lock);
+    static RecSettings keep;
+    keep = g_rec.settings;
+    bool keep_paused = g_rec.paused, keep_detected = g_rec.detected;
+    u8 keep_works[CODEC_COUNT];
+    memcpy(keep_works, g_rec.works, sizeof keep_works);
+    HANDLE keep_stop = g_rec.stop, keep_wake = g_rec.wake;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    {
+        TestDriveRun t(L"drive-folder", 2000000);
+        RemoveDirectoryW(t.run_dir.s); // the recorder makes its own
+        wcscpy_s(g_log_path, path);
+        g_test_drive.each_ms = 150;
+        g_test_drive_writer = 0;
+        g_cap_drive_test = test_drive_first;
+        Path next = path_join(t.root, L"next"), run = {};
+        LONG left = g_cap_abandoned;
+        T(left == 0 && keep_on());
+        AcquireSRWLockExclusive(&g_rec.lock);
+        RecSettings &rs = g_rec.settings;
+        rs = {};
+        rs.buffer_dir = t.root;
+        rs.test_source = true;
+        rs.fps = 30;
+        rs.bitrate_mbps = 2;
+        rs.peak_factor = 2;
+        str_set(rs.codec.s, "h264");
+        str_set(rs.encoder.s, "auto");
+        str_set(rs.preset.s, "p1");
+        str_set(rs.rate_control.s, "vbr");
+        g_rec.paused = false;
+        g_rec.detected = true;
+        g_rec.works[0] = 1 << VENDOR_CPU;
+        g_rec.generation++;
+        g_rec.stop = CreateEventW(0, TRUE, FALSE, 0);
+        g_rec.wake = CreateEventW(0, FALSE, FALSE, 0);
+        ReleaseSRWLockExclusive(&g_rec.lock);
+        Event e;
+        while (event_take(&e)) {}
+        // What the recorder said last: 1 recording, 0 not; and since when
+        i32 said = -1;
+        u64 said_at = 0;
+        auto take = [&]() {
+            while (event_take(&e)) {
+                if (e.kind != EV_RECORDER || (e.a != REC_STARTED && e.a != REC_STOPPED)) continue;
+                i32 now = e.a == REC_STARTED;
+                if (now != said) said_at = GetTickCount64();
+                said = now;
+            }
+            return said;
+        };
+        HANDLE thread = thread_start(recorder_thread, 0);
+        T(t.until([&]() { return take() == 1; }));
+        i64 from = test_drive_run(t.root, &t.run_dir);
+        T(from != 0);
+
+        i64 changed_us = now_us();
+        u64 changed = GetTickCount64();
+        AcquireSRWLockExclusive(&g_rec.lock);
+        g_rec.settings.buffer_dir = next;
+        g_rec.generation++;
+        ReleaseSRWLockExclusive(&g_rec.lock);
+        SetEvent(g_rec.wake);
+        // Settings count once they've held for 1.5 s
+        T(t.until([&]() { return take() == 0; }, 3000) && said_at - changed >= 1400);
+        T(!test_drive_run(next, &run));
+        T(t.until([&]() { return test_drive_run(next, &run) != 0; }, 8000));
+        T(GetTickCount64() - said_at >= 4900 && GetTickCount64() - said_at < 7500);
+        T(g_cap_abandoned == left + 1);
+        T(take() == 0); // it's called recording once it has run for 4 s
+        T(t.until([&]() { return take() == 1; }, 10000));
+        T(t.until([&]() { return g_cap_abandoned == left; }, 60000));
+        T(t.listed() >= (changed_us + 1500000 - from) * 30 / 1000000 - 15);
+
+        SetEvent(g_rec.stop);
+        T(WaitForSingleObject(thread, 15000) == WAIT_OBJECT_0);
+        CloseHandle(thread);
+        while (event_take(&e)) {}
+        AcquireSRWLockExclusive(&g_rec.lock);
+        CloseHandle(g_rec.stop);
+        CloseHandle(g_rec.wake);
+        g_rec.stop = keep_stop, g_rec.wake = keep_wake;
+        g_rec.settings = keep;
+        g_rec.paused = keep_paused, g_rec.detected = keep_detected;
+        memcpy(g_rec.works, keep_works, sizeof keep_works);
+        g_rec.generation++;
+        ReleaseSRWLockExclusive(&g_rec.lock);
+        log_flush();
+        g_log_path[0] = 0;
+    }
+    char *log = read_file(path, 0);
+    T(log && strstr(log, "the old buffer's drive is slow: ") && !strstr(log, "stuck"));
+    free(log);
+    DeleteFileW(path);
+}
+
+// The queue holds 1,200 packets, but never more than 32 MB of them, so a high bitrate doesn't take more memory. One
+// packet larger than that goes through an empty queue.
+TEST(test_capture_queue_bytes)
+{
+    static Capture *c;
+    static i32 size, queued;
+    auto put = [](void *) -> DWORD {
+        CapRun *r = (CapRun *)calloc(1, sizeof(CapRun));
+        for (;;) {
+            CapItem it = {};
+            it.pkt = av_packet_alloc();
+            if (!it.pkt || av_new_packet(it.pkt, size) < 0 || !cap_queue(c, r, it)) break;
+            queued++;
+        }
+        free(r);
+        return 0;
+    };
+    const struct { i32 size, n; } CASES[] = {{1 << 20, 32}, {100000, 335}, {1000, 1200}, {40 << 20, 1}};
+    for (const auto &k : CASES) {
+        c = new Capture();
+        size = k.size, queued = 0;
+        CapQueue &q = c->q;
+        HANDLE h = thread_start(put, 0);
+        auto settles = [&](i32 n) { // it gets there, and no further
+            for (i32 i = 0; i < 1000 && queued < n; i++) Sleep(5);
+            Sleep(50);
+            return queued == n;
+        };
+        T(settles(k.n) && q.n == k.n && q.bytes == (i64)k.n * k.size && (q.bytes <= 32 << 20 || q.n == 1));
+        // As the writer does: one written makes room for one
+        AcquireSRWLockExclusive(&q.lock);
+        av_packet_free(&q.items[q.head].pkt);
+        q.bytes -= k.size;
+        q.head = (q.head + 1) % CAP_QUEUE;
+        q.n--;
+        ReleaseSRWLockExclusive(&q.lock);
+        WakeConditionVariable(&q.space);
+        T(settles(k.n + 1) && q.n == k.n);
+        AcquireSRWLockExclusive(&q.lock);
+        q.failed = true;
+        ReleaseSRWLockExclusive(&q.lock);
+        WakeConditionVariable(&q.space);
+        bool ended = WaitForSingleObject(h, 5000) == WAIT_OBJECT_0;
+        T(ended);
+        CloseHandle(h);
+        if (!ended) return; // it still uses them
+        for (i32 i = 0; i < q.n; i++) av_packet_free(&q.items[(q.head + i) % CAP_QUEUE].pkt);
+        delete c;
+    }
+}
+
 // The window main asks for is recorded, or nothing is: one that closed records nothing, and one that couldn't be
 // recorded stands in as its monitor only while it's in front (these windows never are: they're never shown).
 TEST(test_rec_window_plan)

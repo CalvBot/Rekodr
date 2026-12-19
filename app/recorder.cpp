@@ -29,7 +29,7 @@ enum RecEvent : i64 {
     REC_DETECTED = 1, // b: vendor bits per codec, codec i in byte i, and REC_DETECTED_CPU_ONLY
     REC_STARTED,      // b: vendor, + 0x100 when an encoder gave way; text: "<encoder>|<run>|<wgc or dxgi>|<the
                       // monitor's GPU, plus 1 when not the first, else 0>|<the encoder setting>"
-    REC_STOPPED,      // the capture ended
+    REC_STOPPED,      // nothing is captured any more; b: 1 while its last video is still being written, then 0
     REC_FRAME0,       // b: the run's first frame (wall clock, us), as soon as it came; text: the run folder
     REC_ERROR,        // text: what's wrong; empty when healthy again
     REC_BUFFER,       // b: oldest buffered video (us, 0 = none); text: "<buffer bytes> <free bytes> <folder>", the
@@ -1114,7 +1114,7 @@ static void sysinfo_start()
 // taking the screen's next frames. The encoder's packets wait for it in a queue, CAP_QUEUE of them or CAP_QUEUE_BYTES
 // at most; with that full the capture waits too, and the frames it misses are repeats (Capture::late).
 
-enum { CAP_QUEUE = 600, CAP_QUEUE_BYTES = 32 << 20 };
+enum { CAP_QUEUE = 1200, CAP_QUEUE_BYTES = 32 << 20 };
 static i32 g_cap_queue_max = CAP_QUEUE; // the tests fill a shorter one
 static u32 g_cap_slow_ms = 3000;        // a packet that has waited this long: the drive is slow (cap_drive)
 static u32 g_cap_stuck_ms = 15000;      // and one write that takes this long: it is stuck
@@ -2131,12 +2131,16 @@ static void nudge_close(Nudge *g)
 
 // Asks the capture to finish its segment and end, waiting up to `patience` ms (a stalled capture gets only a
 // second), nudging the screen of monitor `nudge`. One that still writes what waited for a slow drive gets up to a
-// minute: the next capture would wait for the same drive. A quit can't wait that long, so near the end of its patience
-// the rest is dropped and the last segment closed. One that doesn't end is left to end by itself once a frame comes,
-// or its drive does; while three are left like that, the recorder ends, and main starts a new one.
-static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 patience = 5000)
+// minute: the next capture would wait for the same drive. With `other_drive` the next one records into another folder,
+// so it isn't waited for past `patience`. A quit can't wait that long either, so near the end of its patience the rest
+// is dropped and the last segment closed. One that doesn't end is left to end by itself once a frame comes, or its
+// drive does; while three are left like that, the recorder ends, and main starts a new one. Main is told at once that
+// nothing is recorded any more.
+static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 patience = 5000, bool other_drive = false)
 {
     InterlockedExchange(&c->stop, 1);
+    bool told = capture_code(c) < 0 && !rec_stopping();
+    if (told) rec_post(REC_STOPPED, 1, "");
     Nudge g;
     nudge_open(&g, nudge);
     u64 asked = GetTickCount64();
@@ -2150,20 +2154,22 @@ static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 pat
             c->q.drop_at = (i64)(now + patience / 4 * 3);
         }
         bool writing = c->q.since && cap_drive(c) != CAP_DRIVE_STUCK;
-        if (now >= until && (quit || !writing || now - asked >= 60000)) break;
+        if (now >= until && (quit || other_drive || !writing || now - asked >= 60000)) break;
         if (now - asked < patience) nudge_hop(&g);
         rec_beat();
         WaitForSingleObject(c->thread, 100);
     }
     nudge_close(&g);
+    if (told) rec_post(REC_STOPPED, 0, "");
     if (capture_code(c) >= 0) return;
     // Not ended: marked as left to itself (ended goes 0 -> 2), unless it ended just now
     if (InterlockedCompareExchange(&c->ended, 2, 0) != 0) return;
     LONG left = InterlockedIncrement(&g_cap_abandoned);
     f64 left_secs = cap_queued_secs(c);
     if (left_secs > 0)
-        log_line("recorder: the buffer's drive is stuck: %.1f s of video %s", left_secs,
-                 quit ? "are lost" : "wait to be written");
+        log_line("recorder: the %sbuffer's drive is %s: %.1f s of video %s", other_drive ? "old " : "",
+                 cap_drive(c) == CAP_DRIVE_STUCK ? "stuck" : "slow", left_secs,
+                 quit ? "are lost" : "are still to be written");
     else if (!quiet)
         log_line("recorder: the video capture didn't stop when asked; it ends once a frame comes");
     c->code = 1;
@@ -2746,7 +2752,7 @@ static DWORD WINAPI recorder_thread(void *)
                 watch = {};
             }
             rec_snapshot(&now);
-            bool restart = false;
+            bool restart = false, other_folder = false;
             if (now.generation != seen_gen) {
                 seen_gen = now.generation;
                 seen_at = GetTickCount64();
@@ -2780,6 +2786,7 @@ static DWORD WINAPI recorder_thread(void *)
                 if (why) {
                     log_line("recorder: video settings changed (%s): restarting the capture", why);
                     restart = true;
+                    other_folder = wcscmp(ns.buffer_dir.s, s.buffer_dir.s) != 0;
                 } else {
                     if (memcmp(&spec_now, &spec, sizeof spec)) {
                         bool graph = strcmp(spec_now.graph, spec.graph) != 0;
@@ -2849,7 +2856,7 @@ static DWORD WINAPI recorder_thread(void *)
                 restart = true;
             }
             if (rec_stopping() || now.paused || restart) {
-                capture_stop(cap, nudge);
+                capture_stop(cap, nudge, false, 5000, other_folder);
                 break;
             }
             // A capture or encoder can hang without an error. No new segment for 15 s (they come every 2 s) means

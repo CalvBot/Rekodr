@@ -267,7 +267,11 @@ static void rr_keep_state(const Event &e)
         // Started as set: a main that connects later isn't told of an encoder that gave way before
         if (e.a == REC_STARTED && !(e.b & 0x100)) g_rr.has[REC_CPU_FALLBACK] = false;
         break;
-    case REC_STOPPED: g_rr.has[REC_STARTED] = false; break;
+    case REC_STOPPED:
+        g_rr.has[REC_STARTED] = false;
+        g_rr.state[e.a] = e;
+        g_rr.has[e.a] = e.b != 0;
+        break;
     default: break;
     }
     ReleaseSRWLockExclusive(&g_rr.state_lock);
@@ -295,8 +299,14 @@ static void rr_apply(const Event &e)
         r.encoders_known = true;
         for (i32 c = 0; c < CODEC_COUNT; c++) r.encoders_ok[c] = (u8)(e.b >> (8 * c));
         break;
-    case REC_STARTED: r.recording = true; break;
-    case REC_STOPPED: r.recording = false; break;
+    case REC_STARTED:
+        r.recording = true;
+        r.finishing = false;
+        break;
+    case REC_STOPPED:
+        r.recording = false;
+        r.finishing = e.b != 0;
+        break;
     case REC_ERROR: str_set(r.last_error.s, e.text); break;
     case REC_STRAIN: str_set(r.strain.s, e.text); break;
     case REC_BUFFER: // the layers older than the buffer's oldest go, or than a session's start in another folder
@@ -1765,10 +1775,8 @@ static u32 sup_died(const char *why, u64 lived)
             sup_gap_keep(buffer);
         }
     }
-    if (g_sup.recording) {
-        g_sup.recording = false;
-        sup_post(REC_STOPPED, 0, "");
-    }
+    g_sup.recording = false;
+    sup_post(REC_STOPPED, 0, ""); // also for one that said its last video was still being written
     char msg[160];
     snprintf(msg, sizeof msg, "the recorder %s: starting it again", why);
     sup_post(REC_ERROR, 0, msg);
@@ -2115,6 +2123,7 @@ static void recorder_on_event(const Event &e)
         break;
     case REC_STARTED: {
         r.recording = true;
+        r.finishing = false;
         r.last_error.s[0] = 0; // also what main said of a recorder that died: the new one doesn't know of it
         r.vendor = (u8)e.b;
         if (!(e.b & 0x100)) { // started as set: no encoder gave way
@@ -2141,6 +2150,7 @@ static void recorder_on_event(const Event &e)
     case REC_FRAME0: r.frame0_us = e.b; break;
     case REC_STOPPED:
         r.recording = false;
+        r.finishing = e.b != 0;
         r.frame0_us = 0;
         r.encoder_used.s[0] = 0;
         r.run.s[0] = 0;

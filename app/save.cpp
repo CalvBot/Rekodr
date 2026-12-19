@@ -4485,6 +4485,9 @@ static void pending_drop(u32 id)
     }
 }
 
+// Whether video up to now may still come: it's being recorded, or its last part is being written
+static bool save_waits_for_video(const Recorder &r) { return r.recording || r.finishing; }
+
 // Queues a save of the wall-clock range [from_us, to_us]: a clip into Clips\<year>, or a session into
 // Sessions\<year>. An empty `name` names it after the game played most. It reads `buffer`, a session's footage
 // folder, or by default the recorder's buffer folder. Its sound is `audio`, by default Options' Clip audio. Returns the
@@ -4536,7 +4539,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     str_set(r->name, name);
     r->buffer_dir = buffer ? *buffer : c.buffer_dir;
     // Only the recorder's own folder has a segment being written
-    r->recording = g_app.recorder.recording && !_wcsicmp(r->buffer_dir.s, c.buffer_dir.s);
+    r->recording = save_waits_for_video(g_app.recorder) && !_wcsicmp(r->buffer_dir.s, c.buffer_dir.s);
     r->queued_ms = GetTickCount64();
     r->audio = audio ? *audio : c.clip_audio;
     r->exact = exact;
