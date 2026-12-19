@@ -7,20 +7,20 @@ Lines above the first version line are not shown.
 A new first-run setup: your clip key, the drive for your footage and how you share, on a few plain pages
 Rekodr keeps recording on its own if its window closes or crashes, and Games only never records the desktop
 A new Timeline: instant scrubbing, Play straight from the buffer, exact In and Out, and waveforms for every track
-Solo or mute each sound track, and Mic Steady keeps your voice at one loudness
+Solo or mute each sound track, and Mic Steady evens out how loud your voice is
 Mic Clean removes background noise with DeepFilterNet
 Choose what goes in a clip's main sound track
 New Rekodr sounds, or upload your own for each event
 Timeline colour themes, with each app shown in its own icon's colour
 Minecraft modpacks from Prism or MultiMC show their launcher's icon, and a game with no art shows its initials
 AMD graphics cards record H.264 on the GPU, and AV1 is offered only where the graphics card can also play it back
-Monitors on any graphics card can be recorded, and an encoder that fails hands over to the next
+Monitors on a second graphics card can be recorded, and an encoder that fails hands over to the next
 Clips can be kept at 1080p, 720p or 480p, and exact clips save faster
-Change the buffer folder while recording and the footage moves with it; old buffer folders can be used again or deleted
+Change the buffer folder while recording: the footage moves too, unless the new folder already has its own. Old buffer folders can be used again or deleted
 Clip pages on your own free Cloudflare account: your own link name, links as long as you like
 Uploads go through your own clip pages, each PC with its own key, and several PCs can share one account
 Editing or replacing a shared clip updates its link, and the link stays the same
-Sharing stays in Cloudflare's free tier, stops if Cloudflare ever bills you, and with usage stats on tells us why
+Sharing keeps its own limits under Cloudflare's free tier, and stops if Cloudflare shows a new charge
 One Share button everywhere, its progress on the clip's own bar, and the page plays as soon as it's up
 Share raw file, off until you turn it on: a clip or session as it is, straight from your PC to another player, with a PIN
 Open with another editor: it gets the original file, unrendered, and your edit too where the editor can import it
@@ -34,16 +34,16 @@ Getting help: copy a setup code or share your logs as a code, and every report h
 Crash reports are sent only if you turn them on
 Remove Rekodr from Cloudflare takes its bucket, clip pages and links off your account
 The uninstaller lists anything it couldn't delete
-Safer by default: Rekodr deletes only its own buffer files, only your Windows account can control it, and upload links are checked
+Safer by default: Rekodr deletes only its own buffer files, only your Windows account can control it, and links from upload servers must be https
 Fixed saves of footage that changes size or format part way
 Fixed clips lost when Rekodr closed while saving them
 Fixed clips without sound after the buffer folder changed or its drive came back
-Fixed saved clips reading as a variable frame rate in video editors
+Fixed new clips reading as a variable frame rate in video editors
 Fixed a click at the start of shared clips
 Fixed leftovers after a crash or a full disk, and nothing is recorded before setup is finished
 Fixed clip edits and notes lost when a drive is full
 Fixed recording restarting when the screen locks
-Fixed Rekodr freezing after the PC wakes from sleep
+Rekodr restarts itself if it loses the graphics card or stays frozen, as can happen after sleep
 Fixed games picked from a search losing their pictures after a restart
 Fixed long sessions failing to save
 Fixed very large buffers growing past their size limit
