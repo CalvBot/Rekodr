@@ -1109,6 +1109,39 @@ static void sysinfo_start()
 // The capture: FFmpeg's libraries on a thread of its own, from the capture filters through the encoder to 2 s
 // Matroska segments (FFmpeg's segment muxer, which lists each finished one in list.csv). Clusters of up to 1 s are
 // flushed as they're made, so the segment being written can be read up to its last second.
+//
+// The files are another thread's (cap_writer): a drive that holds a write up for a while doesn't keep the capture from
+// taking the screen's next frames. The encoder's packets wait for it in a queue, CAP_QUEUE of them or CAP_QUEUE_BYTES
+// at most; with that full the capture waits too, and the frames it misses are repeats (Capture::late).
+
+enum { CAP_QUEUE = 600, CAP_QUEUE_BYTES = 32 << 20 };
+static i32 g_cap_queue_max = CAP_QUEUE; // the tests fill a shorter one
+static u32 g_cap_slow_ms = 3000;        // a packet that has waited this long: the drive is slow (cap_drive)
+static u32 g_cap_stuck_ms = 15000;      // and one write that takes this long: it is stuck
+static int (*g_cap_drive_test)(i64 us); // the tests' slow or failing drive, asked before each packet's write
+
+// One thing for the writer: a packet, or the stream's parameters from the next segment on (another encoder, cap_put)
+struct CapItem {
+    AVPacket          *pkt;
+    AVCodecParameters *par;
+    i64                end_us; // where the video ends with this packet
+    u64                tick;   // GetTickCount64 when it was queued
+    i32                bytes;
+};
+
+struct CapQueue {
+    SRWLOCK            lock;
+    CONDITION_VARIABLE data, space;
+    CapItem            items[CAP_QUEUE]; // a ring; the one being written stays in it until it is
+    i32                head, n;
+    i64                bytes;
+    bool               closing;    // nothing more comes: the writer ends once it's empty
+    volatile bool      failed;     // a write failed (Capture::error says how): the rest is dropped
+    volatile i64       since;      // GetTickCount64 when the write in hand began, 0 for none
+    volatile i64       drop_at;    // from this GetTickCount64 on nothing more is written (a quit), 0 = never
+    volatile LONG      write_ms;   // the longest write, and the most that waited, since the last report (cap_report)
+    volatile LONG      most;
+};
 
 enum { REC_RECENT = 8 };
 struct Capture {
@@ -1146,11 +1179,19 @@ struct Capture {
     char          recent[REC_RECENT][320]; // FFmpeg's newest error lines, a ring: the newest is (recent_n - 1)
     i32           recent_n;
     char          error[400];   // what ended it, when it failed
+    CapQueue      q;            // what its writer has still to write
 };
 
-// Capture threads asked to stop that are still waiting on a frame (a capture that stopped handing them out). Each
-// ends by itself once a frame comes.
+// Capture threads asked to stop that haven't ended: still waiting on a frame (a capture that stopped handing them out)
+// or on a drive that is stuck. Each ends by itself once that comes.
 static volatile LONG g_cap_abandoned;
+
+// Nothing is captured for the buffer move's hold (its number, 0 for none): it's said once no capture has a file open in
+// the old folder any more, one left behind by a stop (capture_stop) neither
+static void rec_hold_reached(LONG hold)
+{
+    if (hold && !InterlockedCompareExchange(&g_cap_abandoned, 0, 0)) InterlockedExchange(&g_rec_held, hold);
+}
 
 static void capture_release(Capture *c)
 {
@@ -1178,7 +1219,31 @@ static bool cap_fail(Capture *c, const char *what, int e)
     return false;
 }
 
-// The capture thread's own FFmpeg objects.
+enum CapDrive { CAP_DRIVE_OK, CAP_DRIVE_SLOW, CAP_DRIVE_STUCK };
+
+// How the buffer's drive takes the capture's video
+static CapDrive cap_drive(Capture *c)
+{
+    CapQueue &q = c->q;
+    AcquireSRWLockShared(&q.lock);
+    u64 now = GetTickCount64(), since = (u64)q.since;
+    bool slow = q.n && now - q.items[q.head].tick >= g_cap_slow_ms;
+    ReleaseSRWLockShared(&q.lock);
+    if (since && now - since >= g_cap_stuck_ms) return CAP_DRIVE_STUCK;
+    return slow ? CAP_DRIVE_SLOW : CAP_DRIVE_OK;
+}
+
+// How much video waits to be written, in seconds
+static f64 cap_queued_secs(Capture *c)
+{
+    CapQueue &q = c->q;
+    AcquireSRWLockShared(&q.lock);
+    i64 to = q.n ? q.items[(q.head + q.n - 1) % CAP_QUEUE].end_us : 0;
+    ReleaseSRWLockShared(&q.lock);
+    return to > c->out_us ? (to - c->out_us) / 1e6 : 0;
+}
+
+// The capture thread's own FFmpeg objects. From cap_open_file on, `oc` and what it writes are the writer's.
 struct CapRun {
     AVBufferRef     *device; // D3D11, for every filter of the graph
     AVFilterGraph   *graph;
@@ -1187,6 +1252,10 @@ struct CapRun {
     AVFormatContext *oc;
     AVStream        *st;
     bool             header;
+    Capture         *cap;     // for the writer
+    HANDLE           writer;
+    int              end;     // the trailer's error, set by the writer as it ends
+    i64              full_us; // time spent waiting for room in the queue
     AVFrame         *frame, *last;
     AVFrame         *own;      // cap_own's copy, kept for the run (empty between frames)
     AVPacket        *pkt;
@@ -1390,21 +1459,137 @@ static bool cap_encoder(Capture *c, CapRun *r, const char *name, const EncOpts *
     return err < 0 ? cap_fail(c, name, err) : true;
 }
 
-// The encoder's packets so far, into the segments.
+// The writer: the queue's packets into the segments, in order, until the capture thread is done (cap_writer_end), then
+// the last segment closed and listed. After a write that failed, and once a quit can't wait longer, the rest is
+// dropped.
+static DWORD WINAPI cap_writer(void *arg)
+{
+    CapRun *r = (CapRun *)arg;
+    Capture *c = r->cap;
+    CapQueue &q = c->q;
+    t_media_lines = cap_line; // a full drive is told from FFmpeg's lines too (rec_out_of_space)
+    t_media_lines_ctx = c;
+    i64 lost_to = 0;
+    for (;;) {
+        AcquireSRWLockExclusive(&q.lock);
+        while (!q.n && !q.closing) SleepConditionVariableSRW(&q.data, &q.lock, INFINITE, 0);
+        bool done = !q.n;
+        CapItem it = done ? CapItem{} : q.items[q.head];
+        u64 t0 = GetTickCount64();
+        q.since = (i64)t0;
+        ReleaseSRWLockExclusive(&q.lock);
+        if (done) break;
+        int e = 0;
+        if (q.failed) {
+        } else if (q.drop_at && t0 >= (u64)q.drop_at) {
+            if (it.pkt) lost_to = it.end_us;
+        } else if (it.par) {
+            e = avcodec_parameters_copy(r->st->codecpar, it.par);
+        } else {
+            bool key = (it.pkt->flags & AV_PKT_FLAG_KEY) != 0;
+            if (g_cap_drive_test) e = g_cap_drive_test(it.end_us);
+            if (e >= 0) e = av_interleaved_write_frame(r->oc, it.pkt);
+            if (e >= 0) {
+                if (key) c->segment_tick = (i64)GetTickCount64();
+                c->out_us = it.end_us;
+            }
+            LONG ms = (LONG)(GetTickCount64() - t0);
+            if (ms > q.write_ms) q.write_ms = ms;
+        }
+        if (e < 0) {
+            q.failed = true; // before the error, which the capture thread otherwise clears as it rebuilds (cap_run)
+            cap_fail(c, "writing", e);
+        }
+        AcquireSRWLockExclusive(&q.lock);
+        q.bytes -= it.bytes;
+        q.head = (q.head + 1) % CAP_QUEUE;
+        if (!--q.n) q.since = 0;
+        ReleaseSRWLockExclusive(&q.lock);
+        WakeConditionVariable(&q.space);
+        av_packet_free(&it.pkt);
+        avcodec_parameters_free(&it.par);
+    }
+    if (lost_to > c->out_us)
+        log_line("recorder: the buffer's drive was too slow for the quit: the last %.1f s of video are lost",
+                 (lost_to - c->out_us) / 1e6);
+    r->end = av_write_trailer(r->oc);
+    if (r->end < 0) {
+        q.failed = true;
+        cap_fail(c, "closing the segment", r->end);
+    }
+    q.since = 0;
+    t_media_lines = 0;
+    return 0;
+}
+
+// Queues `it` for the writer, which owns it from here, waiting while there's no room. False once a write has failed.
+static bool cap_queue(Capture *c, CapRun *r, CapItem it)
+{
+    static volatile i64 said; // GetTickCount64 of the last line about a full queue, in any capture
+    CapQueue &q = c->q;
+    it.bytes = it.pkt ? it.pkt->size : 0;
+    auto full = [&]() { return q.n >= g_cap_queue_max || (q.n && q.bytes + it.bytes > CAP_QUEUE_BYTES); };
+    AcquireSRWLockExclusive(&q.lock);
+    if (!q.failed && full()) {
+        ReleaseSRWLockExclusive(&q.lock);
+        i64 t0 = now_us(), now = (i64)GetTickCount64();
+        if (!said || now - said >= 60000) {
+            said = now;
+            log_line("recorder: the buffer's drive is slow: %.1f s of video wait to be written, and frames are lost "
+                     "until it catches up", cap_queued_secs(c));
+        }
+        AcquireSRWLockExclusive(&q.lock);
+        while (!q.failed && full()) SleepConditionVariableSRW(&q.space, &q.lock, INFINITE, 0);
+        r->full_us += now_us() - t0;
+    }
+    bool ok = !q.failed;
+    if (ok) {
+        it.tick = GetTickCount64();
+        q.items[(q.head + q.n) % CAP_QUEUE] = it;
+        q.n++;
+        q.bytes += it.bytes;
+        if (q.n > q.most) q.most = q.n;
+    }
+    ReleaseSRWLockExclusive(&q.lock);
+    if (ok) {
+        WakeConditionVariable(&q.data);
+    } else {
+        av_packet_free(&it.pkt);
+        avcodec_parameters_free(&it.par);
+    }
+    return ok;
+}
+
+// Waits until the writer has written what is queued and closed the last segment: the trailer's error, 0 for none.
+static int cap_writer_end(Capture *c, CapRun *r)
+{
+    if (!r->writer) return av_write_trailer(r->oc); // it couldn't start
+    AcquireSRWLockExclusive(&c->q.lock);
+    c->q.closing = true;
+    ReleaseSRWLockExclusive(&c->q.lock);
+    WakeConditionVariable(&c->q.data);
+    WaitForSingleObject(r->writer, INFINITE);
+    CloseHandle(r->writer);
+    r->writer = 0;
+    return r->end;
+}
+
+// The encoder's packets so far, to the writer.
 static bool cap_write(Capture *c, CapRun *r)
 {
     for (;;) {
         int e = avcodec_receive_packet(r->enc, r->pkt);
         if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) return true;
         if (e < 0) return cap_fail(c, "encoding", e);
-        bool key = (r->pkt->flags & AV_PKT_FLAG_KEY) != 0;
-        i64 us = av_rescale_q(r->pkt->pts + (r->pkt->duration > 0 ? r->pkt->duration : 1), r->enc->time_base, AV_TIME_BASE_Q);
+        CapItem it = {};
+        it.end_us = av_rescale_q(r->pkt->pts + (r->pkt->duration > 0 ? r->pkt->duration : 1), r->enc->time_base,
+                                 AV_TIME_BASE_Q);
         av_packet_rescale_ts(r->pkt, r->enc->time_base, r->st->time_base);
         r->pkt->stream_index = 0;
-        e = av_interleaved_write_frame(r->oc, r->pkt);
-        if (e < 0) return cap_fail(c, "writing", e);
-        if (key) c->segment_tick = (i64)GetTickCount64();
-        c->out_us = us;
+        it.pkt = av_packet_alloc();
+        if (!it.pkt) return cap_fail(c, "writing", AVERROR(ENOMEM));
+        av_packet_move_ref(it.pkt, r->pkt);
+        if (!cap_queue(c, r, it)) return false;
     }
 }
 
@@ -1445,7 +1630,9 @@ static bool cap_open_file(Capture *c, CapRun *r)
     e = seg_write_header(r->oc, SEGMENT_SECS, list, false);
     if (e < 0) return cap_fail(c, "the segments", e);
     r->header = true;
-    return true;
+    r->cap = c;
+    r->writer = CreateThread(0, 1 << 20, cap_writer, r, 0, 0);
+    return r->writer ? true : cap_fail(c, "the segments' thread", AVERROR(ENOMEM));
 }
 
 // A GPU frame from another pool than the encoder's (a capture built again in place, or an encoder opened again),
@@ -1518,7 +1705,8 @@ static bool cap_renew(Capture *c, CapRun *r, const char *graph)
 }
 
 // Once a minute, the encoders' load: each one's time per frame (on this thread), the GPU encoder's busy share
-// (NVIDIA's), and the capture's frames the frame rate had no room for.
+// (NVIDIA's), and the capture's frames the frame rate had no room for; and the drive's, its longest write and the most
+// packets that waited for it.
 static void cap_report(Capture *c, CapRun *r)
 {
     u64 now = GetTickCount64();
@@ -1527,9 +1715,10 @@ static void cap_report(Capture *c, CapRun *r)
     i32 load = gpu_encoder_load();
     char gpu[32] = "";
     if (load >= 0) snprintf(gpu, sizeof gpu, ", GPU encoder %d%% busy", load);
-    log_line("recorder: the last minute: master %lld frames, %.2f ms each, %lld dropped, %lld late%s", r->enc_frames,
-             r->enc_frames ? r->enc_ms / r->enc_frames : 0.0, c->drops - r->report_drops, c->late - r->report_late,
-             gpu);
+    log_line("recorder: the last minute: master %lld frames, %.2f ms each, %lld dropped, %lld late, longest "
+             "write %ld ms, %ld waiting at most%s", r->enc_frames, r->enc_frames ? r->enc_ms / r->enc_frames : 0.0,
+             c->drops - r->report_drops, c->late - r->report_late, InterlockedExchange(&c->q.write_ms, 0),
+             InterlockedExchange(&c->q.most, 0), gpu);
     r->report_tick = now;
     r->report_drops = c->drops;
     r->report_late = c->late;
@@ -1539,16 +1728,24 @@ static void cap_report(Capture *c, CapRun *r)
 
 // Frame `f` into slot `slot`. A change's encoder (r->swap) takes over at the first slot of a segment, a keyframe
 // either way: what the old encoder holds goes into the segment ending there, and the segment muxer makes the next
-// segment's file with the new encoder's header (it copies the stream's parameters into each file it starts). A frame
-// from another pool than the encoder's is copied into the encoder's own first.
+// segment's file with the new encoder's header (it copies the stream's parameters into each file it starts, and they go
+// through the queue, so they're changed after the old encoder's last packet). A frame from another pool than the
+// encoder's is copied into the encoder's own first.
 static bool cap_put(Capture *c, CapRun *r, AVFrame *f, i64 slot)
 {
     if (r->swap && slot % ((i64)c->spec.fps * SEGMENT_SECS) == 0) {
         if (!cap_encode(c, r, 0)) return false;
         avcodec_free_context(&r->enc);
         if (!cap_encoder(c, r, c->next.encoder, &c->next.opts, c->next.fps, true, f)) return false;
-        int e = avcodec_parameters_from_context(r->st->codecpar, r->enc);
-        if (e < 0) return cap_fail(c, "the segments", e);
+        CapItem it = {};
+        it.end_us = slot * 1000000 / c->spec.fps;
+        it.par = avcodec_parameters_alloc();
+        int e = it.par ? avcodec_parameters_from_context(it.par, r->enc) : AVERROR(ENOMEM);
+        if (e < 0) {
+            avcodec_parameters_free(&it.par);
+            return cap_fail(c, "the segments", e);
+        }
+        if (!cap_queue(c, r, it)) return false;
         c->spec = c->next;
         r->swap = false;
         InterlockedExchange(&c->change, 0);
@@ -1597,12 +1794,14 @@ static bool cap_run(Capture *c, CapRun *r)
                 i64 gap = slot - last_slot - 1, busy = busy_us * s.fps / 1000000;
                 c->late += busy < gap ? busy : gap;
             }
+            i64 full_us = r->full_us;
             for (i64 at = last_slot + 1; at < slot && r->last->buf[0]; at++) {
                 if (!cap_put(c, r, r->last, at)) return false;
                 c->frames++;
                 c->dups++;
             }
-            got_us = now_us(); // the repeats' own writing isn't the next frame's wait
+            // The repeats' own encoding isn't the next frame's wait, but waiting for a slow drive is
+            got_us = now_us() - (r->full_us - full_us);
             r->frame->duration = 1;
             if (!cap_put(c, r, r->frame, slot)) return false;
             av_frame_unref(r->last);
@@ -1659,7 +1858,7 @@ static bool cap_run(Capture *c, CapRun *r)
         if (!r->closed || !strncmp(s.graph, "gfxcapture=hwnd=", 16) || c->stop) return false;
         r->closed = false;
         AcquireSRWLockExclusive(&c->lock);
-        c->error[0] = 0;
+        if (!c->q.failed) c->error[0] = 0;
         ReleaseSRWLockExclusive(&c->lock);
         char graph_now[sizeof s.graph];
         memcpy(graph_now, s.graph, sizeof graph_now);
@@ -1844,8 +2043,8 @@ static DWORD WINAPI capture_thread(void *arg)
     if (r.header) {
         // What the encoder still holds, then the last segment closed and listed
         if (ok) ok = cap_encode(c, &r, 0);
-        int e = av_write_trailer(r.oc);
-        if (ok && e < 0) ok = cap_fail(c, "closing the segment", e);
+        int e = cap_writer_end(c, &r);
+        if (e < 0 || c->q.failed) ok = false;
         if (e >= 0 && cap_drop_one_frame_tail(c->run_dir)) cap_remove_run(c->run_dir);
     } else {
         cap_remove_run(c->run_dir); // stopped or failed before its first frame was written
@@ -1931,16 +2130,28 @@ static void nudge_close(Nudge *g)
 }
 
 // Asks the capture to finish its segment and end, waiting up to `patience` ms (a stalled capture gets only a
-// second), nudging the screen of monitor `nudge`. One that doesn't end is left to end by itself once a frame comes;
-// while three are left like that, the recorder ends, and main starts a new one.
+// second), nudging the screen of monitor `nudge`. One that still writes what waited for a slow drive gets up to a
+// minute: the next capture would wait for the same drive. A quit can't wait that long, so near the end of its patience
+// the rest is dropped and the last segment closed. One that doesn't end is left to end by itself once a frame comes,
+// or its drive does; while three are left like that, the recorder ends, and main starts a new one.
 static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 patience = 5000)
 {
     InterlockedExchange(&c->stop, 1);
     Nudge g;
     nudge_open(&g, nudge);
     u64 asked = GetTickCount64();
-    while (capture_code(c) < 0 && GetTickCount64() - asked < patience) {
-        nudge_hop(&g);
+    u64 until = asked + patience;
+    bool quit = false;
+    while (capture_code(c) < 0) {
+        u64 now = GetTickCount64();
+        if (!quit && rec_stopping()) {
+            quit = true;
+            until = now + patience;
+            c->q.drop_at = (i64)(now + patience / 4 * 3);
+        }
+        bool writing = c->q.since && cap_drive(c) != CAP_DRIVE_STUCK;
+        if (now >= until && (quit || !writing || now - asked >= 60000)) break;
+        if (now - asked < patience) nudge_hop(&g);
         rec_beat();
         WaitForSingleObject(c->thread, 100);
     }
@@ -1949,7 +2160,12 @@ static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 pat
     // Not ended: marked as left to itself (ended goes 0 -> 2), unless it ended just now
     if (InterlockedCompareExchange(&c->ended, 2, 0) != 0) return;
     LONG left = InterlockedIncrement(&g_cap_abandoned);
-    if (!quiet) log_line("recorder: the video capture didn't stop when asked; it ends once a frame comes");
+    f64 left_secs = cap_queued_secs(c);
+    if (left_secs > 0)
+        log_line("recorder: the buffer's drive is stuck: %.1f s of video %s", left_secs,
+                 quit ? "are lost" : "wait to be written");
+    else if (!quiet)
+        log_line("recorder: the video capture didn't stop when asked; it ends once a frame comes");
     c->code = 1;
     if (left >= 3) {
         log_line("recorder: three video captures are stuck: restarting the recorder");
@@ -2346,7 +2562,7 @@ static DWORD WINAPI recorder_thread(void *)
         rec_beat();
         rec_snapshot(&snap);
         if (snap.paused) {
-            if (snap.hold) InterlockedExchange(&g_rec_held, snap.hold);
+            rec_hold_reached(snap.hold);
             rec_sleep(1000, true);
             continue;
         }
@@ -2516,6 +2732,12 @@ static DWORD WINAPI recorder_thread(void *)
         for (;;) {
             code = capture_code(cap);
             if (code >= 0) break;
+            // A write failed: the capture ends, also one that waits for a still screen's next frame
+            if (cap->q.failed) {
+                capture_stop(cap, nudge, true);
+                code = 1;
+                break;
+            }
             // The capture found its monitor under a new handle when it built itself again: the run goes on with it
             if (nudge && (u64)cap->hmonitor != s.hmonitor) {
                 s.hmonitor = (u64)cap->hmonitor;
@@ -2653,7 +2875,12 @@ static DWORD WINAPI recorder_thread(void *)
                 first_change = 0;
             }
             if (!first_change && watch.change_tick >= since) first_change = watch.change_tick;
-            bool waiting = wgc && (cap->in_pull || GetTickCount64() - (u64)cap->frame_tick < 3000);
+            //
+            // With video waiting for the buffer's drive (cap_drive), no new segment says nothing about the capture, and
+            // another one would wait for the same drive: it's stopped only once a single write takes that long.
+            CapDrive drive = cap_drive(cap);
+            bool waiting = wgc && drive == CAP_DRIVE_OK &&
+                           (cap->in_pull || GetTickCount64() - (u64)cap->frame_tick < 3000);
             bool still = waiting && (!first_change || GetTickCount64() - first_change < 10000);
             u64 quiet = GetTickCount64() - since;
             // The screen changed 10 s ago and Graphics Capture still sent nothing: it lost the screen. It's built
@@ -2680,8 +2907,8 @@ static DWORD WINAPI recorder_thread(void *)
                 nudge_open(&renew_nudge, nudge);
                 nudge_hop(&renew_nudge);
             }
-            if (renew_asked) {
-                // waiting for the renewal
+            if (renew_asked || drive == CAP_DRIVE_SLOW) {
+                // waiting for the renewal, or for the drive
             } else if (still && quiet > 15000 && quiet <= 60000) {
                 if (!idle) log_line("recorder: screen unchanged: the capture waits for it to change");
                 idle = true;
@@ -2692,7 +2919,7 @@ static DWORD WINAPI recorder_thread(void *)
             } else if (quiet > 15000) {
                 if (announced && !screen_locked())
                     log_line("recorder: video capture stalled: no new segment for 15 s (%s); restarting it",
-                             rec_why(*cap));
+                             drive == CAP_DRIVE_STUCK ? "the buffer's drive is stuck" : rec_why(*cap));
                 capture_stop(cap, nudge, true, 1000);
                 code = 2; // handled like the capture failing by itself: retry with backoff
                 stalled = true;

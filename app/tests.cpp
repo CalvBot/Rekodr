@@ -10912,6 +10912,253 @@ TEST(test_capture_stop_first)
     if (GetFileAttributesW(run_dir.s) != INVALID_FILE_ATTRIBUTES) remove_tree(run_dir);
 }
 
+// The drive the tests give the captures' writer (g_cap_drive_test): from `from_us` of video on it holds each write for
+// `each_ms`, or one write for `once_ms` or until `gate` is set, or it fails them all with `error`.
+static struct {
+    i64           from_us;
+    u32           each_ms, once_ms;
+    HANDLE        gate;
+    int           error;
+    volatile LONG held; // 1 while a write is held, 2 once the one that is held once has gone through
+} g_test_drive;
+
+static int test_drive(i64 us)
+{
+    auto &d = g_test_drive;
+    if (us < d.from_us) return 0;
+    if (d.error) return d.error;
+    if (d.each_ms) Sleep(d.each_ms);
+    if ((d.once_ms || d.gate) && !d.held) {
+        d.held = 1;
+        if (d.gate) WaitForSingleObject(d.gate, 30000);
+        else Sleep(d.once_ms);
+        d.held = 2;
+    }
+    return 0;
+}
+
+// Runs a capture of a 30 fps test picture on that drive, in `run_dir`. Its end puts the queue's limits back.
+struct TestDriveRun {
+    Path     root, run_dir;
+    Capture *c;
+    i32      keep_max;
+    u32      keep_slow, keep_stuck;
+    TestDriveRun(const wchar_t *name, i64 from_us)
+    {
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        root = {};
+        swprintf(root.s, MAX_PATH, L"%srekodr-test-%s-%u", temp, name, GetCurrentProcessId());
+        run_dir = path_join(path_join(root, L"video"), L"run1");
+        SHCreateDirectoryExW(0, run_dir.s, 0);
+        keep_max = g_cap_queue_max, keep_slow = g_cap_slow_ms, keep_stuck = g_cap_stuck_ms;
+        memset(&g_test_drive, 0, sizeof g_test_drive);
+        g_test_drive.from_us = from_us;
+        g_cap_drive_test = test_drive;
+        c = 0;
+    }
+    bool start()
+    {
+        RecSettings rs = {};
+        rs.test_source = true;
+        rs.fps = 30;
+        rs.bitrate_mbps = 2;
+        rs.peak_factor = 2;
+        str_set(rs.codec.s, "h264");
+        str_set(rs.preset.s, "p1");
+        str_set(rs.rate_control.s, "vbr");
+        static CapSpec spec;
+        capture_spec(&spec, VENDOR_CPU, rs, false);
+        str_set(spec.graph, "testsrc2=size=320x240:rate=30,realtime,format=yuv420p");
+        c = capture_start(spec, run_dir);
+        return c != 0;
+    }
+    template <typename F> bool until(F f, u32 ms = 20000)
+    {
+        u64 t0 = GetTickCount64();
+        while (!f())
+            if (GetTickCount64() - t0 >= ms) return false;
+            else Sleep(5);
+        return true;
+    }
+    // The frames in the files listed, -1 when they aren't end to end
+    i32 listed()
+    {
+        char *list = read_file(path_join(run_dir, L"list.csv").s, 0);
+        f64 end = 0;
+        bool joined = list != 0;
+        for (char *l = list ? strtok(list, "\r\n") : 0; l; l = strtok(0, "\r\n")) {
+            ListLine line;
+            if (!list_line(l, &line) || fabs(line.start - end) > 0.05) joined = false;
+            else end = line.end;
+        }
+        free(list);
+        return joined ? (i32)lround(end * 30) : -1;
+    }
+    ~TestDriveRun()
+    {
+        if (c && capture_code(c) < 0) capture_stop(c, 0, true, 5000); // a check failed on the way
+        if (c) capture_release(c);
+        g_cap_drive_test = 0;
+        g_cap_queue_max = keep_max, g_cap_slow_ms = keep_slow, g_cap_stuck_ms = keep_stuck;
+        T(remove_tree(root));
+    }
+};
+
+// A drive that holds one write for a second costs no frame: the capture goes on meanwhile, and every frame is in the
+// files in the end. The drive is told to be slow while it holds the write (so the capture isn't taken for a stalled
+// one), and no new segment is listed until it lets go.
+TEST(test_capture_drive_held)
+{
+    TestDriveRun t(L"drive-held", 1800000);
+    g_test_drive.once_ms = 1000;
+    g_cap_slow_ms = 500;
+    T(t.start() && t.until([&]() { return g_test_drive.held == 1; }));
+    i64 frames = t.c->frames;
+    T(cap_drive(t.c) == CAP_DRIVE_OK);
+    T(t.until([&]() { return cap_drive(t.c) == CAP_DRIVE_SLOW; }, 900) && t.listed() <= 0);
+    T(t.until([&]() { return g_test_drive.held == 2; }));
+    T(t.c->frames - frames >= 24 && t.c->late == 0 && t.c->q.most >= 24);
+    T(t.until([&]() { return t.c->out_us >= 4500000; }) && cap_drive(t.c) == CAP_DRIVE_OK);
+    capture_stop(t.c, 0, true, 5000);
+    T(capture_code(t.c) == 0 && !rec_error(*t.c) && llabs(t.listed() - t.c->frames) <= 1);
+}
+
+// A full queue: the capture waits for room, no more than the queue holds is kept, one line says it in a minute, and
+// every frame taken is written in the end. A stop waits past its patience while the drive still takes video: the
+// capture isn't left behind, and nothing is dropped.
+TEST(test_capture_drive_full)
+{
+    wchar_t temp[MAX_PATH], path[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(path, MAX_PATH, L"%srekodr-tests-drivefull-%lu.log", temp, GetCurrentProcessId());
+    DeleteFileW(path);
+    {
+        TestDriveRun t(L"drive-full", 1000000);
+        wcscpy_s(g_log_path, path);
+        g_test_drive.each_ms = 100;
+        g_cap_queue_max = 20;
+        T(t.start() && t.until([&]() { return t.c->out_us >= 2000000; }));
+        T(t.c->q.most == 20 && t.c->q.n <= 20);
+        LONG left = g_cap_abandoned;
+        u64 t0 = GetTickCount64();
+        capture_stop(t.c, 0, true, 200);
+        T(GetTickCount64() - t0 >= 1000 && g_cap_abandoned == left);
+        T(capture_code(t.c) == 0 && llabs(t.listed() - t.c->frames) <= 1);
+        log_flush();
+        g_log_path[0] = 0;
+    }
+    char *log = read_file(path, 0);
+    const char *line = log ? strstr(log, "the buffer's drive is slow") : 0;
+    T(line && !strstr(line + 1, "the buffer's drive is slow"));
+    free(log);
+    DeleteFileW(path);
+}
+
+// A write that fails ends the capture with that error, a full drive told as one, and what was listed stays.
+TEST(test_capture_drive_fails)
+{
+    TestDriveRun t(L"drive-fails", 3000000);
+    g_test_drive.error = AVERROR(ENOSPC);
+    T(t.start() && t.until([&]() { return capture_code(t.c) >= 0; }));
+    T(capture_code(t.c) == 1 && t.c->q.failed && !t.c->q.n);
+    T(rec_error(*t.c) && !strncmp(rec_error(*t.c), "writing: ", 9) && rec_out_of_space(*t.c));
+    T(t.c->out_us < 3000000 && t.listed() >= 60);
+}
+
+// A quit while the drive is slow: near the end of its patience what still waits is dropped, the last segment is closed
+// and listed with what was written, and the log says how much is lost.
+TEST(test_capture_drive_quit)
+{
+    wchar_t temp[MAX_PATH], path[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(path, MAX_PATH, L"%srekodr-tests-drivequit-%lu.log", temp, GetCurrentProcessId());
+    DeleteFileW(path);
+    {
+        TestDriveRun t(L"drive-quit", 1000000);
+        g_test_drive.each_ms = 200;
+        T(t.start() && t.until([&]() { return t.c->q.n >= 60; }));
+        wcscpy_s(g_log_path, path);
+        HANDLE keep_stop = g_rec.stop, stopped = CreateEventW(0, TRUE, TRUE, 0);
+        g_rec.stop = stopped;
+        u64 t0 = GetTickCount64();
+        capture_stop(t.c, 0, true, 2000);
+        T(GetTickCount64() - t0 < 2500);
+        g_rec.stop = keep_stop;
+        CloseHandle(stopped);
+        T(capture_code(t.c) == 0 && llabs(t.listed() - t.c->out_us * 30 / 1000000) <= 1);
+        T(t.c->frames - t.listed() >= 30);
+        log_flush();
+        g_log_path[0] = 0;
+    }
+    char *log = read_file(path, 0);
+    T(log && strstr(log, "too slow for the quit: the last "));
+    free(log);
+    DeleteFileW(path);
+}
+
+// A drive stuck in one write: a stop leaves the capture behind, and the buffer move's hold isn't said to be reached
+// until the drive has come back and the capture has ended, with everything written.
+TEST(test_capture_drive_stuck)
+{
+    TestDriveRun t(L"drive-stuck", 1000000);
+    g_test_drive.gate = CreateEventW(0, TRUE, FALSE, 0);
+    g_cap_slow_ms = 100, g_cap_stuck_ms = 400;
+    T(t.start() && t.until([&]() { return g_test_drive.held && cap_drive(t.c) == CAP_DRIVE_STUCK; }));
+    LONG left = g_cap_abandoned, keep_held = g_rec_held;
+    g_rec_held = 0;
+    T(left == 0);
+    capture_stop(t.c, 0, true, 300);
+    T(capture_code(t.c) >= 0 && g_cap_abandoned == left + 1);
+    rec_hold_reached(7);
+    T(g_rec_held == 0);
+    SetEvent(g_test_drive.gate);
+    T(t.until([&]() { return g_cap_abandoned == left; }));
+    rec_hold_reached(0);
+    T(g_rec_held == 0);
+    rec_hold_reached(7);
+    T(g_rec_held == 7);
+    T(llabs(t.listed() - t.c->frames) <= 1);
+    g_rec_held = keep_held;
+    CloseHandle(g_test_drive.gate);
+}
+
+// A save asked for while the drive holds a write waits for the video up to its moment: the clip ends when it was
+// asked for, and has every frame.
+TEST(test_capture_drive_save)
+{
+    TestDriveRun t(L"drive-save", 2500000);
+    g_test_drive.once_ms = 1000;
+    T(t.start() && t.until([&]() { return g_test_drive.held == 1; }));
+    SaveWork *w = &g_save_work;
+    memset(w, 0, sizeof *w);
+    w->req.audio = CLIP_AUDIO_DEFAULT;
+    w->cfg.buffer_dir = t.root;
+    w->cfg.work_dir = path_join(t.root, L"work");
+    w->cfg.save_dir = path_join(t.root, L"saved");
+    CreateDirectoryW(w->cfg.work_dir.s, 0);
+    str_set(w->cfg.codec, "h264");
+    w->cfg.vendor = VENDOR_CPU;
+    w->req.id = 931;
+    w->req.kind = SAVE_CLIP;
+    w->req.to_us = now_us();
+    w->req.from_us = w->req.to_us - 2000000;
+    w->req.exact = w->req.recording = true;
+    static char out[1024];
+    i64 ev = save_run(w, out, sizeof out);
+    recorder_flush(0);
+    if (ev != SAVE_EV_DONE) printf("test_capture_drive_save: %s\n", out);
+    T(ev == SAVE_EV_DONE && g_test_drive.held == 2);
+    if (ev == SAVE_EV_DONE) {
+        Path made;
+        utf8_to_wide(out, made.s, MAX_PATH);
+        static f64 at[100];
+        T(abs(test_frame_times(made, 30, at, COUNT(at)) - 60) <= 1);
+    }
+    capture_stop(t.c, 0, true, 5000);
+    T(capture_code(t.c) == 0);
+}
+
 // The window main asks for is recorded, or nothing is: one that closed records nothing, and one that couldn't be
 // recorded stands in as its monitor only while it's in front (these windows never are: they're never shown).
 TEST(test_rec_window_plan)
