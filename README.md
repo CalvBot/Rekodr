@@ -2,8 +2,8 @@
 
 # Rekodr
 
-A replay recorder for Windows. It records your screen all the time, so when something happens you press a key
-and keep it.
+A replay recorder for Windows. It records your screen while you play, or all the time, so when something
+happens you press a key and keep it.
 
 Rekodr is in beta: things may change between versions. Bugs, ideas and clips go to
 [Rekodr's Discord](https://discord.gg/Usjkpcv2tK).
@@ -18,7 +18,7 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
   save the whole session to look back through.
 - **Editor.** Quick cuts, or an advanced editor with tracks. The original is never changed.
 - **Share.** A file sized to fit, a link on your own free Cloudflare account or a ShareX uploader, or the raw file
-  straight from your PC with a PIN.
+  straight from your PC, with a PIN unless you turn it off.
 - **Auto markers.** Kills and other moments in Counter-Strike 2, Dota 2, League of Legends, Rocket League and more.
 - **Clean mic.** Background noise is taken out of your voice with DeepFilterNet.
 - **Free.** Every feature, for everyone.

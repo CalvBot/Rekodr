@@ -8,9 +8,9 @@ Recording is off when you turn it off (the switch at the top of the window, or t
 
 ## What is sent
 
-Four switches decide what Rekodr tells its service by itself about your games and how it runs. The setup asks about the first three, and all four are in Options > General > Privacy, where they can be changed at any time. The checks Rekodr makes by itself, such as for updates, are under Automatic checks.
+Four switches decide what Rekodr tells its service by itself about your games and how it runs. The setup asks whether to use our game detection, and about the next two. All four are in Options > General > Privacy, where they can be changed at any time. The checks Rekodr makes by itself, such as for updates, are under Automatic checks.
 
-Each section says how long the service keeps what it is sent. Deleted data can stay in the service's backups for up to seven months, until those backups are deleted too.
+Each section says how long the service keeps what it is sent. Deleted data can stay in the service's backups for up to ten months, until those backups are deleted too.
 
 To stop floods, the service also counts reports, feedback, shared logs and new raw file links per network. The network is kept only as part of a hash, apart from what was sent, and deleted after about two days.
 
@@ -22,15 +22,16 @@ What is sent:
 - each game's exe and folder names, its store id, and the description inside its exe file;
 - for a program that several games share, such as Java, which of a few known words its command line contains, never the command line;
 - for Minecraft, the launcher, the Minecraft version and mod loader, the modpack's ids and its own name, version and author, and the mods: each one's project or file name and its fingerprints (a SHA-1 and CurseForge's fingerprint, worked out from the file);
-- what you search for, and the game you pick for a program with the one it was shown as before.
+- what you search for, and the game you pick for a program with the one it was shown as before;
+- and the name of a game Rekodr knows only by name, also one you typed, when it looks for its art.
 
 Never a path. Only programs that are games are asked about: one sorted as a Game, one Discord's game list knows, or one a store installed. There is one exception: if you move a clip or session made in a browser to a game, the browser's exe name and that game are sent.
 
 When: when a game starts while recording is on, when you search for or pick a game, and when Rekodr needs a game's art, such as to show it in the Library. An answer is kept on your PC and asked for again after a day.
 
-Where it goes: Rekodr's own service, which runs on Cloudflare Workers. The service answers from Discord, SteamGridDB and IGDB. Your PC then downloads the pictures straight from the sites that host them, listed under Other services; the covers in Options > Auto markers come from SteamGridDB the same way. It also downloads Discord's public game list from Discord, at a start when its copy is more than a day old. With the service off (No thanks on the setup's "Use our game detection?" page, or Options > General > Games > "Art from Rekodr's service"), names come from that list instead, and art from Discord or from SteamGridDB with your own key.
+Where it goes: Rekodr's own service, which runs on Cloudflare Workers. The service answers from Discord, SteamGridDB and IGDB. Your PC then downloads the pictures straight from the sites that host them, listed under Other services; the covers in Options > Auto markers come from SteamGridDB the same way. It also downloads Discord's public game list from Discord, at a start when its copy is more than a day old. With the service off (No thanks on the setup's "Use our game detection?" page, or Options > General > Games > "Art from Rekodr's service"), nothing is reported either, and names come from that list instead, and art from Discord or from SteamGridDB with your own key.
 
-How long it is kept: the service doesn't log requests and never stores your IP address. Each lookup counts the network it came from (the first three parts of the address), kept only as part of a hash, so that games are named better when many people pick the same one. These counts are deleted after 30 days. The install clues are also added up per game with no network attached; those totals are kept. A program the service couldn't name is kept with its exe and folder names and install clues, and deleted 90 days after it was last asked about. So is what was sent about a modpack it couldn't name, with a hash of the network.
+How long it is kept: the service doesn't log requests and never stores your IP address. Each lookup counts the network it came from (the first three parts of the address), kept only as part of a hash, so that games are named better when many people pick the same one. These counts are deleted after 30 days; how many there were each day is kept. The install clues are also added up per game with no network attached; those totals are kept. A program the service couldn't name is kept with its exe and folder names and install clues, and deleted 90 days after it was last asked about. So is what was sent about a modpack it couldn't name, with a hash of the network.
 
 How to turn it off: Options > General > Privacy > "Look up games online". Off, usage stats, crash reports, graphics reports and clip page update reports stop at once, and from the next start games are named only from what is already on your PC.
 
@@ -42,7 +43,7 @@ What is sent: once a day, Rekodr's version, your Windows build, the encoder, fps
 - speed: start to first frame, the Timeline's Play to its first frame, how long saves (by length) and Shares took, each as a middle and a slow (95th percentile) time, and the upload speed as a range;
 - problems: crashes, freezes, failed saves and Shares;
 - use: saves made with a hotkey or from Rekodr's window, editor opens, Shares as files or links, your Max size setting, the usual clip length as a range, and the buffer's length.
-Never names, paths, window titles, games' or clips' names, accounts or links. Your settings when they change, at most weekly: values only. For folders, keys, hotkeys, sounds, names and anything else you typed, only whether you set or changed it. No paths or files.
+Never names, paths, window titles, games' or clips' names, accounts or links. Your settings when they change, at most weekly: values only. For folders, keys, hotkeys, sounds, names and anything else you typed, only whether you set or changed it, or how many there are. No paths or files.
 
 With sharing set up, the same switch sends one report when Cloudflare charges your account or one of Rekodr's limits stops sharing: what was charged and for what, your clip pages' counters, limits and last decisions, and Rekodr's sharing log lines from the 15 minutes before. Your bucket, links, clip names, files, keys and IP addresses are taken out, and the account id goes only as a scrambled code that can't be turned back into it. At most once per stop, two a day and eight a month. While sharing is stopped, Options > Integrations > Storage > Cloudflare says whether one was sent. It is kept 30 days, then deleted.
 
@@ -56,7 +57,7 @@ After an update from a version that didn't ask, the window shows that page once.
 
 ## Send crash reports
 
-What is sent: after a crash or freeze, the next start sends where it stopped, the error code, how long Rekodr had run, its version, your Windows build and the log's last lines, without your folder names, window titles or links. Account ids are taken out too. A small memory dump of the moment goes with it: the call stacks, without the folders programs run from. At most one crash report a day.
+What is sent: after a crash or freeze, the next start sends where it stopped, the error code, how long Rekodr had run, its version, your Windows build and the log's last lines, without your folder names, window titles or links. Account ids are taken out too. The log can name the games and programs that were running. A small memory dump of the moment goes with it: the call stacks, without the folders programs run from. At most one crash report a day.
 
 The same switch sends a graphics report, without a crash, when the PC has more than one graphics card or a video encoder failed: the graphics cards, their drivers and monitors, the encoder and why one failed, how the screen is captured, the fps, lost frames and seconds of play measured, whether the first save opens, Rekodr's version and your Windows build. At most one each time Rekodr runs.
 
@@ -64,7 +65,7 @@ Where it goes: Rekodr's service.
 
 How long it is kept: 30 days, then deleted.
 
-How to turn it on or off: it is off until you turn it on, with "Send crash reports" on the setup's "Help development?" page or in Options > General > Privacy. While it is off, crash reports are kept only on your PC, and graphics reports only as a line in its log.
+How to turn it on or off: it is off until you turn it on, with "Send crash reports" on the setup's "Help development?" page or in Options > General > Privacy. While it is off, crash reports are kept only on your PC, and graphics reports only as a line in its log. Turning it on also sends the reports kept until then, at most one a day.
 
 ## Report clip page update failures
 

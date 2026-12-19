@@ -437,7 +437,7 @@ static f32 setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 // Welcome's line under its name: when recording starts, on a first setup; what it is for, on one run again.
 static const char *setup_welcome_line(bool done)
 {
-    return done ? APP_NAME " is always recording, so you can clip something after it happens."
+    return done ? APP_NAME " keeps recording, so you can clip something after it happens."
                 : "Recording starts when you finish this setup.";
 }
 

@@ -697,7 +697,8 @@ TEST(test_tray_state)
     T(on.icon == 2 && !wcscmp(on.tip, L"Rekodr") && !wcscmp(on.line, L"Stop recording"));
     T(off.icon == 3 && !wcscmp(off.tip, L"Rekodr (not recording)") && !wcscmp(off.line, L"Start recording"));
     T(!strcmp(on.command, "toggle") && !strcmp(off.command, "toggle") && on.can_save && off.can_save);
-    T(strstr(setup_welcome_line(false), "starts when you finish") && strstr(setup_welcome_line(true), "always recording"));
+    T(strstr(setup_welcome_line(false), "starts when you finish"));
+    T(strstr(setup_welcome_line(true), "keeps recording"));
 }
 
 // The tray while recording should go on and doesn't: the pause icon and the reason in the tip, cut to what a tip
