@@ -1635,7 +1635,21 @@ TEST(test_share_clip_by_file)
     T(!j && t.sharing == TSH_NONE && t.failed && !wcscmp(t.title, L"Clip not shared"));
     unread = false;
     T(!share(one, &unread) && unread);
+
+    // Share raw file's window says that the edit isn't in the file: for an original with one, also while it can't be
+    // read, and not for the rendered copy, which has it, nor for a clip without one
+    RawUi had_raw = g_rawui;
+    auto raw_says = [](const Path &file) {
+        raw_ui_open_file(file.s);
+        return g_rawui.edited;
+    };
+    T(raw_says(one));
     CloseHandle(held);
+    T(raw_says(one) && !raw_says(other));
+    str_set(lib.items[0].name, "Two"), lib.items[0].rendered = true;
+    T(raw_says(orig) && !raw_says(two));
+    T(DeleteFileW(lib_edit_path(lib.items[0]).s) && !raw_says(orig));
+    g_rawui = had_raw;
 
     toast_hide(t);
     t.path[0] = 0, t.share = 0;

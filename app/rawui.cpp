@@ -4,6 +4,7 @@
 // - the link's choices: how long it lasts (1, 7 or 30 days or Forever, 30 at first) and the PIN (on at first);
 // - the link being made: the session saved, the network checked, the signaller asked;
 // - the link and its PIN, each with Copy, and what the network check found.
+// For an original that has an edit, a line under its name says that the edit isn't in it.
 // It is one fixed size from the choices on, so nothing moves as the link is made.
 
 enum RawUiStage : u8 { RAWUI_WARN, RAWUI_CHOOSE, RAWUI_MAKING };
@@ -15,6 +16,7 @@ struct RawUi {
     u32        session;    // or an unsaved session, saved first
     char       name[256];
     i64        size;
+    bool       edited;     // the file is an original whose edit, or one that can't be read now, isn't in it
     bool       pin;
     i32        days;
     u32        share;      // the share being made, once Make link was pressed
@@ -47,6 +49,12 @@ static void raw_ui_open_file(const wchar_t *path)
     char name[256];
     wide_to_utf8(base ? base + 1 : path, name, sizeof name);
     raw_ui_open(path, 0, name, size);
+    char path8[MAX_PATH * 3];
+    wide_to_utf8(path, path8, sizeof path8);
+    i32 i = lib_find_file(path8);
+    static EditRecord rec;
+    const LibItem *it = i >= 0 ? &g_app.library.items[i] : 0;
+    g_rawui.edited = it && !_wcsicmp(lib_item_path(*it).s, path) && lib_item_edit(*it, &rec) != LIB_EDIT_NONE;
 }
 
 // Share raw file for an unsaved session: it is saved when the link is made
@@ -95,6 +103,22 @@ static void raw_ui_copy_row(const char *id, const char *label, const char *value
     ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + h + kit_px(6)));
 }
 
+// The file's line under the window's title, and for an original with an edit what isn't in it: from the link's choices
+// on, so the window keeps one size
+static void raw_ui_file_line(const char *text)
+{
+    f32 w = raw_ui_w();
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
+    text_clipped(ImGui::GetWindowDrawList(), a, w, col32(COL_DIM), text);
+    if (g_rawui.edited) {
+        ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_WARN));
+        ImGui::TextUnformatted("This is the original: your cuts, mutes and other edits aren't in it.");
+        ImGui::PopStyleColor();
+    }
+    ImGui::Dummy(ImVec2(1, kit_px(10)));
+}
+
 // What the network check found, as one line (empty when nothing needs saying)
 static const char *raw_ui_nat_line(P2pNat nat)
 {
@@ -112,10 +136,7 @@ static void raw_ui_choose()
     char size[24] = "", line[320];
     if (u.size) fmt_size((u64)u.size, size, sizeof size);
     snprintf(line, sizeof line, "%s%s%s", u.name, size[0] ? "  -  " : "", size);
-    ImVec2 n = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
-    text_clipped(ImGui::GetWindowDrawList(), n, w, col32(COL_DIM), line);
-    ImGui::Dummy(ImVec2(1, kit_px(10)));
+    raw_ui_file_line(line);
 
     kit_label("LINK LASTS");
     f32 gap = kit_px(6), cw = floorf((w - (COUNT(P2P_DAYS) - 1) * gap) / COUNT(P2P_DAYS));
@@ -188,10 +209,7 @@ static void raw_ui_making()
     for (i32 i = 0; i < n; i++)
         if (v[i].id == u.share) x = &v[i];
     raw_ui_title("Share raw file");
-    ImVec2 nm = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
-    text_clipped(ImGui::GetWindowDrawList(), nm, w, col32(COL_DIM), x && x->state > RAW_SAVING ? x->name : u.name);
-    ImGui::Dummy(ImVec2(1, kit_px(10)));
+    raw_ui_file_line(x && x->state > RAW_SAVING ? x->name : u.name);
     char status[96] = "";
     if (!x) str_set(status, "The link is gone");
     else if (x->state == RAW_SAVING)
