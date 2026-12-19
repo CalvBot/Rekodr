@@ -11741,6 +11741,51 @@ TEST(test_tl_col_look)
     T(d2[0] > d0[0] + 20);
 }
 
+// The settings a settings.txt of `text` gives
+static void old_settings_read(const char *text, Config *out)
+{
+    static Paths paths;
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(paths.config_dir.s, MAX_PATH, L"%srekodr-tests-old-%lu", temp, GetCurrentProcessId());
+    paths.local_dir = paths.config_dir;
+    paths.settings = path_join(paths.config_dir, L"settings.txt");
+    CreateDirectoryW(paths.config_dir.s, 0);
+    FILE *f = _wfopen(paths.settings.s, L"wb");
+    T(f);
+    if (f) {
+        fputs(text, f);
+        fclose(f);
+    }
+    T(config_load(out, paths));
+    DeleteFileW(paths.settings.s);
+    RemoveDirectoryW(paths.config_dir.s);
+}
+
+// How long a link lasts, as 0.3.1 wrote it in days
+TEST(test_settings_old_link_days)
+{
+    static Config c;
+    static const struct { const char *text; i32 hours; } cases[] = {
+        {"share_link_days = 0\n", 0},
+        {"share_link_days = 1\n", 24},
+        {"share_link_days = 90\n", 2160},
+        {"share_link_days = 91\n", 0},
+        {"share_link_days = -1\n", 0},
+        {"share_link_days = 999999999\n", 0},
+        {"share_link_days = week\n", 0},
+        {"share_link_days = 7\nshare_link_hours = 5\n", 5},
+        {"share_link_hours = 5\nshare_link_days = 7\n", 5},
+        {"share_link_days = 7\nshare_link_hours = 0\n", 0}, // forever, picked since
+        {"share_link_hours = 0\nshare_link_days = 7\n", 0},
+    };
+    static_assert(90 * 24 <= LINK_HOURS_MAX);
+    for (const auto &k : cases) {
+        old_settings_read(k.text, &c);
+        T(c.share_link_hours == k.hours);
+    }
+}
+
 // What is saved comes back the same.
 TEST(test_settings_round_trip)
 {

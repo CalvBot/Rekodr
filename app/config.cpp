@@ -1549,6 +1549,27 @@ static void exe_description(const char *path, char *out, i32 cap)
     free(info);
 }
 
+// Settings as 0.3.1 wrote them, read once the whole file is, so the order of the lines doesn't matter: each stands in
+// only where the file doesn't have the setting in today's form. config_write never writes them.
+struct OldSettings {
+    i32  link_days;  // share_link_days = 0 to 90, 0 = forever
+    bool link_hours; // the file has share_link_hours
+};
+
+// Takes a line of the file that is in the old form, and notes the ones that rule an old one out. True when it took it.
+static bool old_setting(OldSettings *o, const char *key, char *value)
+{
+    if (!strcmp(key, "share_link_hours")) o->link_hours = true;
+    if (strcmp(key, "share_link_days")) return false;
+    o->link_days = atoi(value);
+    return true;
+}
+
+static void old_settings_use(const OldSettings &o, Config *c)
+{
+    if (!o.link_hours && o.link_days >= 1 && o.link_days <= 90) c->share_link_hours = o.link_days * 24;
+}
+
 static bool config_load(Config *c, const Paths &paths)
 {
     config_defaults(c, paths);
@@ -1558,6 +1579,7 @@ static bool config_load(Config *c, const Paths &paths)
         return false;
     }
     bool hotkeys_seen = false, watch_seen = false;
+    OldSettings old = {};
     char line[1024];
     while (fgets(line, sizeof line, f)) {
         char *s = trim(line);
@@ -1579,9 +1601,11 @@ static bool config_load(Config *c, const Paths &paths)
             watch_seen = true;
         }
         if (!strcmp(key, "watch") && !strcmp(value, "none")) continue;
+        if (old_setting(&old, key, value)) continue;
         config_set(c, key, value);
     }
     fclose(f);
+    old_settings_use(old, c);
     if (c->desktop_bitrate_mbps < 0) c->desktop_bitrate_mbps = c->bitrate_mbps;
     // An empty or relative cache folder would put the cache under a drive's root: the default instead
     if (!path_is_full(c->cache_dir)) c->cache_dir = cache_default_dir(paths.local_dir);
