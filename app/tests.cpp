@@ -2937,7 +2937,8 @@ static void test_video_tag(const Path &file, char (&tag)[5])
 
 // Clips as recorded while the codec setting isn't the footage's: HEVC footage is tagged hvc1 (the only tag Apple and
 // browser players take) and H.264 footage avc1, whatever the setting, and a stretch across a codec or a size change is
-// made one H.264 stream. A copy of a saved HEVC clip keeps its tag.
+// made one H.264 stream. A copy of a saved HEVC clip keeps its tag. The footage is like a graphics card's: HEVC
+// recorded on the processor has a longer header (x265's settings as text), and joining that isn't tested here.
 TEST(test_save_hevc_tag)
 {
     Path ffmpeg = {};
@@ -2969,7 +2970,7 @@ TEST(test_save_hevc_tag)
                                    "-c:v", r.codec, "-preset", "ultrafast", "-g", "60", "-bf", "0", "-pix_fmt",
                                    "yuv420p", hevc ? "-x265-params" : "-x264-params",
                                    // info=0: without its settings as text, which make a header longer than any
-                                   // graphics card's and than the save reads
+                                   // graphics card's and than the save reads. The recorder doesn't set it
                                    hevc ? "log-level=error:info=0:open-gop=0:scenecut=0:keyint=60:min-keyint=60:bframes=0"
                                         : "scenecut=0",
                                    "-f", "segment", "-segment_time", "2", "-segment_format", "matroska",
