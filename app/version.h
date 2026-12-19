@@ -1,7 +1,7 @@
 // Rekodr's version, read by rekodr.rc (the exe's version resource) and by the code (the installer's Apps entry,
 // the update check). Both lines change together.
-#define REKODR_VERSION_NUM 0, 3, 1, 0
-#define REKODR_VERSION "0.3.1"
+#define REKODR_VERSION_NUM 0, 4, 0, 0
+#define REKODR_VERSION "0.4.0"
 #ifndef REKODR_COMMIT
 #define REKODR_COMMIT "" // build.ps1 passes the short commit; a build without git has none
 #endif
