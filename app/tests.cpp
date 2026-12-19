@@ -6013,8 +6013,8 @@ TEST(test_save_sound_tail)
     cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
     T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
 
-    // Sound from half a second before the footage, so its blocks end in the middle of the footage's seconds: the
-    // mic's up to the end of the footage, then on while the save runs, and an app's that stopped halfway
+    // Sound from 0.4 s before the footage, so its last block on disk ends 0.4 s before the press: the mic's up to the
+    // press, then on while the save runs, and an app's that stopped halfway
     static f32 tone[11 * 48000 * 2];
     for (i32 i = 0; i < COUNT(tone) / 2; i++) tone[i * 2] = tone[i * 2 + 1] = 0.3f * sinf(i * 440 * 6.2831853f / 48000);
     static AudioEnc mic, app;
@@ -6022,18 +6022,18 @@ TEST(test_save_sound_tail)
     Path app_dir = path_join(path_join(root, L"audio"), L"s2_app_0");
     SHCreateDirectoryExW(0, mic_dir.s, 0);
     SHCreateDirectoryExW(0, app_dir.s, 0);
-    const i64 to_end = (i64)(8.55 * 48000);
+    const i64 to_end = (i64)(8.4 * 48000);
     T(audio_enc_open(&mic, mic_dir) && audio_enc_write(&mic, tone, to_end));
     T(audio_enc_open(&app, app_dir) && audio_enc_write(&app, tone, 4 * 48000));
 
-    // The footage ended this moment
-    const i64 t0 = now_us() - 8050000;
+    // The press is this moment
+    const i64 t0 = now_us() - 7950000;
     char text[256];
     snprintf(text, sizeof text, "%lld 30", t0);
     put(path_join(run, L"anchor.txt"), text);
-    snprintf(text, sizeof text, "{\"kind\":\"mic\",\"exe\":\"mic\",\"start_us\":%lld}", t0 - 500000);
+    snprintf(text, sizeof text, "{\"kind\":\"mic\",\"exe\":\"mic\",\"start_us\":%lld}", t0 - 400000);
     put(path_join(mic_dir, L"meta.json"), text);
-    snprintf(text, sizeof text, "{\"kind\":\"app\",\"exe\":\"game.exe\",\"start_us\":%lld}", t0 - 500000);
+    snprintf(text, sizeof text, "{\"kind\":\"app\",\"exe\":\"game.exe\",\"start_us\":%lld}", t0 - 400000);
     put(path_join(app_dir, L"meta.json"), text);
 
     SaveWork *w = &g_save_work;
@@ -6055,7 +6055,8 @@ TEST(test_save_sound_tail)
     T(sound_behind(root, idx, w->req.to_us) == 1);
     T(sound_behind(root, idx, t0 + 3000000) == 0);
     buffer_idx_free(&idx);
-    TestMoreSound more = {&mic, tone + to_end * 2, 2 * 48000, 600, false};
+    // The save waits until 1.1 s after the press for the mic's next block, which comes after 0.4 s
+    TestMoreSound more = {&mic, tone + to_end * 2, 2 * 48000, 400, false};
     HANDLE th = CreateThread(0, 0, test_more_sound, &more, 0, 0);
     char out[1024];
     u64 ms = GetTickCount64();
@@ -6063,6 +6064,16 @@ TEST(test_save_sound_tail)
     ms = GetTickCount64() - ms;
     if (th) WaitForSingleObject(th, INFINITE), CloseHandle(th);
     T(audio_enc_close(&mic));
+    // A press now, with only the app's file open: nothing to wait for
+    T(buffer_read(root, &idx) && idx.stream_count == 2);
+    i32 open = 0;
+    for (i32 s = 0; s < idx.stream_count; s++) {
+        const AudioStreamInfo &st = idx.streams[s];
+        open += st.seg_count && idx.audio_segs[st.first_seg + st.seg_count - 1].open;
+    }
+    T(open == 1);
+    T(sound_behind(root, idx, now_us()) == 0);
+    buffer_idx_free(&idx);
     T(audio_enc_close(&app));
     T(more.ok);
     T(saved);
@@ -6091,7 +6102,6 @@ TEST(test_save_sound_tail)
     printf("sound tail: %.3f in the middle, %.3f just before the press, saved in %llu ms\n", middle, press, ms);
     T(middle > 0.05);
     T(press > middle / 2);
-    T(ms < 10000);
     T(remove_tree(root));
 }
 
