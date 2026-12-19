@@ -89,7 +89,17 @@ static i32 list_read(const Path &dir, ListLine *&lines, i32 &cap)
     return n;
 }
 
-// The last whole line of list.csv in `dir`, read from the file's end only. False if there's none.
+// The last whole line of `tail`, the end of a list.csv's text (cut up in place). False if there's none.
+static bool list_tail(char *tail, ListLine *out)
+{
+    char *last_nl = strrchr(tail, '\n');
+    if (!last_nl) return false;
+    *last_nl = 0;
+    char *line = strrchr(tail, '\n');
+    return list_line(line ? line + 1 : tail, out);
+}
+
+// list_tail of list.csv in `dir`, read from the file's end only
 static bool list_last(const Path &dir, ListLine *out)
 {
     FILE *f = _wfopen(path_join(dir, L"list.csv").s, L"rb");
@@ -101,11 +111,7 @@ static bool list_last(const Path &dir, ListLine *out)
     size_t n = fread(tail, 1, sizeof tail - 1, f);
     tail[n] = 0;
     fclose(f);
-    char *last_nl = strrchr(tail, '\n');
-    if (!last_nl) return false;
-    *last_nl = 0;
-    char *line = strrchr(tail, '\n');
-    return list_line(line ? line + 1 : tail, out);
+    return list_tail(tail, out);
 }
 
 // anchor.txt in `dir`: the wall-clock us of the run's first frame. 0 when it isn't there yet or isn't a time. A

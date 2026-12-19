@@ -543,6 +543,9 @@ static bool update_keep(const Path &config, const Path &local, const Path &data,
     return false;
 }
 
+// In update_kept_dir while nothing is copied there yet: the trial's first start couldn't read the settings
+static const wchar_t TRIAL_UNKEPT[] = L"not-copied.txt";
+
 static bool update_trial_write(const Path &local, const char *version, i64 since, const Path &data)
 {
     char data8[MAX_PATH * 3];
@@ -864,7 +867,8 @@ static bool update_files_ready(char *why, i32 cap)
     bool open = !g_update_started_ms && old &&
                 update_trial_read(g_app.paths.local_dir, REKODR_VERSION, now_us(), &g_update_since, &data);
     if (open) {
-        update_kept_set(g_app.paths.config_dir, g_app.paths.local_dir, data);
+        if (!path_exists(path_join(update_kept_dir(g_app.paths.local_dir), TRIAL_UNKEPT).s))
+            update_kept_set(g_app.paths.config_dir, g_app.paths.local_dir, data);
         log_line("update: %s is still on trial: the version before it is kept", REKODR_VERSION);
     }
     if (!setup_files_ready(&unpacked, why, cap)) return false;
@@ -895,12 +899,31 @@ static bool update_keep_start(char *why, i32 cap)
     return false;
 }
 
+// From main, when it ends as the settings can't be read: an update's first start leaves its trial open with nothing
+// copied, so the next start makes the copies and can still go back. It doesn't go back now: the version before would
+// find the same file.
+static void update_keep_later()
+{
+    if (g_update_trial != TRIAL_OPEN || g_update_kept_n) return;
+    const Path &local = g_app.paths.local_dir;
+    SHCreateDirectoryExW(0, update_kept_dir(local).s, 0);
+    if (!write_whole_file(path_join(update_kept_dir(local), TRIAL_UNKEPT).s, "") ||
+        !update_trial_write(local, REKODR_VERSION, now_us(), Path{}))
+        log_line("update: couldn't note that %s is on trial", REKODR_VERSION);
+}
+
 // For main: `update-check [apply]`, one check in the foreground for tests. True if it was that command.
 static bool update_command(const char *command, i32 *code)
 {
     if (!starts_with(command, "update-check")) return false;
     paths_init(&g_app.paths);
-    config_load(&g_app.config, g_app.paths); // the cache folder the download goes in
+    bool first;
+    DWORD err = 0;
+    if (!config_load_wait(&g_app.config, g_app.paths, CONFIG_WAIT_MS, &first, &err)) { // the cache's folder is in them
+        log_line("update-check: settings.txt can't be read (%lu)", err);
+        *code = 1;
+        return true;
+    }
     bool ok = update_check_once();
     if (ok && strstr(command, "apply")) ok = update_apply(!is_test_copy());
     log_line("update-check: %s", ok ? "ready" : g_update.error[0] ? g_update.error : "nothing newer");

@@ -1361,17 +1361,24 @@ static void install_remove_but(const Path &dir, const Path &keep, void (*remove)
     FindClose(f);
 }
 
-// The player's settings, for where their files are.
-static Config &install_player_config(Paths *paths)
+// The player's settings, for where their files are. 0 when they can't be read: what is deleted and what is kept go by
+// them, so nothing may be then.
+static Config *install_player_config(Paths *paths)
 {
     static Config c;
     paths_init(paths);
-    if (!config_load(&c, *paths)) {
-        config_defaults(&c, *paths);
-        config_kept_read(&c, *paths, false); // a reset Rekodr hasn't started since
+    bool first;
+    DWORD err = 0;
+    if (!config_load_wait(&c, *paths, CONFIG_WAIT_MS, &first, &err)) {
+        log_line("install: settings.txt can't be read (%lu): nothing is deleted", err);
+        return 0;
     }
-    return c;
+    if (first) config_kept_read(&c, *paths, false); // a reset Rekodr hasn't started since
+    return &c;
 }
+
+static const char INSTALL_NO_SETTINGS[] = "Its settings can't be read, and they say where your clips are. Another "
+                                          "program may have settings.txt open. Nothing was deleted: try again later.";
 
 // Files in the settings and local folders that are the library's: lists of what clips and sessions there are, and
 // what was put on them (names, games and the games picked by hand, folders, markers, comments, shares). Like the
@@ -1621,14 +1628,15 @@ static i32 settings_reset_run(const wchar_t *msg_class, ULONG_PTR copydata_comma
         return 1;
     }
     static Paths paths;
-    const Config &c = install_player_config(&paths);
-    settings_reset(paths, c, false, install_delete_now);
+    const Config *c = install_player_config(&paths);
+    if (c) settings_reset(paths, *c, false, install_delete_now);
+    else install_box(install_place(), INSTALL_NO_SETTINGS, MB_OK | MB_ICONERROR);
     if (was_running) {
         wchar_t self[MAX_PATH];
         GetModuleFileNameW(0, self, MAX_PATH);
         install_start(self, L"open");
     }
-    return 0;
+    return c ? 0 : 1;
 }
 
 // Old buffer folders (oldbuf.cpp), which uninstall deletes with the buffer: the folders the buffer has been in
@@ -1854,7 +1862,12 @@ static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_comman
     static InstallView v;
     static InstallSizing sizing;
     static Path old[OB_MAX];
-    const Config &c = install_player_config(&paths);
+    const Config *player = install_player_config(&paths);
+    if (!player) {
+        install_box(p, INSTALL_NO_SETTINGS, MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    const Config &c = *player;
     g_app.paths = paths; // buffers.txt's
     i32 n = install_items(paths, c, items, INSTALL_ITEMS), old_n = install_old_buffers(c, old, OB_MAX);
     v = {};

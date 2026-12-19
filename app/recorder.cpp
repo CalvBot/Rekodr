@@ -1604,6 +1604,7 @@ static bool cap_seg_span(const Path &file, f64 *first, f64 *last)
 // What's whole in it (most of it: clusters are flushed every second) is listed, from the listed segment's end to
 // its last whole frame's end, so saves and the Timeline have the seconds before the crash. The newest run other
 // than `new_run` is looked at, once a recorder: its own runs end with their trailers, which list the last segment.
+// A list.csv that can't be read is left alone: written again with the one line, it would lose all the others.
 static void cap_list_dead_tail(const Path &video_dir, const wchar_t *new_run)
 {
     WIN32_FIND_DATAW fd;
@@ -1620,8 +1621,16 @@ static void cap_list_dead_tail(const Path &video_dir, const wchar_t *new_run)
     Path run_dir = path_join(video_dir, newest);
     i32 fps = 0;
     if (!run_anchor(run_dir, &fps) || fps <= 0) return;
+    Path list = path_join(run_dir, L"list.csv");
+    DWORD err = 0;
+    char *text = read_file(list.s, 0, &err);
+    if (err) {
+        log_line("recorder: %ls\\list.csv can't be read (%lu): what a crash left unlisted stays so", newest, err);
+        return;
+    }
     ListLine last = {};
-    bool listed = list_last(run_dir, &last);
+    bool listed = text && list_tail(text, &last);
+    free(text);
     u32 num = listed ? last.num + 1 : 0;
     wchar_t name[32];
     swprintf(name, COUNT(name), L"v_%05u.mkv", num);
@@ -1642,8 +1651,8 @@ static void cap_list_dead_tail(const Path &video_dir, const wchar_t *new_run)
         return;
     }
     if (end - start < 0.05) return;
-    Path list = path_join(run_dir, L"list.csv");
-    char *text = read_file(list.s, 0);
+    text = read_file(list.s, 0, &err);
+    if (err) return;
     size_t had = text ? strlen(text) : 0;
     char *out = (char *)malloc(had + 128);
     if (out) {

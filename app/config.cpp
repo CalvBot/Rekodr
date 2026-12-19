@@ -1776,6 +1776,21 @@ static bool config_kept_read(Config *c, const Paths &paths, bool take)
     return true;
 }
 
+static const u32 CONFIG_WAIT_MS = 10000; // a virus scanner, a backup or a sync program is done with a file well before
+
+// config_load for a start of Rekodr, an uninstall or a reset, tried for `ms`. `first` is set when there's no
+// settings.txt. False when settings.txt, or without one the kept.txt a reset left, is there but can't be read (*err
+// says why): then nothing may be written over them.
+static bool config_load_wait(Config *c, const Paths &paths, u32 ms, bool *first, DWORD *err)
+{
+    for (u64 until = GetTickCount64() + ms;; Sleep(100)) {
+        *first = !config_load(c, paths, err);
+        if (*first && !*err) free(read_file(config_kept_path(paths).s, 0, err));
+        if (!*err) return true;
+        if (GetTickCount64() >= until) return false;
+    }
+}
+
 // The settings as settings.txt has them, into f.
 static void config_write(const Config &c, FILE *f)
 {

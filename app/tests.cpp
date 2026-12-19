@@ -24545,6 +24545,68 @@ TEST(test_settings_unreadable)
     remove_tree(root);
 }
 
+// A start of Rekodr, an uninstall and a reset wait for a settings.txt another program has open, and take it for neither
+// a first start nor the defaults when it stays so. Nor for a kept.txt, which a reset leaves for the next start. An
+// update's first start that ends for it stays on trial, with its copies still to be made.
+TEST(test_start_settings_held)
+{
+    wchar_t temp[MAX_PATH], old_home[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    static Paths keep_paths, paths;
+    static Config c;
+    keep_paths = g_app.paths;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-start-%lu", temp, GetCurrentProcessId());
+    remove_tree(root);
+    bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", old_home, MAX_PATH) > 0;
+    SetEnvironmentVariableW(L"REKODR_HOME", root.s);
+    paths_init(&g_app.paths);
+    const Path &settings = g_app.paths.settings, kept = config_kept_path(g_app.paths);
+    auto hold = [](const Path &p) { return CreateFileW(p.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0); };
+    bool first = false;
+    DWORD err = 1;
+    T(config_load_wait(&c, g_app.paths, 0, &first, &err) && first && !err); // a first start
+    T(install_player_config(&paths) != 0);
+
+    c.buffer_hours = 72;
+    T(config_kept_write(c, g_app.paths));
+    HANDLE held = hold(kept);
+    T(held != INVALID_HANDLE_VALUE && !config_load_wait(&c, g_app.paths, 300, &first, &err) && err);
+    CloseHandle(held);
+    T(config_load_wait(&c, g_app.paths, 0, &first, &err) && first);
+    DeleteFileW(kept.s);
+
+    c.buffer_hours = 72;
+    T(config_save(c, g_app.paths));
+    held = hold(settings);
+    T(held != INVALID_HANDLE_VALUE && !config_load_wait(&c, g_app.paths, 300, &first, &err) && err);
+    T(!install_player_config(&paths));
+    // Let go while it is waited for
+    HANDLE t = CreateThread(0, 0, [](void *h) -> DWORD { Sleep(500); CloseHandle(h); return 0; }, held, 0, 0);
+    T(config_load_wait(&c, g_app.paths, 10000, &first, &err) && !first && c.buffer_hours == 72);
+    WaitForSingleObject(t, INFINITE), CloseHandle(t);
+    const Config *player = install_player_config(&paths);
+    T(player && player->buffer_hours == 72);
+
+    // The update's trial: the next start finds it, and makes the copies
+    const Path &local = g_app.paths.local_dir, unkept = path_join(update_kept_dir(local), TRIAL_UNKEPT);
+    LONG keep_trial = g_update_trial;
+    i32 keep_n = g_update_kept_n;
+    g_update_trial = TRIAL_OPEN, g_update_kept_n = 0;
+    update_keep_later();
+    i64 since = 0;
+    Path data = {};
+    T(update_trial_read(local, REKODR_VERSION, now_us(), &since, &data) && path_exists(unkept.s));
+    T(update_keep(g_app.paths.config_dir, local, Path{}) && !path_exists(unkept.s));
+    T(path_exists(path_join(update_kept_dir(local), L"settings\\settings.txt").s));
+    g_update_trial = keep_trial, g_update_kept_n = keep_n;
+
+    g_app.paths = keep_paths;
+    test_home_creds_end(root.s);
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
+    remove_tree(root);
+}
+
 // A recorder that can't read settings.txt when it starts ends without recording anything, and main starts another until
 // one can: it counts as no crash, so nothing is stepped down. That one records into the player's folder.
 TEST(test_recorder_waits_for_settings)
@@ -26172,7 +26234,7 @@ TEST(test_parts_sweep)
 }
 
 // A run cut off by a crash leaves its last segment written but not in list.csv: the next run lists it, from where
-// the list ends to its last whole frame
+// the list ends to its last whole frame. A list that can't be read is left as it is.
 TEST(test_dead_tail_listed)
 {
     Path ffmpeg;
@@ -26205,6 +26267,18 @@ TEST(test_dead_tail_listed)
     SetFilePointerEx(h, cut, 0, FILE_BEGIN);
     SetEndOfFile(h);
     CloseHandle(h);
+
+    // The list can't be read, and then it can
+    t_fail_path = list;
+    t_fail_entry = 0;
+    t_fail_times = 1;
+    g_read_fail = read_fail_one;
+    cap_list_dead_tail(video, L"20260101-000100");
+    g_read_fail = 0;
+    T(!t_fail_times);
+    char *same = read_file(list.s, 0);
+    T(same && !strcmp(same, "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,4.000000\n"));
+    free(same);
 
     cap_list_dead_tail(video, L"20260101-000100");
     ListLine l = {};

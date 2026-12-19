@@ -1098,7 +1098,20 @@ static bool command_starts_app(const char *command)
     return !*command || !strcmp(command, "open") || !strncmp(command, "open ", 5);
 }
 
-// Sends the command to a running copy. Returns false if there isn't one.
+// The settings can't be read (`err`), so Rekodr can't start: without them it would record into another folder by other
+// limits, and save those over the player's. Whether the player wants it to try again.
+static bool main_ask_settings(DWORD err)
+{
+    log_line("main: settings.txt can't be read (%lu): not started", err);
+    log_flush();
+    char dir8[MAX_PATH * 3], text[1024];
+    wide_to_utf8(g_app.paths.config_dir.s, dir8, sizeof dir8);
+    snprintf(text, sizeof text, APP_NAME " can't read its settings, so it hasn't started and nothing is being "
+             "recorded. Your settings and clips are as they were.\n\nAnother program may have settings.txt open, in "
+             "this folder:\n%.700s\n\nClose that program, then choose Retry.", dir8);
+    return install_box(install_place(), text, MB_RETRYCANCEL | MB_ICONERROR) == IDRETRY;
+}
+
 // How long a copy started by one that crashed, took itself over or updated waits for that one to end: first, then at
 // the mutex in all, before it gives up
 static const DWORD MAIN_OLD_WAIT_MS = 10000, MAIN_OLD_WAIT_MAX_MS = 120000;
@@ -1137,6 +1150,7 @@ static bool main_take_over(HANDLE old, HANDLE single, DWORD ms, bool *taken)
     return true;
 }
 
+// Sends the command to a running copy. Returns false if there isn't one.
 static bool send_to_running(const char *command)
 {
     if (test_without_home()) return false;
@@ -1251,12 +1265,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         update_stuck(why, command, single);
         return 1;
     }
-    bool had_settings = config_load(&g_app.config, g_app.paths);
+    bool first;
+    DWORD err = 0;
+    while (!config_load_wait(&g_app.config, g_app.paths, CONFIG_WAIT_MS, &first, &err)) {
+        if (!main_ask_settings(err)) {
+            update_keep_later();
+            CloseHandle(single);
+            return 1;
+        }
+        if (g_update_started_ms) g_update_started_ms = GetTickCount64(); // an update's first minute starts after it
+    }
     if (!update_keep_start(why, sizeof why)) {
         update_stuck(why, command, single);
         return 1;
     }
-    if (!had_settings) {
+    if (first) {
         config_first_run(&g_app.config, g_app.paths);
         g_app.config.setup_done = false;
         config_save(g_app.config, g_app.paths);
