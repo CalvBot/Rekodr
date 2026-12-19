@@ -438,8 +438,13 @@ static void make_pieces(SaveWork *w, i32 first, i32 end)
     }
 }
 
-static bool render_saved_clip(const SaveSettings &c, const Path &clip, const char *game_exe); // render.cpp
-static Path render_clip_edit(const SaveSettings &c, const Path &clip);
+// What render_saved_clip did to a clip's edit file, for render_saved_undo
+struct SavedEdit {
+    bool wrote, there; // it wrote the file; the file was there before
+    i32  height;       // and the height it had
+};
+static SavedEdit render_saved_clip(const SaveSettings &c, const Path &clip, const char *game_exe); // render.cpp
+static void render_saved_undo(const SaveSettings &c, const Path &clip, const SavedEdit &e);
 
 // The clip's layers, [from, to) of the buffer's, written beside its edit as Data\<video's name>.layers.txt with
 // its pieces. It is written even with no layers: the pieces place markers that come after the save (layers_mark_add).
@@ -1993,15 +1998,15 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     if (code == 0 && chapter_count && w->cfg.dev_xmp_markers)
         xmp_append(part_path, path_join(work, L"markers.xmp"), req.id);
     // The clip's edit is in place before the clip has its name: the Library can list it the moment it does
-    bool edit_made = code == 0 && req.kind == SAVE_CLIP && !req.source &&
-                     render_saved_clip(w->cfg, final_path, game_exe);
+    SavedEdit edit = {};
+    if (code == 0 && req.kind == SAVE_CLIP && !req.source) edit = render_saved_clip(w->cfg, final_path, game_exe);
     if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
         snprintf(out, out_cap, "%s", final8);
         result = SAVE_EV_DONE;
         if (!copy) save_layers(w, clip_start, clip_end, final_path);
     } else {
         DWORD move_err = GetLastError();
-        if (edit_made) DeleteFileW(render_clip_edit(w->cfg, final_path).s);
+        render_saved_undo(w->cfg, final_path, edit);
         DeleteFileW(part_path.s);
         if (code == -2) {
             result = SAVE_EV_CANCELLED;

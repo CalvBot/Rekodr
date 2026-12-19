@@ -11406,28 +11406,36 @@ TEST(test_save_height)
     DeleteFileW(file.s);
 
     // A clip saved from the buffer: its edit says its game's height by the settings of the save, the rest of an edit
-    // already there kept. It says whether it made the file, for a clip that then doesn't get its name.
+    // already there kept. Undone, for a clip that then doesn't get its name, the edit is as it was.
     static SaveSettings ss;
     ss = {};
     swprintf(ss.save_dir.s, MAX_PATH, L"%srekodr-test-saveh-%u", temp, GetCurrentProcessId());
     Path data = save_data_dir(ss.save_dir), edit = path_join(data, L"Clip 2.rkdr");
     Path clip = path_join(path_join(ss.save_dir, L"Clips"), L"Clip 2.mp4");
     T(!_wcsicmp(render_clip_edit(ss, clip).s, edit.s));
-    T(!render_saved_clip(ss, clip, "") && !path_exists(edit.s)); // as recorded: no edit
+    T(!render_saved_clip(ss, clip, "").wrote && !path_exists(edit.s)); // as recorded: no edit
     ss.save_h = 720;
     memcpy(ss.apps, c.apps, c.app_count * sizeof c.apps[0]);
     ss.app_count = c.app_count;
-    T(!render_saved_clip(ss, clip, "src.exe") && !path_exists(edit.s));
-    T(render_saved_clip(ss, clip, "low.exe"));
+    T(!render_saved_clip(ss, clip, "src.exe").wrote && !path_exists(edit.s));
+    SavedEdit se = render_saved_clip(ss, clip, "low.exe");
     edit_read(edit, &r);
-    T(r.height == 480);
+    T(se.wrote && !se.there && r.height == 480);
+    render_saved_undo(ss, clip, se);
+    T(!path_exists(edit.s));
     static EditRecord had;
     had = {};
     had.fade_out = 2;
+    had.height = 1080;
     edit_write(edit, had);
-    T(!render_saved_clip(ss, clip, "")); // the file was there
+    se = render_saved_clip(ss, clip, "");
     edit_read(edit, &r);
-    T(r.height == 720 && r.fade_out == 2);
+    T(se.there && r.height == 720 && r.fade_out == 2);
+    render_saved_undo(ss, clip, se);
+    edit_read(edit, &r);
+    T(r.height == 1080 && r.fade_out == 2);
+    render_saved_undo(ss, clip, {}); // nothing written, nothing undone
+    T(path_exists(edit.s));
     DeleteFileW(edit.s);
     RemoveDirectoryW(data.s);
     RemoveDirectoryW(ss.save_dir.s);

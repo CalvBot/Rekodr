@@ -318,21 +318,37 @@ static Path render_clip_edit(const SaveSettings &c, const Path &clip)
 
 // A clip made from the buffer, of `game_exe`, about to get its name `clip`: when its game's clips are kept at a lower
 // height (save_h_for), its edit says so, and the smaller file is rendered once no game is played. Its height isn't
-// known yet: a clip at or under it is left as it is. Called by the save's worker. True when it made the edit file.
-static bool render_saved_clip(const SaveSettings &c, const Path &clip, const char *game_exe)
+// known yet: a clip at or under it is left as it is. Called by the save's worker.
+static SavedEdit render_saved_clip(const SaveSettings &c, const Path &clip, const char *game_exe)
 {
     i32 h = save_h_for(c.apps, c.app_count, c.save_h, game_exe);
-    if (!h || !c.save_dir.s[0]) return false;
+    if (!h || !c.save_dir.s[0]) return {};
     Path edit = render_clip_edit(c, clip);
-    bool there = path_exists(edit.s);
+    SavedEdit e = {true, path_exists(edit.s), 0};
     static EditRecord rec; // one save of a clip at a time
     edit_read(edit, &rec);
+    e.height = rec.height;
     rec.height = h;
     edit_write(edit, rec);
     char path[MAX_PATH * 3];
     wide_to_utf8(clip.s, path, sizeof path);
     log_line("render: %s is kept at %dp", path, h);
-    return !there;
+    return e;
+}
+
+// The clip didn't get its name: its edit file is as it was before render_saved_clip
+static void render_saved_undo(const SaveSettings &c, const Path &clip, const SavedEdit &e)
+{
+    if (!e.wrote) return;
+    Path edit = render_clip_edit(c, clip);
+    if (!e.there) {
+        DeleteFileW(edit.s);
+        return;
+    }
+    static EditRecord rec;
+    edit_read(edit, &rec);
+    rec.height = e.height;
+    edit_write(edit, rec);
 }
 
 // Clears what a render left in Data\Rendering when the app stopped in the middle.
