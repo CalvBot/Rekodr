@@ -44,6 +44,7 @@ Fixed saves of footage that changes size or format part way
 Fixed clips lost when Rekodr closed while saving them
 Fixed clips that a power cut just after saving could break
 Fixed clips without sound after the buffer folder changed or its drive came back
+Fixed finished clips lost when a virus scanner was still reading them
 Fixed new clips reading as a variable frame rate in video editors
 Fixed a click at the start of shared clips
 Fixed most leftovers after a crash or a full disk, and nothing is recorded before setup is finished
