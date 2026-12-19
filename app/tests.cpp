@@ -12178,6 +12178,42 @@ TEST(test_gpu_fallbacks_forced)
         i32 v = pick_vendor(rs, j.works);
         T(v >= 0 && v != VENDOR_NVENC);
     }
+    { // a recorder down to the CPU encoder: no GPU encoder is tested, on any GPU
+        DetectJob all = {0, 0}, cpu = {0, 0, true};
+        detect_codec_thread(&all);
+        detect_codec_thread(&cpu);
+        T((all.works & (1 << VENDOR_NVENC)) && cpu.works == 1 << VENDOR_CPU);
+        g_rr.step = SUP_STEP_CPU;
+        T(works_on_gpu(0, "h264") == 1 << VENDOR_CPU);
+        g_rr.step = SUP_STEP_ENCODER;
+        T(works_on_gpu(0, "h264") & (1 << VENDOR_NVENC)); // what it said on the last step isn't kept
+
+        // The detection's thread: the CPU's result first, and every encoder's once the step-down ends
+        g_rec.stop = CreateEventW(0, TRUE, FALSE, 0);
+        g_rec.wake = CreateEventW(0, FALSE, FALSE, 0);
+        g_rec.detect_done = CreateEventW(0, TRUE, FALSE, 0);
+        u32 gen = g_rec.generation;
+        g_rr.step = SUP_STEP_CPU;
+        HANDLE t = thread_start(detect_thread, 0);
+        T(WaitForSingleObject(g_rec.detect_done, 30000) == WAIT_OBJECT_0);
+        T(WaitForSingleObject(t, 1500) == WAIT_TIMEOUT); // it waits, and looks no further
+        T(g_rec.generation == gen + 1 && g_rec.works[0] == 1 << VENDOR_CPU);
+        g_rr.step = 0;
+        bool ended = WaitForSingleObject(t, 60000) == WAIT_OBJECT_0;
+        T(ended && g_rec.generation == gen + 2 && (g_rec.works[0] & (1 << VENDOR_NVENC)));
+        SetEvent(g_rec.stop);
+        WaitForSingleObject(t, 60000);
+        CloseHandle(t);
+        HANDLE *events[] = {&g_rec.stop, &g_rec.wake, &g_rec.detect_done};
+        for (HANDLE *h : events) {
+            CloseHandle(*h);
+            *h = 0;
+        }
+        g_rec.detected = false;
+        memset(g_rec.works, 0, sizeof g_rec.works);
+        Event ev;
+        while (event_take(&ev)) {}
+    }
     {
         TestGpuEnv e(L"gpudecode");
         T(test_gpu_scrub_frame(master, &gpu) && !gpu);
@@ -24859,7 +24895,7 @@ TEST(test_recorder_stepdown)
     };
     T(sup_died("ended", 0) == 1000 && sup_died("ended", 0) == 5000);
     T(g_sup.stepdown == 0);
-    T(sup_died("ended", 0) == 30000 && g_sup.stepdown == SUP_STEP_DXGI);
+    T(sup_died("ended", 0) == 1000 && g_sup.stepdown == SUP_STEP_DXGI); // the waits start over with the step
     T(stepped().capture == CAPTURE_DXGI);
     Recorder &r = g_app.recorder;
     Str256 keep_cap = r.capture_fallback;
@@ -24875,7 +24911,7 @@ TEST(test_recorder_stepdown)
     recorder_on_event(e);
     T(!r.capture_fallback.s[0]);
     r.capture_fallback = keep_cap;
-    T(sup_died("ended", 0) == 120000 && g_sup.stepdown == SUP_STEP_DXGI); // the count starts again after a step
+    T(sup_died("ended", 0) == 1000 && g_sup.stepdown == SUP_STEP_DXGI); // the count starts again after a step
     sup_died("ended", 0);
     sup_died("ended", 0);
     RecSettings s = stepped();
@@ -24885,6 +24921,55 @@ TEST(test_recorder_stepdown)
     recorder_stepdown_reset();
     T(g_sup.stepdown == 0 && stepped().capture == CAPTURE_AUTO && !r.stepdown.s[0]);
     while (event_take(&e)) {}
+
+    // The same with the time between the deaths: the recorder dies `lived` ms after each start, and the next one
+    // starts after the wait sup_died gave. It gets to the CPU encoder, and from there the waits grow to the longest.
+    static u64 tick;
+    g_sup_tick = []() -> ULONGLONG { return tick; };
+    static const u64 lives[] = {300, 5000, 20000, 50000};
+    for (u64 lived : lives) {
+        g_sup = {};
+        tick = 1000000;
+        static const u32 want[] = {1000, 5000, 1000, 1000, 5000, 1000, 1000, 5000, 1000, // the three steps
+                                   1000, 5000, 30000, 120000, 120000, 120000};
+        for (i32 i = 0; i < COUNT(want); i++) {
+            tick += lived;
+            u32 wait = sup_died("ended", lived);
+            T(wait == want[i]);
+            T(g_sup.stepdown == (i < 8 ? (i + 1) / 3 : SUP_STEP_CPU));
+            T(rec_cpu_only() == (i >= 8));
+            if (i <= 11) T(sup_last_step() == (i == 11)); // the trial after an update goes back then
+            tick += wait;
+        }
+        while (event_take(&e)) {}
+    }
+    // Deaths further apart are no reason to step down
+    g_sup = {};
+    for (i32 i = 0; i < 9; i++) {
+        tick += SUP_CALM_MS;
+        T(sup_died("ended", SUP_CALM_MS) == 1000 && !g_sup.stepdown);
+        tick += 1000;
+    }
+    g_sup_tick = GetTickCount64;
+    while (event_take(&e)) {}
+
+    // The last step: H.264 for AV1, the webcam on the CPU too, and what its detection found isn't kept for later ones
+    g_sup = {};
+    g_sup.stepdown = SUP_STEP_CPU;
+    str_set(g_rec.settings.codec.s, "av1");
+    s = stepped();
+    T(!strcmp(s.codec.s, "h264") && !strcmp(s.encoder.s, "cpu"));
+    bool was_known = r.encoders_known, was_detected = g_rec.detected;
+    u8 was_ok[CODEC_COUNT];
+    memcpy(was_ok, r.encoders_ok, sizeof was_ok);
+    e = {EV_RECORDER, REC_DETECTED, 1 << VENDOR_CPU, ""};
+    recorder_on_event(e);
+    T(!g_rec.detected && r.encoders_ok[0] == 1 << VENDOR_CPU);
+    g_sup.stepdown = 0;
+    recorder_on_event(e);
+    T(g_rec.detected);
+    r.encoders_known = was_known, g_rec.detected = was_detected;
+    memcpy(r.encoders_ok, was_ok, sizeof was_ok);
     g_sup = {};
     g_rec.settings = {};
     memset(g_rec.works, 0, sizeof g_rec.works);

@@ -579,7 +579,7 @@ static void webcam_tick()
     CamWant w = {};
     // H.264 on the encoder the screen uses when it can make H.264, else the first that can, else the CPU
     w.vendor = VENDOR_CPU;
-    u8 ok = rec.encoders_ok[0];
+    u8 ok = rec_cpu_only() ? 0 : rec.encoders_ok[0]; // it runs in the recorder, and would end it too
     if (ok & (1u << rec.vendor)) w.vendor = rec.vendor;
     else
         for (i32 v = 0; v < VENDOR_COUNT; v++)

@@ -757,6 +757,10 @@ static void capture_spec(CapSpec *c, i32 vendor, const RecSettings &s, bool wgc)
 
 static bool capture_probe(i32 vendor, const char *codec, i32 adapter = -1);
 
+// Whether the recorder kept dying down to the last step-down, the CPU encoder (record.cpp). A driver that crashes in
+// its own encoder's test would end each new recorder there, so no GPU encoder is tested then.
+static bool rec_cpu_only();
+
 // AV1 is offered only on NVENC (RTX 40 and newer; the test encode fails on older cards): AMD's and Intel's AV1 and
 // the CPU's aren't tried yet.
 static bool probe_vendor_offered(i32 vendor, const char *codec)
@@ -765,8 +769,9 @@ static bool probe_vendor_offered(i32 vendor, const char *codec)
 }
 
 struct DetectJob {
-    i32 codec;
-    u8  works;
+    i32  codec;
+    u8   works;
+    bool cpu_only; // rec_cpu_only when the detection began
 };
 
 static DetectJob g_detect_jobs[CODEC_COUNT];
@@ -775,7 +780,7 @@ static DWORD WINAPI detect_codec_thread(void *arg)
 {
     DetectJob *j = (DetectJob *)arg;
     j->works = 0;
-    for (i32 v = 0; v < VENDOR_COUNT; v++)
+    for (i32 v = j->cpu_only ? VENDOR_CPU : 0; v < VENDOR_COUNT; v++)
         if (probe_vendor_offered(v, CODECS[j->codec]) && capture_probe(v, CODECS[j->codec])) j->works |= (u8)(1 << v);
     return 0;
 }
@@ -787,7 +792,7 @@ static u8 works_on_gpu(i32 adapter, const char *codec)
 {
     static u16 cache[8][CODEC_COUNT]; // works, with 0x100 once tested
     i32 c = codec_index(codec);
-    if (adapter < 0 || adapter >= 8) return 1 << VENDOR_CPU;
+    if (adapter < 0 || adapter >= 8 || rec_cpu_only()) return 1 << VENDOR_CPU;
     if (!(cache[adapter][c] & 0x100)) {
         u8 works = 0;
         for (i32 v = 0; v < VENDOR_COUNT; v++)
@@ -860,17 +865,24 @@ static void detect_log_gpus_av1()
 }
 
 // The encoders are tested at start. A GPU driver can still be loading when Windows starts Rekodr, so finding no GPU
-// encoder is retried 4 times, 30 s apart. The recorder thread switches over when a retry finds one.
+// encoder is retried 4 times, 30 s apart. The recorder thread switches over when a retry finds one. With the recorder
+// down to the CPU encoder (rec_cpu_only) only that one is tested, and all of them once that ends.
 static DWORD WINAPI detect_thread(void *)
 {
     char last[256] = "";
-    detect_log_gpus_av1();
+    bool gpus_logged = false;
     for (i32 attempt = 0;;) {
+        bool cpu_only = rec_cpu_only();
+        if (!cpu_only && !gpus_logged) {
+            detect_log_gpus_av1();
+            gpus_logged = true;
+        }
         u8 works[CODEC_COUNT] = {};
         u64 took = GetTickCount64();
         HANDLE threads[CODEC_COUNT];
         for (i32 c = 0; c < CODEC_COUNT; c++) {
             g_detect_jobs[c].codec = c;
+            g_detect_jobs[c].cpu_only = cpu_only;
             threads[c] = thread_start(detect_codec_thread, &g_detect_jobs[c]);
         }
         WaitForMultipleObjects(CODEC_COUNT, threads, TRUE, INFINITE);
@@ -896,6 +908,11 @@ static DWORD WINAPI detect_thread(void *)
         for (i32 c = 0; c < CODEC_COUNT; c++) packed |= (i64)works[c] << (8 * c);
         rec_post(REC_DETECTED, packed, summary);
 
+        if (cpu_only) {
+            while (rec_cpu_only())
+                if (rec_sleep(1000, false)) return 0;
+            continue;
+        }
         bool gpu = false;
         for (i32 c = 0; c < CODEC_COUNT; c++) gpu |= (works[c] & ~(1 << VENDOR_CPU)) != 0;
         if (gpu || ++attempt > 4 || rec_sleep(30000, false)) break;
