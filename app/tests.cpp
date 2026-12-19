@@ -11407,8 +11407,7 @@ TEST(test_save_height)
 
     // A clip saved from the buffer: its edit says its game's height by the settings of the save, the rest of an edit
     // already there kept. Undone, for a clip that then doesn't get its name, the edit is as it was.
-    static SaveSettings ss;
-    ss = {};
+    static SaveSettings ss; // zeroes: too big for an unoptimised build to clear by a copy on the stack
     swprintf(ss.save_dir.s, MAX_PATH, L"%srekodr-test-saveh-%u", temp, GetCurrentProcessId());
     Path data = save_data_dir(ss.save_dir), edit = path_join(data, L"Clip 2.rkdr");
     Path clip = path_join(path_join(ss.save_dir, L"Clips"), L"Clip 2.mp4");
