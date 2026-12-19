@@ -11407,7 +11407,7 @@ TEST(test_sessions_short_stop)
     sessions_observe(now_us(), "game.exe");
     T(s && s->off_us >= 5 * M && s->off_us < 6 * M && !s->hole_us);
     s = restart(now - 20 * M, false);
-    T(s && s->state == SES_ASKING && s->end_us == now - 20 * M && session_length(*s) == 37 * M);
+    T(s && s->state == SES_ASKING && s->end_us == now - 20 * M && session_length(*s) == now - 20 * M - t - 3 * M);
     // In another folder than the buffer, its line is read for how far back the layers go
     s->buffer = path_join(g_app.paths.local_dir, L"other");
     ss.dirty = true;
@@ -22004,9 +22004,8 @@ TEST(test_settings_reset)
     Path root = {};
     swprintf(root.s, MAX_PATH, L"%srekodr-test-reset-%u", temp, GetCurrentProcessId());
     static Paths paths;
-    static Config c;
+    static Config c; // `c = {}` would put a copy on the stack, as config_defaults does below
     paths = {};
-    c = {};
     paths.config_dir = path_join(root, L"config");
     paths.local_dir = path_join(root, L"local");
     paths.link_dir = path_join(root, L"link");
