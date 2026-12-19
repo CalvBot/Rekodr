@@ -1524,6 +1524,21 @@ static void timeline_keyframes(const i64 *ts, i32 n)
             g_tl.batch_threads[i] = thread_start(tl_batch_thread, (void *)(intptr_t)i);
 }
 
+// The tick while the Timeline isn't on show (another page, or the window hidden or minimised): let go, or kept while
+// the Library shows the buffer's frames. Its Play stops either way, with the playhead where it stopped.
+static void tl_unseen_tick()
+{
+    Timeline &tl = g_app.timeline;
+    if (tl.playing || tl.row_play[0]) tl_play_stop();
+    if (tl_wanted_by_library()) {
+        if (tl.ticks++ % 3 == 0) tl_ask_index();
+        return;
+    }
+    if (GetTickCount64() - g_tl_used_at < TL_KEEP_MS) return; // kept, not refreshed: its user asks as it needs
+    tl.ticks = 0;
+    tl_release();
+}
+
 // Main thread, once a second.
 
 static void timeline_tick()
@@ -1549,13 +1564,7 @@ static void timeline_tick()
     was_shown = shown;
     tl_col_bg_tick(shown && g_app.config.timeline_colours);
     if (!tl_visible()) {
-        if (tl_wanted_by_library()) {
-            if (tl.ticks++ % 3 == 0) tl_ask_index();
-            return;
-        }
-        if (GetTickCount64() - g_tl_used_at < TL_KEEP_MS) return; // kept, not refreshed: its user asks as it needs
-        tl.ticks = 0;
-        tl_release();
+        tl_unseen_tick();
         return;
     }
     if (tl.ticks++ % 3 == 0) tl_ask_index();

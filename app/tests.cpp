@@ -4409,6 +4409,57 @@ TEST(test_timeline_play_end)
     tl.sel_in = was_in, tl.sel_out = was_out, tl.play_range = was_range;
 }
 
+// Left while it plays, the Timeline stops at its next tick, with its playhead where it stopped: for the Library with
+// unsaved sessions, which keeps the buffer's index, and just after the Library used it for another page or with the
+// window hidden
+TEST(test_timeline_left_playing)
+{
+    Timeline &tl = g_app.timeline;
+    Ui &ui = g_app.ui;
+    bool was_shown = ui.shown;
+    auto was_screen = ui.screen;
+    i32 was_rows = g_app.sessions.row_count;
+    u32 was_ticks = tl.ticks;
+    i64 was_head = tl.playhead_us, was_set = tl.play_set_us, was_parked = tl.parked_us;
+    u64 was_used = g_tl_used_at;
+    T(!tl.eng && !tl.playing);
+    for (i32 way = 0; way < 3; way++) {
+        // Ten silent seconds, its clock what is pulled from it: no sound device
+        static PlayList l;
+        Path none = {};
+        GetTempPathW(MAX_PATH, none.s);
+        i32 dir = play_list_dir(&l, none);
+        play_list_lane(&l);
+        play_list_audio(&l, dir, "rekodr-test-no-such-file.wav", 0, 10 * TL_SEC);
+        tl.eng = play_open(l, 0, true);
+        play_list_free(&l);
+        T(tl.eng != 0);
+        if (!tl.eng) break;
+        play_seek(tl.eng, 2 * TL_SEC);
+        play_run(tl.eng, true);
+        tl.playing = true;
+        tl.playhead_us = tl.play_set_us = 2 * TL_SEC;
+        static f32 pcm[PLAY_RATE * 2];
+        play_test_pull(tl.eng, pcm, PLAY_RATE);
+        ui.screen = way == 0 ? SCREEN_LIBRARY : way == 1 ? SCREEN_OPTIONS : SCREEN_TIMELINE;
+        ui.shown = way < 2;
+        g_app.sessions.row_count = way == 0;
+        g_tl_used_at = GetTickCount64();
+        tl.ticks = 1; // not a tick that reads the index
+        tl_unseen_tick();
+        T(!tl.playing && !play_running(tl.eng));
+        T(tl.playhead_us > 2 * TL_SEC && tl.playhead_us <= 3 * TL_SEC);
+        // Back on it: paused at that place, which is where its Play is parked
+        T(tl.play_set_us == tl.playhead_us && tl.parked_us == tl.playhead_us && play_pos(tl.eng) == tl.playhead_us);
+        play_free(tl.eng);
+        tl.eng = 0, tl.playing = false;
+    }
+    ui.shown = was_shown, ui.screen = was_screen;
+    g_app.sessions.row_count = was_rows, tl.ticks = was_ticks;
+    tl.playhead_us = was_head, tl.play_set_us = was_set, tl.parked_us = was_parked;
+    g_tl_used_at = was_used;
+}
+
 // A saved clip as the Library plays it: one file, each audio stream a lane
 TEST(test_play_clip)
 {
