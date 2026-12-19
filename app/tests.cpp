@@ -5689,7 +5689,7 @@ TEST(test_webcam)
     for (i32 i = 0; i < 100 && g_cam->pic_seq < seq0 + 3; i++) Sleep(20);
     T(g_cam->pic_seq >= seq0 + 3 && !r.ended);
     T(g_cam->pic[CAM_PW * CAM_PH / 2] != 0); // a picture, not black
-    cam_close(&r);
+    T(cam_close(&r, 10000));
     T(GetFileAttributesW(path_join(buffer, L"cam").s) == INVALID_FILE_ATTRIBUTES);
 
     i64 before = now_us();
@@ -5702,7 +5702,7 @@ TEST(test_webcam)
         list = read_file(path_join(dir, L"list.csv").s, 0);
     }
     T(!r.ended && !r.error[0]);
-    cam_close(&r);
+    T(cam_close(&r, 10000));
     T(list && strstr(list, "v_00000.mkv,") && strstr(list, "v_00001.mkv,"));
     free(list);
     char *anchor = read_file(path_join(dir, L"anchor.txt").s, 0);
@@ -5725,7 +5725,106 @@ TEST(test_webcam)
     }
     for (i32 i = 0; i < 100 && !r.ended; i++) Sleep(20);
     T(r.ended && strstr(r.error, "opening the camera"));
-    cam_close(&r);
+    T(cam_close(&r, 10000));
+    remove_tree(buffer);
+}
+
+// A camera whose thread doesn't end when told to (a driver that keeps a call): no second thread opens meanwhile, its
+// run stays marked as being written, and once it ends the camera opens again by itself. A quit doesn't wait for it
+// again.
+static struct {
+    HANDLE        go[2];               // a fake camera ends once its own is set: the first's, then the second's
+    volatile LONG opened, alive, most; // threads started, going now, and the most at once
+} g_hang;
+
+static DWORD WINAPI hang_camera(void *arg)
+{
+    CamRun *r = (CamRun *)arg;
+    LONG n = InterlockedIncrement(&g_hang.alive), nth = InterlockedIncrement(&g_hang.opened);
+    if (n > g_hang.most) g_hang.most = n;
+    if (nth <= 2) WaitForSingleObject(g_hang.go[nth - 1], 60000);
+    InterlockedDecrement(&g_hang.alive);
+    InterlockedExchange(&r->ended, 1);
+    return 0;
+}
+
+// The worker as it is in the real Rekodr, which opens cameras
+static DWORD WINAPI hang_worker(void *arg)
+{
+    AsRealCopy real;
+    return cam_thread(arg);
+}
+
+TEST(test_webcam_hangs)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path buffer = {};
+    swprintf(buffer.s, MAX_PATH, L"%srekodr-test-camhang-%u", temp, GetCurrentProcessId());
+    T(cam_attach(false) && !g_camh.thread);
+    g_hang = {};
+    for (HANDLE &h : g_hang.go) h = CreateEventW(0, TRUE, FALSE, 0);
+    g_cam_capture = hang_camera;
+    u32 keep_ms = g_cam_close_ms;
+    g_cam_close_ms = 100;
+    g_cam_hung = 0;
+    auto want = [&](bool record) {
+        cam_lock();
+        g_cam->want = {};
+        g_cam->want.record = record;
+        g_cam->want.vendor = VENDOR_CPU;
+        str_set(g_cam->want.device, "A camera that hangs"); // named, so the list isn't read
+        g_cam->want.buffer_dir = buffer;
+        cam_unlock();
+        SetEvent(g_camh.wake);
+    };
+    auto until = [](auto is) {
+        for (i32 i = 0; i < 500 && !is(); i++) Sleep(10);
+        return is();
+    };
+    auto error = [](const char *text) {
+        cam_lock();
+        bool is = !strcmp(g_cam->error, text);
+        cam_unlock();
+        return is;
+    };
+    want(true);
+    g_camh.stop = CreateEventW(0, TRUE, FALSE, 0);
+    g_camh.thread = thread_start(hang_worker, 0);
+    T(until([] { return g_cam->recording && g_hang.opened == 1; }));
+    want(false);
+    T(until([] { return !g_cam->open; }));
+    wchar_t run[64];
+    webcam_run(run, COUNT(run));
+    T(run[0]); // its file may still be open
+    want(true);
+    T(until([&] { return error("The camera isn't answering"); }));
+    LONG keep_hold = InterlockedExchange(&g_buffer_hold, 7);
+    SetEvent(g_camh.wake);
+    Sleep(600); // two passes of the worker
+    T(g_hang.opened == 1 && !g_cam->open && g_cam_held != 7);
+    InterlockedExchange(&g_buffer_hold, keep_hold);
+
+    SetEvent(g_hang.go[0]);
+    T(until([] { return g_cam->recording && g_hang.opened == 2; }));
+    T(g_hang.alive == 1 && g_hang.most == 1);
+    T(error(""));
+
+    u64 before = GetTickCount64();
+    cam_worker_stop();
+    T(GetTickCount64() - before < 5000 && !g_camh.thread && g_cam_hung && !g_cam->recording);
+    SetEvent(g_hang.go[1]);
+    T(until([] { return g_hang.alive == 0; }));
+
+    CloseHandle(g_camh.stop);
+    g_camh.stop = 0;
+    for (HANDLE h : g_hang.go) CloseHandle(h);
+    g_cam_capture = cam_thread_capture;
+    g_cam_close_ms = keep_ms;
+    g_cam_hung = 0;
+    cam_lock();
+    g_cam->want = {};
+    cam_unlock();
     remove_tree(buffer);
 }
 

@@ -382,6 +382,8 @@ static void cam_list()
     log_line("webcam: %d camera%s found", n, n == 1 ? "" : "s");
 }
 
+static LPTHREAD_START_ROUTINE g_cam_capture = cam_thread_capture; // the tests put a camera that hangs here
+
 // Opens the camera: `format` and `url` name the input ("dshow", "video=<name>").
 static bool cam_open(CamRun *r, const char *format, const char *url, bool record, i32 vendor, const Path &buffer_dir,
                      wchar_t *run)
@@ -403,25 +405,32 @@ static bool cam_open(CamRun *r, const char *format, const char *url, bool record
             return false;
         }
     }
-    r->thread = thread_start(cam_thread_capture, r);
+    r->thread = thread_start(g_cam_capture, r);
     if (!r->thread) return false;
     log_line("webcam: %s opened%s", url, record ? ", recording" : " for the Options picture");
     return true;
 }
 
-static void cam_close(CamRun *r)
+// Ends the run, waiting up to wait_ms for its thread. False when the thread is still going (a camera's driver can
+// keep a call forever): it still uses `r`, so nothing else may until a later call returns true.
+static u32 g_cam_close_ms = 10000;
+static bool cam_close(CamRun *r, u32 wait_ms)
 {
     InterlockedExchange(&r->stop, 1);
     if (r->thread) {
-        if (WaitForSingleObject(r->thread, 10000) != WAIT_OBJECT_0) log_line("webcam: the capture didn't stop");
+        if (WaitForSingleObject(r->thread, wait_ms) != WAIT_OBJECT_0) return false;
         CloseHandle(r->thread);
     }
     *r = {};
+    return true;
 }
 
 // The buffer folder moving (bufmove.cpp): while g_buffer_hold is set the webcam writes nothing, and once its file is
 // closed the worker puts the hold's number in g_cam_held, which the recorder's "held" waits for (rr_held).
 static volatile LONG g_cam_held;
+
+// The worker ended with a run's thread still going: the recorder then ends without waiting for it (record.cpp)
+static volatile LONG g_cam_hung;
 
 // Whether the webcam records into the buffer: it's open, recording is wanted, there's a folder, and no hold.
 static bool cam_records(bool open, const CamWant &w, LONG hold)
@@ -433,6 +442,7 @@ static DWORD WINAPI cam_thread(void *)
 {
     static CamRun r;
     bool running = false, running_record = false;
+    bool hung = false; // the last run was told to stop and its thread hasn't: nothing opens until it has
     char running_dev[CAM_NAME] = "";
     Path running_buffer = {};
     wchar_t run[64] = L"";
@@ -455,6 +465,13 @@ static DWORD WINAPI cam_thread(void *)
         LONG hold = InterlockedCompareExchange(&g_buffer_hold, 0, 0);
         bool want_record = cam_records(want_open, w, hold);
 
+        if (hung && cam_close(&r, 0)) {
+            hung = false;
+            log_line("webcam: the camera that didn't stop has stopped");
+            cam_lock();
+            g_cam->error[0] = 0;
+            cam_unlock();
+        }
         if (running) {
             bool exited = r.ended != 0;
             // The clock caught up after a sleep or a pause: the run's frames are on the old one, so a new run starts
@@ -464,8 +481,9 @@ static DWORD WINAPI cam_thread(void *)
                 (want_record && wcscmp(w.buffer_dir.s, running_buffer.s))) {
                 char last[256];
                 str_set(last, r.error);
-                cam_close(&r);
+                hung = !cam_close(&r, g_cam_close_ms);
                 running = false;
+                if (hung) log_line("webcam: the camera didn't stop: it opens again once it has");
                 if (exited) {
                     log_line("webcam: stopped: %s", last[0] ? last : "(nothing said)");
                     cam_lock();
@@ -473,12 +491,12 @@ static DWORD WINAPI cam_thread(void *)
                              last[0] ? last : "it may be in use");
                     cam_unlock();
                     retry_at = now + 10000;
-                } else {
+                } else if (!hung) {
                     log_line("webcam: closed");
                 }
             }
         }
-        if (!running && want_open && now >= retry_at) {
+        if (!running && !hung && want_open && now >= retry_at) {
             char url[CAM_NAME + 8];
             snprintf(url, sizeof url, "video=%s", dev);
             if (cam_open(&r, "dshow", url, want_record, w.vendor, w.buffer_dir, run)) {
@@ -491,20 +509,24 @@ static DWORD WINAPI cam_thread(void *)
                 retry_at = now + 10000;
             }
         }
-        InterlockedExchange(&g_cam_held, running && running_record ? 0 : hold);
+        bool writing = (running || hung) && running_record; // a hung run may still have its file open
+        InterlockedExchange(&g_cam_held, writing ? 0 : hold);
         cam_lock();
         g_cam->open = running;
         g_cam->recording = running && running_record;
-        wcscpy_s(g_cam->run, running && running_record ? run : L"");
+        wcscpy_s(g_cam->run, writing ? run : L"");
         if (!running) g_cam->pic_seq = 0;
         if (w.record && known && !dev[0]) str_set(g_cam->error, "No camera found");
+        else if (hung && want_open) str_set(g_cam->error, "The camera isn't answering");
         else if (!want_open && !w.record) g_cam->error[0] = 0;
         cam_unlock();
 
         HANDLE waits[2] = {g_camh.stop, g_camh.wake};
         if (WaitForMultipleObjects(2, waits, FALSE, 250) == WAIT_OBJECT_0) break;
     }
-    if (running) cam_close(&r);
+    if (running || hung) hung = !cam_close(&r, hung ? 0 : g_cam_close_ms);
+    if (hung) log_line("webcam: the camera didn't stop: the recorder quits without it");
+    InterlockedExchange(&g_cam_hung, hung);
     return 0;
 }
 
@@ -521,7 +543,8 @@ static void cam_worker_stop()
 {
     if (!g_camh.thread) return;
     SetEvent(g_camh.stop);
-    WaitForSingleObject(g_camh.thread, 12000);
+    // The worker itself can hang too, reading the camera list
+    if (WaitForSingleObject(g_camh.thread, 12000) != WAIT_OBJECT_0) InterlockedExchange(&g_cam_hung, 1);
     CloseHandle(g_camh.thread);
     g_camh.thread = 0;
     cam_lock();

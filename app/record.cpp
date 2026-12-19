@@ -1072,6 +1072,8 @@ static int record_main(const char *args)
     log_line("recorder: stopped in %llu ms", GetTickCount64() - q0);
     log_flush();
     ReleaseMutex(single);
+    // A normal end waits on the camera driver's own clean-up, which a thread hung in it can hold forever
+    if (g_cam_hung) TerminateProcess(GetCurrentProcess(), 0);
     return 0;
 }
 
