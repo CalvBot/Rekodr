@@ -177,25 +177,90 @@ static bool sound_own_check(const Path &file, char *why, size_t why_size)
     return true;
 }
 
-// Copies an own sound into <local_dir>\sounds\<event>, its name kept, after deleting the one there before. The copy
-// into *out; false when it couldn't be copied.
-static bool sound_own_copy(const Path &file, SoundEvent e, Path *out)
+// Where event e's uploaded sound is kept: <local_dir>\sounds\<event>
+static Path sound_own_dir(SoundEvent e)
 {
     wchar_t name[32];
     swprintf(name, COUNT(name), L"%hs", SOUND_EVENTS[e].key);
-    Path dir = path_join(path_join(g_app.paths.local_dir, L"sounds"), name);
+    return path_join(path_join(g_app.paths.local_dir, L"sounds"), name);
+}
+
+// Whether `file` lies in event e's folder, however either is written: the folder it is in and that one are the same
+// on the disk. False when that can't be told, and when the folder, or `sounds`, is a link to another place.
+static bool sound_own_is_ours(const Path &file, SoundEvent e)
+{
+    Path dir = sound_own_dir(e), in = file;
+    const Path links[] = {path_join(g_app.paths.local_dir, L"sounds"), dir};
+    for (const Path &p : links) {
+        DWORD a = GetFileAttributesW(p.s);
+        if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    }
+    for (wchar_t *p = in.s; *p; p++)
+        if (*p == L'/') *p = L'\\';
+    wchar_t *slash = wcsrchr(in.s, L'\\');
+    if (!slash) return false;
+    *slash = 0;
+    FILE_ID_INFO id[2] = {};
+    const Path *both[] = {&in, &dir};
+    for (i32 i = 0; i < 2; i++) {
+        HANDLE h = CreateFileW(both[i]->s, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, 0);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        bool ok = GetFileInformationByHandleEx(h, FileIdInfo, &id[i], sizeof id[i]) != 0;
+        CloseHandle(h);
+        if (!ok) return false;
+    }
+    return id[0].VolumeSerialNumber == id[1].VolumeSerialNumber &&
+           !memcmp(&id[0].FileId, &id[1].FileId, sizeof id[0].FileId);
+}
+
+// Deletes event e's uploaded sound, only Rekodr's copy of it: the settings can name the player's own file instead,
+// and that one stays.
+static void sound_own_delete(const Path &own, SoundEvent e)
+{
+    if (!own.s[0] || !sound_own_is_ours(own, e)) return;
+    SetFileAttributesW(own.s, FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(own.s);
+}
+
+// Copies an own sound into event e's folder, its name kept, and then deletes the one there before. The copy into *out;
+// false when it couldn't be copied, with the one before still there. The copy itself picked again stays as it is.
+static bool sound_own_copy(const Path &file, SoundEvent e, Path *out)
+{
+    Path dir = sound_own_dir(e), part = path_join(dir, L"upload.part");
     SHCreateDirectoryExW(0, dir.s, 0);
+    if (!sound_own_is_ours(part, e)) { // not there, or a link to a folder that may be the player's
+        SetLastError(ERROR_CANT_ACCESS_FILE);
+        return false;
+    }
+    const wchar_t *name = file.s;
+    for (const wchar_t *p = file.s; *p; p++)
+        if (*p == L'\\' || *p == L'/') name = p + 1;
+    *out = path_join(dir, name);
+    if (!sound_own_is_ours(file, e)) {
+        bool ok = CopyFileW(file.s, part.s, FALSE) != 0;
+        DWORD err = GetLastError();
+        SetFileAttributesW(part.s, FILE_ATTRIBUTE_NORMAL); // the copy has the file's: read-only couldn't be replaced
+        if (ok) {
+            if (path_exists(out->s)) SetFileAttributesW(out->s, FILE_ATTRIBUTE_NORMAL);
+            ok = replace_file(part.s, out->s);
+            err = GetLastError();
+        }
+        if (!ok) {
+            DeleteFileW(part.s);
+            SetLastError(err);
+            return false;
+        }
+    }
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(path_join(dir, L"*").s, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(path_join(dir, fd.cFileName).s);
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    const wchar_t *slash = wcsrchr(file.s, L'\\');
-    *out = path_join(dir, slash ? slash + 1 : file.s);
-    return CopyFileW(file.s, out->s, FALSE) != 0;
+    if (h == INVALID_HANDLE_VALUE) return true;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && _wcsicmp(fd.cFileName, name))
+            sound_own_delete(path_join(dir, fd.cFileName), e);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return true;
 }
 
 // The sound playing (PlaySound reads it from memory as it plays), replaced under the lock: events come from more

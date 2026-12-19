@@ -1194,7 +1194,7 @@ static void opt_sounds_card(Config &c)
             }
             ImGui::SetCursorScreenPos(ImVec2(nx + name_w + gap + h + gap, y));
             if (kit_icon_button(ICON_CLOSE, "##remove", KIT_GHOST, p.own.s[0] != 0)) {
-                DeleteFileW(p.own.s);
+                sound_own_delete(p.own, e);
                 p.own = {};
                 changed = play = true;
                 refused[e][0] = 0;

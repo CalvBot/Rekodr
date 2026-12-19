@@ -6335,8 +6335,49 @@ TEST(test_sounds)
         T(sound_own_copy(longer, SOUND_FAILED, &copy) && sound_own_copy(ok, SOUND_FAILED, &copy));
         Path want = path_join(path_join(path_join(g_app.paths.local_dir, L"sounds"), L"failed"), L"ok.wav");
         T(!wcscmp(copy.s, want.s) && GetFileAttributesW(copy.s) != INVALID_FILE_ATTRIBUTES);
-        Path gone = path_join(path_join(path_join(g_app.paths.local_dir, L"sounds"), L"failed"), L"long.wav");
+        Path dir = path_join(path_join(g_app.paths.local_dir, L"sounds"), L"failed");
+        Path gone = path_join(dir, L"long.wav");
         T(GetFileAttributesW(gone.s) == INVALID_FILE_ATTRIBUTES);
+
+        // One that can't be copied leaves the one before, and nothing half copied
+        Path other = {}, part = path_join(dir, L"upload.part");
+        T(!sound_own_copy(path_join(root, L"none.wav"), SOUND_FAILED, &other) && path_exists(want.s));
+        HANDLE held = CreateFileW(longer.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+        T(held != INVALID_HANDLE_VALUE && !sound_own_copy(longer, SOUND_FAILED, &other) && path_exists(want.s));
+        CloseHandle(held);
+        T(!path_exists(part.s));
+        // The copy itself picked again stays, also written another way
+        T(sound_own_copy(want, SOUND_FAILED, &other) && !wcscmp(other.s, want.s) && path_exists(want.s));
+        Path around = path_join(path_join(g_app.paths.local_dir, L"sounds\\..\\sounds/failed"), L"ok.wav");
+        T(sound_own_copy(around, SOUND_FAILED, &other) && !wcscmp(other.s, want.s) && path_exists(want.s));
+        // A read-only file's copy can be replaced and deleted
+        SetFileAttributesW(ok.s, FILE_ATTRIBUTE_READONLY);
+        T(sound_own_copy(ok, SOUND_FAILED, &other) && sound_own_copy(ok, SOUND_FAILED, &other) && path_exists(want.s));
+        SetFileAttributesW(ok.s, FILE_ATTRIBUTE_NORMAL);
+
+        // Removing a sound deletes only the copy: a setting can name the player's own file, or another event's
+        T(sound_own_copy(ok, SOUND_MARKER, &other));
+        sound_own_delete(ok, SOUND_FAILED);
+        sound_own_delete(other, SOUND_FAILED);
+        sound_own_delete({}, SOUND_FAILED);
+        T(path_exists(ok.s) && path_exists(other.s) && path_exists(want.s));
+        sound_own_delete(around, SOUND_FAILED);
+        T(!path_exists(want.s) && path_exists(ok.s));
+        // An event's folder that is a link to a folder of the player's: nothing in it is deleted or written over
+        Path mine = path_join(root, L"mine");
+        Path link = path_join(path_join(g_app.paths.local_dir, L"sounds"), L"clip_saved");
+        CreateDirectoryW(mine.s, 0);
+        T(CopyFileW(longer.s, path_join(mine, L"ok.wav").s, FALSE));
+        if (CreateSymbolicLinkW(link.s, mine.s,
+                                SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+            T(!sound_own_copy(ok, SOUND_CLIP_SAVED, &other));
+            sound_own_delete(path_join(mine, L"ok.wav"), SOUND_CLIP_SAVED);
+            i64 left = 0, whole = 0;
+            free(read_file(path_join(mine, L"ok.wav").s, &left));
+            free(read_file(longer.s, &whole));
+            T(left > 0 && left == whole);
+            RemoveDirectoryW(link.s);
+        }
         g_app.paths.local_dir = was;
     }
     T(remove_tree(root));
