@@ -11786,6 +11786,56 @@ TEST(test_settings_old_link_days)
     }
 }
 
+// The one name pattern of 0.3.1, for clips and sessions both
+TEST(test_settings_old_names)
+{
+    static Config c;
+    old_settings_read("name_template = {game} {YYYY}\n", &c);
+    T(!strcmp(c.clip_names, "{game} {YYYY}") && !strcmp(c.session_names, "{game} {YYYY}"));
+    // Its standard, which every file has, and an empty one give today's standard
+    old_settings_read("name_template = {game} {hh}-{mm} {DD}-{MM}-{YYYY}\n", &c);
+    T(!strcmp(c.clip_names, SAVE_NAME_DEFAULT) && !strcmp(c.session_names, SAVE_NAME_DEFAULT));
+    old_settings_read("name_template =\n", &c);
+    T(!strcmp(c.clip_names, SAVE_NAME_DEFAULT) && !strcmp(c.session_names, SAVE_NAME_DEFAULT));
+    // A pattern in today's form wins, before or after it
+    old_settings_read("name_template = old\nclip_names = a\nsession_names = b\n", &c);
+    T(!strcmp(c.clip_names, "a") && !strcmp(c.session_names, "b"));
+    old_settings_read("clip_names = a\nsession_names = b\nname_template = old\n", &c);
+    T(!strcmp(c.clip_names, "a") && !strcmp(c.session_names, "b"));
+    old_settings_read("clip_names = a\nname_template = old\n", &c);
+    T(!strcmp(c.clip_names, "a") && !strcmp(c.session_names, "old"));
+}
+
+// A mic's sound as 0.3.1 wrote it, with no steady
+TEST(test_settings_old_mic_sound)
+{
+    static Config c;
+    old_settings_read("mic_sound = {a} | 1 | 1 | -2.5 | 1 | 2 | 3 | 4 | -20\n"
+                      "mic_sound = {b} | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0\n", &c);
+    T(c.mic_sound_count == 2);
+    MicSound a = mic_sound_get(c.mic_sounds, c.mic_sound_count, "{A}");
+    T(a.clean && a.comp && !a.steady && a.gain_db == -2.5f);
+    T(a.bands[0] == 1 && a.bands[1] == 2 && a.bands[2] == 3 && a.bands[3] == 4 && a.bands[4] == -12);
+    T(mic_sound_plain(mic_sound_get(c.mic_sounds, c.mic_sound_count, "{b}"))); // off stays off: nothing is done to it
+    // A line in today's form wins for its mic, before or after the old one; other mics keep theirs
+    static const char NEW[] = "mic_sound = {A} | 0 | 0 | 1 | 6 | 0 | 0 | 0 | 0 | 0\n";
+    static const char OLD[] = "mic_sound = {a} | 1 | 1 | 3 | 0 | 0 | 0 | 0 | 0\n"
+                              "mic_sound = {b} | 0 | 1 | 4 | 0 | 0 | 0 | 0 | 0\n";
+    for (i32 turn = 0; turn < 2; turn++) {
+        char text[512];
+        snprintf(text, sizeof text, "%s%s", turn ? NEW : OLD, turn ? OLD : NEW);
+        old_settings_read(text, &c);
+        T(c.mic_sound_count == 2);
+        a = mic_sound_get(c.mic_sounds, c.mic_sound_count, "{a}");
+        T(!a.clean && !a.comp && a.steady && a.gain_db == 6);
+        a = mic_sound_get(c.mic_sounds, c.mic_sound_count, "{b}");
+        T(!a.clean && a.comp && !a.steady && a.gain_db == 4);
+    }
+    // Neither form: too few fields, no device
+    old_settings_read("mic_sound = {a} | 1 | 1 | 3\nmic_sound = | 1 | 1 | 3 | 0 | 0 | 0 | 0 | 0\n", &c);
+    T(c.mic_sound_count == 0);
+}
+
 // What is saved comes back the same.
 TEST(test_settings_round_trip)
 {

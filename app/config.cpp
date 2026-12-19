@@ -1190,6 +1190,13 @@ static AmPluginTicks *am_plugin_ticks(Config *c, const char *folder, bool add)
     return t;
 }
 
+// A mic's gain or a band of its EQ, in dB
+static f32 mic_db_read(const char *v)
+{
+    f32 x = (f32)atof(v);
+    return x < -12 ? -12.0f : x > 12 ? 12.0f : x;
+}
+
 static void config_set_rest(Config *c, const char *key, char *value);
 static void config_set(Config *c, const char *key, char *value)
 {
@@ -1494,9 +1501,8 @@ static void config_set_rest(Config *c, const char *key, char *value)
             s->clean = atoi(f[1]) != 0;
             s->comp = atoi(f[2]) != 0;
             s->steady = atoi(f[3]) != 0;
-            auto db = [](const char *v) { f32 x = (f32)atof(v); return x < -12 ? -12.0f : x > 12 ? 12.0f : x; };
-            s->gain_db = db(f[4]);
-            for (i32 b = 0; b < MIC_BANDS; b++) s->bands[b] = db(f[5 + b]);
+            s->gain_db = mic_db_read(f[4]);
+            for (i32 b = 0; b < MIC_BANDS; b++) s->bands[b] = mic_db_read(f[5 + b]);
         }
     } else if (!strcmp(key, "folder")) {
         // folder = ignored | C:\Users\me\AppData\Local\VoiceStreams\*\clips-off
@@ -1554,19 +1560,56 @@ static void exe_description(const char *path, char *out, i32 cap)
 struct OldSettings {
     i32  link_days;  // share_link_days = 0 to 90, 0 = forever
     bool link_hours; // the file has share_link_hours
+    char names[128]; // name_template: what clips and sessions are both named
+    bool clip_names, session_names; // the file has these
+    MicSound mics[32]; // mic_sound lines of 9 fields, which have no steady
+    i32      mic_count;
 };
+
+// mic_sound = {0.0.1.00000000}.{...} | clean | comp | gain dB | 5 bands in dB. Nothing levelled the voice then, so
+// steady stays off. False when it isn't one; `value` is left as it was.
+static bool old_mic_read(const char *value, MicSound *s)
+{
+    char copy[1024], *f[10] = {};
+    str_set(copy, value);
+    if (split_fields(copy, f, 10) != 9 || !f[0][0]) return false;
+    *s = {};
+    str_set(s->id, f[0]);
+    s->clean = atoi(f[1]) != 0;
+    s->comp = atoi(f[2]) != 0;
+    s->gain_db = mic_db_read(f[3]);
+    for (i32 b = 0; b < MIC_BANDS; b++) s->bands[b] = mic_db_read(f[4 + b]);
+    return true;
+}
 
 // Takes a line of the file that is in the old form, and notes the ones that rule an old one out. True when it took it.
 static bool old_setting(OldSettings *o, const char *key, char *value)
 {
     if (!strcmp(key, "share_link_hours")) o->link_hours = true;
-    if (strcmp(key, "share_link_days")) return false;
-    o->link_days = atoi(value);
+    if (!strcmp(key, "clip_names")) o->clip_names = true;
+    if (!strcmp(key, "session_names")) o->session_names = true;
+    if (!strcmp(key, "share_link_days")) o->link_days = atoi(value);
+    else if (!strcmp(key, "name_template")) str_set(o->names, value);
+    else if (!strcmp(key, "mic_sound")) {
+        MicSound s;
+        if (!old_mic_read(value, &s)) return false;
+        if (o->mic_count < COUNT(o->mics)) o->mics[o->mic_count++] = s;
+    } else return false;
     return true;
 }
 
 static void old_settings_use(const OldSettings &o, Config *c)
 {
+    // 0.3.1 wrote its standard name for everyone, so that one is no choice: today's standard stays
+    if (o.names[0] && strcmp(o.names, "{game} {hh}-{mm} {DD}-{MM}-{YYYY}")) {
+        if (!o.clip_names) str_set(c->clip_names, o.names);
+        if (!o.session_names) str_set(c->session_names, o.names);
+    }
+    for (i32 i = 0; i < o.mic_count; i++) {
+        bool has = false;
+        for (i32 k = 0; k < c->mic_sound_count; k++) has |= !_stricmp(c->mic_sounds[k].id, o.mics[i].id);
+        if (!has && c->mic_sound_count < COUNT(c->mic_sounds)) c->mic_sounds[c->mic_sound_count++] = o.mics[i];
+    }
     if (!o.link_hours && o.link_days >= 1 && o.link_days <= 90) c->share_link_hours = o.link_days * 24;
 }
 
