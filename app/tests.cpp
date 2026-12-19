@@ -11340,7 +11340,8 @@ TEST(test_capture_drive_losing)
     char *log = read_file(path, 0);
     const char *on = log ? strstr(log, "the buffer's drive is slow: ") : 0;
     const char *off = on ? strstr(on, "the buffer's drive keeps up again") : 0;
-    T(on && off && !strstr(on + 1, "the buffer's drive is slow: ") && !strstr(off + 1, "keeps up again"));
+    T(on && off && !strstr(on + 1, "the buffer's drive is slow: ") &&
+      !strstr(off + 1, "the buffer's drive keeps up again"));
     free(log);
     DeleteFileW(path);
 }
