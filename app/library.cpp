@@ -4307,24 +4307,28 @@ static void share_host_label(const R2Share &s, char *out, i32 cap)
 }
 
 static void ed_share(ShareKind kind, const char *host = 0); // editor.cpp
-static bool edit_read(const Path &file, EditRecord *e); // editor.cpp
+static bool edit_read_wait(const Path &file, EditRecord *e, u32 ms); // editor.cpp
 static bool edit_is_default(const EditRecord &e);        // editor.cpp
 static void editor_refresh_shares(); // editor.cpp
 
-// A card's edit, when it has one: `rec` filled and true; false shares the whole file.
-static bool lib_item_edit(const LibItem &it, EditRecord *rec)
+enum LibEdit { LIB_EDIT_NONE, LIB_EDIT_HAS, LIB_EDIT_UNREAD };
+
+// A card's edit, in `rec`: none (the whole file is shared), one, or one that is there but can't be read, tried for up
+// to `wait_ms`. With that one nothing is shared: what the player cut out would go along.
+static LibEdit lib_item_edit(const LibItem &it, EditRecord *rec, u32 wait_ms = 0)
 {
-    Path ef = lib_edit_path(it);
-    if (GetFileAttributesW(ef.s) == INVALID_FILE_ATTRIBUTES) return false;
-    edit_read(ef, rec);
-    return !edit_is_default(*rec);
+    if (!edit_read_wait(lib_edit_path(it), rec, wait_ms)) return LIB_EDIT_UNREAD;
+    return edit_is_default(*rec) ? LIB_EDIT_NONE : LIB_EDIT_HAS;
 }
 
 // A card's edit for Share, made `height` tall at most when that's lower than the card and its edit (0: as it is):
-// `rec` filled, or 0 when it's shared whole and as it is.
-static const EditRecord *lib_share_edit(const LibItem &it, i32 height, EditRecord *rec)
+// `rec` filled, or 0 when it's shared whole and as it is. *unread: lib_item_edit's LIB_EDIT_UNREAD.
+static const EditRecord *lib_share_edit(const LibItem &it, i32 height, EditRecord *rec, bool *unread, u32 wait_ms = 0)
 {
-    bool edited = lib_item_edit(it, rec);
+    LibEdit has = lib_item_edit(it, rec, wait_ms);
+    *unread = has == LIB_EDIT_UNREAD;
+    if (*unread) return 0;
+    bool edited = has == LIB_EDIT_HAS;
     if (height > 0 && height < it.info.height && (!edited || !rec->height || height < rec->height)) {
         if (!edited) *rec = {};
         rec->height = height;
@@ -4333,15 +4337,17 @@ static const EditRecord *lib_share_edit(const LibItem &it, i32 height, EditRecor
     return edited ? rec : 0;
 }
 
-// What Share would do with a card, played as its edit, `height` tall at most (0: as it is)
-static ShareDecision lib_share_decide(const LibItem &it, i32 height = 0)
+static const u32 LIB_SHARE_READ_MS = 300; // how long a Share tries to read the edit
+
+// A Share that doesn't start, as the card's edit can't be read
+static void lib_share_unread()
 {
-    static EditRecord rec;
-    return share_decide(it.info, lib_share_edit(it, height, &rec));
+    log_line("library: a clip isn't shared, as its edit can't be read");
+    toast_notice("Clip not shared", "Its edit can't be read right now. Try again in a moment", true);
 }
 
 // What a card has ready to share (share_clip_state), for its marks. Asked again at most every 2 s per card, which
-// is when its edit is read.
+// is when its edit is read. None while that can't be read.
 static ClipShareState lib_clip_state(const LibItem &it)
 {
     struct Seen { u64 key; f64 at; ClipShareState st; };
@@ -4350,10 +4356,12 @@ static ClipShareState lib_clip_state(const LibItem &it)
     Seen &s = seen[it.key % COUNT(seen)];
     f64 now = ImGui::GetTime();
     if (s.key != it.key || now - s.at >= 2) {
-        bool edited = lib_item_edit(it, &rec);
+        LibEdit has = lib_item_edit(it, &rec);
         s.key = it.key;
         s.at = now;
-        s.st = share_clip_state(it.key, lib_item_path(it).s, it.info, edited ? &rec : 0);
+        s.st = {};
+        if (has != LIB_EDIT_UNREAD)
+            s.st = share_clip_state(it.key, lib_item_path(it).s, it.info, has == LIB_EDIT_HAS ? &rec : 0);
     }
     return s.st;
 }
@@ -4417,7 +4425,7 @@ static bool lib_shares(const LibItem &it) { return it.kind != LIB_SESSIONS; }
 
 // Starts Share for a card as `kind`, with its edit, `height` tall at most (0: as it is); `host` (a ShareHostChoice's
 // name) picks a link's host, 0 lets Share's rule pick. The job joins the list the note follows. Returns it, 0 when
-// it couldn't start.
+// it couldn't start, or the edit can't be read.
 static u32 lib_share_now(const LibItem &it, ShareKind kind, const char *host = 0, i32 height = 0)
 {
     const char *name = it.display_name[0] ? it.display_name : it.name;
@@ -4427,9 +4435,15 @@ static u32 lib_share_now(const LibItem &it, ShareKind kind, const char *host = 0
         return 0;
     }
     static EditRecord rec;
+    bool unread;
+    const EditRecord *e = lib_share_edit(it, height, &rec, &unread, LIB_SHARE_READ_MS);
+    if (unread) {
+        lib_share_unread();
+        return 0;
+    }
     Path path = lib_item_path(it);
-    u32 id = share_start(kind, path.s, it.info, lib_share_edit(it, height, &rec), name, it.info.game, it.key, host,
-                         false, g_app.ui.screen == SCREEN_TIMELINE ? "timeline" : "library");
+    u32 id = share_start(kind, path.s, it.info, e, name, it.info.game, it.key, host, false,
+                         g_app.ui.screen == SCREEN_TIMELINE ? "timeline" : "library");
     if (!id) {
         lib_note(true, "Share is busy: try again in a moment");
         return 0;
@@ -4485,10 +4499,12 @@ static bool share_trim_can(const EditRecord *edit)
 static void lib_share_decided(const LibItem &it, i32 height = 0)
 {
     if (lib_share_refused(it)) return;
-    ShareDecision d = lib_share_decide(it, height);
+    static EditRecord rec;
+    bool unread;
+    const EditRecord *e = lib_share_edit(it, height, &rec, &unread, LIB_SHARE_READ_MS);
+    if (unread) return lib_share_unread();
+    ShareDecision d = share_decide(it.info, e);
     if (d.too_big) {
-        static EditRecord rec;
-        const EditRecord *e = lib_share_edit(it, height, &rec);
         share_too_big_ask(&it, share_too_big(it.info, e), share_trim_can(e));
     } else if (d.kind == SHARE_LINK && !d.link_ok && links_any_host())
         lib_note(true, "Couldn't share %s: %s", it.name, d.link_why);
@@ -5193,7 +5209,7 @@ static i32 share_menu_body(const ShareDecision &d, const MediaInfo &m, const Edi
     return result;
 }
 
-// The Share menu for one card (share_menu_body). The edit is read once, as the menu opens. Opened with
+// The Share menu for one card (share_menu_body). The edit is read as the menu opens, until it can be. Opened with
 // ImGui::OpenPopup(id) where it's drawn.
 static void lib_share_menu(const char *id, const LibItem &it)
 {
@@ -5207,9 +5223,10 @@ static void lib_share_menu(const char *id, const LibItem &it)
         return;
     }
     if (ImGui::IsWindowAppearing() || key != it.key) {
-        key = it.key;
-        d = lib_share_decide(it);
-        edited = lib_item_edit(it, &rec);
+        bool unread;
+        edited = lib_share_edit(it, 0, &rec, &unread) != 0;
+        d = share_decide(it.info, edited ? &rec : 0);
+        key = unread ? 0 : it.key;
     }
     ShareJobView j = {};
     if (g_lib_share_job && g_lib_share_job_key == it.key) j = share_job(g_lib_share_job);

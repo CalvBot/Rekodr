@@ -1216,7 +1216,8 @@ static i32 tl_clip_saved_at(const Saving &sv, i64 a, i64 z)
 static bool edit_read(const Path &file, EditRecord *e); // editor.cpp
 static bool edit_is_default(const EditRecord &e);
 
-// The edit of the clip saved as `path` (UTF-8), where the library keeps it (lib_edit_path). False for none.
+// The edit of the clip saved as `path` (UTF-8), where the library keeps it (lib_edit_path), an empty one for none.
+// False when it's there but can't be read.
 static bool tl_clip_edit(const char *path, EditRecord *e)
 {
     const char *file = strrchr(path, '\\');
@@ -1225,18 +1226,15 @@ static bool tl_clip_edit(const char *path, EditRecord *e)
     if (wchar_t *dot = wcsrchr(stem, L'.')) *dot = 0;
     Path ef = {};
     swprintf(ef.s, MAX_PATH, L"%s\\%s.rkdr", save_data_dir(g_app.config.save_dir).s, stem);
-    *e = {};
-    if (!path_is_file(ef.s)) return false;
-    edit_read(ef, e);
-    return true;
+    return edit_read(ef, e);
 }
 
 // Whether the clip saved as `path` (UTF-8) has been edited: an edit of more than the height it's kept at, which a
-// clip saved from the buffer elsewhere gets from its game (render_saved_clip).
+// clip saved from the buffer elsewhere gets from its game (render_saved_clip). So has one whose edit can't be read.
 static bool tl_clip_edited(const char *path)
 {
     static EditRecord e;
-    if (!tl_clip_edit(path, &e)) return false;
+    if (!tl_clip_edit(path, &e)) return true;
     e.height = 0;
     return !edit_is_default(e);
 }
@@ -1400,12 +1398,15 @@ static void tl_coming_poll()
         bool still = r2_playing_link(lib_key, playing, sizeof playing) && !strcmp(playing, key);
         if (read > 0 && still) {
             static EditRecord e;
-            bool edited = tl_clip_edit(path, &e);
+            bool known = tl_clip_edit(path, &e);
             char name[MAX_PATH * 3];
             const char *slash = strrchr(path, '\\');
             str_set(name, slash ? slash + 1 : path);
             if (char *dot = strrchr(name, '.')) *dot = 0;
-            if (share_update_link(probe.file.s, probe.m, edited ? &e : 0, name, probe.game, lib_key))
+            if (!known)
+                log_line("link %s: cut off before its clip went up: the clip's edit can't be read, it's tried at the "
+                         "next start", key);
+            else if (share_update_link(probe.file.s, probe.m, edit_is_default(e) ? 0 : &e, name, probe.game, lib_key))
                 log_line("link %s: cut off before its clip went up: the clip goes into it now", key);
             else log_line("link %s: cut off before its clip went up: Share is busy, it's tried at the next start", key);
         } else {

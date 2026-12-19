@@ -673,7 +673,15 @@ static void ed_save_record()
 }
 
 static void ed_update_link();
-static const u32 ED_READ_MS = 300; // how long ed_load_edit tries
+static const u32 ED_READ_MS = 300; // how long what the player asked for tries to read an edit
+
+// edit_read, tried again for up to `ms` while the file is there but can't be read
+static bool edit_read_wait(const Path &file, EditRecord *e, u32 ms)
+{
+    for (u64 until = GetTickCount64() + ms; !edit_read(file, e); Sleep(25))
+        if (GetTickCount64() >= until) return false;
+    return true;
+}
 
 // The edit of `item`, about to be opened, into ed.edit: the one still unsaved when it's the clip that was open last,
 // else its file's. False, with nothing changed, when that file is there but can't be read, after a few tries: an
@@ -684,9 +692,7 @@ static bool ed_load_edit(const LibItem &item)
     Path file = lib_edit_path(item);
     bool unsaved = ed.dirty && ed.item.key == item.key && !_wcsicmp(lib_edit_path(ed.item).s, file.s);
     static EditRecord e;
-    if (!unsaved)
-        for (u64 until = GetTickCount64() + ED_READ_MS; !edit_read(file, &e); Sleep(25))
-            if (GetTickCount64() >= until) return false;
+    if (!unsaved && !edit_read_wait(file, &e, ED_READ_MS)) return false;
     ed_update_link();
     if (unsaved) return true;
     ed.edit = e;

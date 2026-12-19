@@ -7714,7 +7714,25 @@ TEST(test_edit_held_file)
     ed.dirty = true;
     held = hold();
     T(ed_load_edit(a)); // its own unsaved edit needs no read
+    // Share, and a clip saved from the buffer already: an edit that can't be read isn't none
+    a.info.height = 1440;
+    bool unread = false;
+    T(!lib_share_edit(a, 720, &r, &unread) && unread);
+    T(lib_item_edit(a, &r) == LIB_EDIT_UNREAD);
+    T(tl_clip_edited("Clip A.mp4"));
+    static OpenWith keep_editor;
+    keep_editor = g_open_with[0];
+    g_open_with[0] = {};
+    str_set(g_open_with[0].name, "no such editor");
+    g_open_with[0].exe = path_join(root, L"no-such-editor.exe");
+    char said[160] = "";
+    T(!open_with(0, a, said, sizeof said) && !strncmp(said, "Not opened: its edit", 20));
+    g_open_with[0] = keep_editor;
     CloseHandle(held);
+    T(lib_share_edit(a, 720, &r, &unread) == &r && !unread && r.fade_out == 2 && r.height == 720);
+    T(lib_share_edit(a, 0, &r, &unread) == &r && !unread && r.height == 1080);
+    T(!lib_share_edit(b, 0, &r, &unread) && !unread && lib_item_edit(b, &r) == LIB_EDIT_NONE); // no file
+    T(tl_clip_edited("Clip A.mp4") && !tl_clip_edited("Clip B.mp4"));
 
     static SaveSettings ss;
     ss.save_dir = root;

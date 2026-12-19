@@ -39,7 +39,7 @@ static bool g_open_with_found;
 static Path lib_item_path(const LibItem &it);  // library.cpp
 static Path lib_edit_path(const LibItem &it);
 static bool edit_export_xml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out);
-static bool edit_read(const Path &file, EditRecord *e); // editor.cpp
+static bool edit_read_wait(const Path &file, EditRecord *e, u32 ms); // editor.cpp
 static bool edit_is_default(const EditRecord &e);
 
 static bool name_fits(const wchar_t *name, const wchar_t *pat)
@@ -313,7 +313,7 @@ static bool open_with_start(const Path &exe, const char *name, const Path &file,
 
 // Starts editor i with the clip, never rendering it: the original file, and with an edit the edit's XML (an
 // editor set to take the XML is started with it; VEGAS Pro starts with the file and the XML is shown in Explorer; others get the file alone). Says what
-// happened in msg.
+// happened in msg. With an edit that can't be read nothing is started: the editor would get the uncut clip.
 static bool open_with(i32 i, const LibItem &item, char *msg, i32 cap)
 {
     OpenWith &o = g_open_with[i];
@@ -322,7 +322,11 @@ static bool open_with(i32 i, const LibItem &item, char *msg, i32 cap)
         if (g_app.library.items[k].key == item.key) { it = &g_app.library.items[k]; break; }
     Path file = lib_item_path(*it);
     EditRecord rec;
-    edit_read(lib_edit_path(*it), &rec);
+    if (!edit_read_wait(lib_edit_path(*it), &rec, 300)) {
+        log_line("open with: %s isn't started, as the clip's edit can't be read", o.name);
+        snprintf(msg, cap, "Not opened: its edit can't be read right now. Try again in a moment");
+        return false;
+    }
     bool edited = !edit_is_default(rec);
     if (!edited || (!o.xml && o.kind != EDITOR_VEGAS))
         return open_with_start(o.exe, o.name, file, msg, cap);
