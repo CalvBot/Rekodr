@@ -263,6 +263,8 @@ static void rr_keep_state(const Event &e)
     case REC_BUFFER: case REC_STARTED: case REC_FITTED:
         g_rr.state[e.a] = e;
         g_rr.has[e.a] = true;
+        // Started as set: a main that connects later isn't told of an encoder that gave way before
+        if (e.a == REC_STARTED && !(e.b & 0x100)) g_rr.has[REC_CPU_FALLBACK] = false;
         break;
     case REC_STOPPED: g_rr.has[REC_STARTED] = false; break;
     default: break;

@@ -12328,6 +12328,16 @@ TEST(test_gpu_fallback)
     recorder_fallback_text(rec, text, sizeof text);
     T(!strstr(text, "restart"));
 
+    // A main that connects later hears of it only while the encoder isn't the one set
+    bool keep_has[COUNT(g_rr.has)];
+    memcpy(keep_has, g_rr.has, sizeof keep_has);
+    rr_keep_state({EV_RECORDER, REC_CPU_FALLBACK, 1 + VENDOR_CPU, "why"});
+    rr_keep_state({EV_RECORDER, REC_STARTED, VENDOR_CPU | 0x100, "libx264"});
+    T(g_rr.has[REC_CPU_FALLBACK]);
+    rr_keep_state({EV_RECORDER, REC_STARTED, VENDOR_NVENC, "h264_nvenc"});
+    T(g_rr.has[REC_STARTED] && !g_rr.has[REC_CPU_FALLBACK]);
+    memcpy(g_rr.has, keep_has, sizeof keep_has);
+
     // The reason: the step that failed, else FFmpeg's newest error line, one that starts with "Error" first
     Capture *r = new Capture();
     cap_line(r, "[h264_nvenc @ 0000019a94d61680] OpenEncodeSessionEx failed: out of memory (10): (no details)");
