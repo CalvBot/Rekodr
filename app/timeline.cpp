@@ -4298,7 +4298,7 @@ static void tl_menu_rename(const LibItem &it, bool display_name)
             if (!row.listed || row.it.key != it.key) continue;
             g_app.timeline.save_tab = (u8)k;
             str_set(g_tl_ren_path, row.path);
-            str_set(g_tl_ren_buf, display_name ? it.display_name : row.name);
+            str_set(g_tl_ren_buf, display_name ? it.display_name : lib_own_name(row.it));
             g_tl_ren_display = display_name;
             g_tl_ren_focus = true;
             return;
@@ -4643,12 +4643,12 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
         ImGui::InvisibleButton("##name", ImVec2(nw > 1 ? nw : 1, lh));
         if (row.listed && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             str_set(g_tl_ren_path, row.path);
-            str_set(g_tl_ren_buf, row.name);
+            str_set(g_tl_ren_buf, lib_own_name(row.it));
             g_tl_ren_display = false;
             g_tl_ren_focus = true;
         }
         ImGui::PushFont(g_font_bold);
-        text_clipped(dl, ImVec2(nx, ny), nw, col32(COL_TEXT), row.name);
+        text_clipped(dl, ImVec2(nx, ny), nw, col32(COL_TEXT), row.listed ? lib_own_name(row.it) : row.name);
         ImGui::PopFont();
     }
     char when[48], size[24], line[96];

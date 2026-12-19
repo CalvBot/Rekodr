@@ -300,13 +300,17 @@ static int lib_item_newer(const void *a, const void *b)
 }
 
 // A file renamed in the app gets its new name in a list (under g_lib.lock): from[] to to[], matched by key and kind.
+// A clip's display name goes with it, also where the list has the new file name with the old note.
 static void lib_apply_renames(LibItem *items, i32 n)
 {
     for (i32 r = 0; r < g_lib.renamed_count; r++) {
         const auto &rn = g_lib.renamed[r];
         for (i32 i = 0; i < n; i++)
-            if (items[i].key == rn.key && items[i].kind == rn.kind && !items[i].dir && !strcmp(items[i].name, rn.from))
+            if (items[i].key == rn.key && items[i].kind == rn.kind && !items[i].dir &&
+                (!strcmp(items[i].name, rn.from) || !strcmp(items[i].name, rn.to))) {
                 str_set(items[i].name, rn.to);
+                if (rn.kind != LIB_SESSIONS) items[i].display_name[0] = 0;
+            }
     }
 }
 
@@ -345,7 +349,7 @@ struct GameOverride {
 static GameOverride g_game_overrides[LIB_MAX_ITEMS];
 static i32          g_game_override_count;
 
-// Sessions' display names, "name = " in their files, read as the games are.
+// Display names, "name = " in the clips' and sessions' files, read as the games are.
 struct NameNote {
     u64  key;
     char text[128];
@@ -353,15 +357,21 @@ struct NameNote {
 static NameNote g_names[LIB_MAX_ITEMS];
 static i32         g_name_count;
 
-// A session's display name (clips go by their file names)
+// The display name in an item's file. A session's is typed in its menu; a clip's shows until the clip is renamed.
 static void lib_set_display_name(LibItem *it)
 {
-    if (it->kind != LIB_SESSIONS) return;
     for (i32 i = 0; i < g_name_count; i++)
         if (g_names[i].key == it->key) {
             str_set(it->display_name, g_names[i].text);
             return;
         }
+}
+
+// The name a clip goes by, which its rename starts from: its display name, else its file name. A session's is its
+// file name, as its display name is typed apart.
+static const char *lib_own_name(const LibItem &it)
+{
+    return it.kind != LIB_SESSIONS && it.display_name[0] ? it.display_name : it.name;
 }
 
 // Comments on clips and sessions, "comment = " in their files (clipfile.cpp). Kept here by key for the UI thread,
@@ -2473,7 +2483,8 @@ static void lib_refilter()
         // The list on the left picks by folder or by game, whichever it shows.
         if (by_folder ? in_folder >= 0 && !(fm >> in_folder & 1) : lib.game[0] && strcmp(lib.game, g)) continue;
         if (g_lib_from != LIB_FROM_ALL && (it.dir != 0) != (g_lib_from == LIB_FROM_OTHERS)) continue;
-        if (!lib_name_matches(it.name, it.kind == LIB_SESSIONS, lib.search) && !lib_matches(g, lib.search) &&
+        if (!lib_name_matches(it.name, it.kind == LIB_SESSIONS, lib.search) &&
+            !lib_matches(it.display_name, lib.search) && !lib_matches(g, lib.search) &&
             !lib_matches(lib_comment(it.key), lib.search) &&
             !lib_tags_match(lib_tags(it.key), lib.search))
             continue;
@@ -5554,6 +5565,7 @@ static void lib_item_renamed(const LibItem &it, const char *name)
     lib_apply_renames(g_lib.items, g_lib.item_count);
     lib_apply_renames(lib.items, lib.item_count);
     ReleaseSRWLockExclusive(&g_lib.lock);
+    if (it.kind != LIB_SESSIONS && lib.playing.key == it.key) lib.playing.display_name[0] = 0;
     lib_refilter();
 }
 
@@ -5572,6 +5584,16 @@ static bool lib_move_held(const Path &from, const Path &to, DWORD *err)
     return false;
 }
 
+// Takes a renamed clip's display name out of its file, so the name just typed is its only one
+static void lib_rename_drop_name(const LibItem &it)
+{
+    if (it.kind == LIB_SESSIONS || !it.display_name[0]) return;
+    const char *none = "";
+    InterlockedIncrement(&g_lib_note_writes);
+    if (!clipfile_set(lib_edit_path(it), "name", &none, 0))
+        lib_message(true, "Couldn't take the old name off %s", it.name);
+}
+
 // Renames lib.target to what's in lib.rename_buf, with its edit. True when done (renamed, or the name didn't
 // change); false with lib.rename_error set when it can't be: then every file keeps its old name.
 static bool lib_rename_apply()
@@ -5588,9 +5610,16 @@ static bool lib_rename_apply()
     str_set(cleaned, t);
     clean_name(cleaned);
     if (!*t) str_set(lib.rename_error, "The name can't be empty");
+    else if (!strcmp(t, lib_own_name(lib.target))) return true;
     else if (strcmp(cleaned, t)) str_set(lib.rename_error, "A name can't hold < > : \" / \\ | ? * or end in a dot");
-    else if (!strcmp(t, lib.target.name)) return true;
-    else {
+    else if (!strcmp(t, lib.target.name)) { // a clip goes by its file name from now on
+        Path path = lib_item_path(lib.target);
+        lib_rename_drop_name(lib.target);
+        r2_retitle(path.s, path.s, t);
+        lib_item_renamed(lib.target, t);
+        library_rescan();
+        return true;
+    } else {
         LibItem renamed = lib.target;
         str_set(renamed.name, t);
         Path from = lib_item_path(lib.target), to = lib_item_path(renamed);
@@ -5639,7 +5668,9 @@ static bool lib_rename_apply()
                 player_open(&lib.player, pairs[played][moved[played] ? 1 : 0], at, playing);
             }
             if (clip_new) {
-                r2_retitle(from.s, to.s, lib.target.display_name[0] ? lib.target.display_name : t);
+                lib_rename_drop_name(renamed);
+                bool named = lib.target.kind == LIB_SESSIONS && lib.target.display_name[0];
+                r2_retitle(from.s, to.s, named ? lib.target.display_name : t);
                 saved_renamed(from.s, to.s);
                 projects_media_moved(from, to);
                 if (lib.target.kind == LIB_SESSIONS) {
@@ -5666,7 +5697,7 @@ static bool lib_rename_apply()
     return false;
 }
 
-// Starts editing a card's name where it's shown: its file name, or a session's display name. Another app's clip
+// Starts editing a card's name where it's shown: the name it goes by, or a session's display name. Another app's clip
 // keeps its file name, so it isn't renamed.
 static void lib_rename_start(const LibItem &it, bool display_name)
 {
@@ -5674,7 +5705,7 @@ static void lib_rename_start(const LibItem &it, bool display_name)
     if (it.dir) return;
     lib.target = it;
     lib.rename_display_name = display_name;
-    str_set(lib.rename_buf, display_name ? it.display_name : it.name);
+    str_set(lib.rename_buf, display_name ? it.display_name : lib_own_name(it));
     lib.rename_error[0] = 0;
     lib.rename_key = it.key;
     lib.rename_focus = true;
@@ -5813,7 +5844,8 @@ static void delete_modal()
     if (!kit_dialog_begin("Delete")) return;
     static char note[256];
     if (ImGui::IsWindowAppearing()) lib_delete_note(&lib.target.key, 1, note, sizeof note);
-    i32 b = kit_confirm("Delete?", lib.target.name, note[0] ? note : 0, 0, 0, false, ICON_DELETE "  Delete", KIT_DANGER);
+    i32 b = kit_confirm("Delete?", lib_own_name(lib.target), note[0] ? note : 0, 0, 0, false, ICON_DELETE "  Delete",
+                        KIT_DANGER);
     bool cancel = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape);
     if (b == 1) {
         bool undo = false;
@@ -6855,7 +6887,9 @@ static bool lib_player_title(f32 tx, f32 ty, f32 tw)
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImGui::PushFont(g_font_big);
     char shown[300];
-    lib_shown_name(lib.playing.name, lib.playing.kind == LIB_SESSIONS, shown, sizeof shown);
+    const char *own = lib_own_name(lib.playing);
+    if (own != lib.playing.name) str_set(shown, own);
+    else lib_shown_name(own, lib.playing.kind == LIB_SESSIONS, shown, sizeof shown);
     bool editing = g_lib_title_edit && lib.rename_key == lib.playing.key;
     if (editing) {
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kit_px(4), kit_px(1)));
@@ -6913,7 +6947,7 @@ static void lib_player_line(f32 tx, f32 tw, f32 my, bool editing)
     fmt_size(lib.playing.size, size, sizeof size);
     bool err = editing && lib.rename_error[0];
     if (err) str_set(line, lib.rename_error);
-    else if (lib_name_dated(lib.playing.name, lib.playing.kind == LIB_SESSIONS))
+    else if (lib_name_dated(lib_own_name(lib.playing), lib.playing.kind == LIB_SESSIONS))
         snprintf(line, sizeof line, "%s  -  %s", lib.playing.info.game, size);
     else snprintf(line, sizeof line, "%s  -  %s  -  %s", lib.playing.info.game, when, size);
     ImGui::PushFont(g_font_small);

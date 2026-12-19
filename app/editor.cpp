@@ -723,12 +723,19 @@ static void ed_share_touch(const wchar_t *path)
 
 static MediaInfo ed_share_info();
 
+// What a link of the clip is called: the name typed for it, else the one the clip goes by
+static const char *ed_link_title()
+{
+    const Editor &ed = g_app.editor;
+    return ed.out_name[0] && strcmp(ed.out_name, ed.item.name) ? ed.out_name : lib_own_name(ed.item);
+}
+
 // The clip being left was edited: a bucket link of it that plays gets the new cut (share_update_link).
 static void ed_update_link()
 {
     Editor &ed = g_app.editor;
     if (!ed.open || !ed.item.name[0] || !memcmp(&ed.at_open, &ed.edit, sizeof ed.edit)) return;
-    const char *title = ed.out_name[0] ? ed.out_name : ed.item.name;
+    const char *title = ed_link_title();
     if (share_update_link(ed.path.s, ed_share_info(), &ed.edit, title, ed.item.info.game, ed.item.key))
         log_line("editor: %s was edited: its link gets the new cut", ed.item.name);
 }
@@ -1124,7 +1131,7 @@ static void ed_share(ShareKind kind, const char *host)
     Editor &ed = g_app.editor;
     if (!lib_shares(ed.item)) return;
     ed_save_record();
-    const char *title = ed.out_name[0] ? ed.out_name : ed.item.name;
+    const char *title = ed_link_title();
     ed.share_job = share_start(kind, ed.path.s, ed_share_info(), &ed.edit, title, ed.item.info.game, ed.item.key, host,
                                false, "editor");
     ed.result_path[0] = ed.result_url[0] = 0;
@@ -1171,7 +1178,7 @@ static void ed_too_big_pick(u8 pick, const ShareTooBig &t)
         lower = ed.edit;
         lower.height = t.lower_h;
         ed_save_record();
-        const char *title = ed.out_name[0] ? ed.out_name : ed.item.name;
+        const char *title = ed_link_title();
         ed.share_job = share_start(SHARE_AS_IS, ed.path.s, ed_share_info(), &lower, title, ed.item.info.game,
                                    ed.item.key, 0, false, "editor");
         if (!ed.share_job) {
@@ -4133,7 +4140,7 @@ static void screen_editor()
     f32 tx = h0.x + fh + kit_px(14), tw = avail.x - (tx - h0.x) - mode_w - kit_px(14);
     f32 ty = h0.y + (head_h - g_font_big->FontSize - g_font_small->FontSize - kit_px(4)) / 2;
     ImGui::PushFont(g_font_big);
-    text_clipped(dl, ImVec2(tx, ty), tw, col32(COL_TEXT), ed.item.name);
+    text_clipped(dl, ImVec2(tx, ty), tw, col32(COL_TEXT), lib_own_name(ed.item));
     ImGui::PopFont();
     char when[48], sub[160];
     fmt_when(ed.item.mtime_us, when, sizeof when);

@@ -12914,7 +12914,8 @@ TEST(test_lib_names)
     clip.kind = LIB_CLIPS, session.kind = LIB_SESSIONS;
     lib_set_display_name(&clip);
     lib_set_display_name(&session);
-    T(!clip.display_name[0] && !strcmp(session.display_name, "Grand final"));
+    T(!strcmp(clip.display_name, "Grand final") && !strcmp(session.display_name, "Grand final"));
+    clip.display_name[0] = 0;
     u64 key = lib.rename_key;
     lib.rename_key = 0;
     clip.dir = 1;
@@ -12927,6 +12928,107 @@ TEST(test_lib_names)
     lib.rename_key = key;
     g_names[0] = note;
     g_name_count = count;
+}
+
+// A clip whose file holds a display name goes by it wherever its name shows, and search finds it; a rename starts
+// from it and replaces it for good, in lists from scans before the rename too.
+TEST(test_clip_display_name)
+{
+    Library &lib = g_app.library;
+    Config &cfg = g_app.config;
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    Path keep_save = cfg.save_dir;
+    LibItem keep_target = lib.target;
+    u64 keep_key = lib.rename_key;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-names-%lu", temp, GetCurrentProcessId());
+    cfg.save_dir = path_join(g_app.paths.config_dir, L"save");
+    static LibItem items[2], before[2];
+    for (i32 i = 0; i < 2; i++) {
+        items[i] = {};
+        items[i].kind = LIB_CLIPS;
+        items[i].year = 2026;
+        items[i].key = 0x51 + i;
+        str_set(items[i].name, i ? "Rust 13-21 12-11-2026" : "Rust 13-20 12-11-2026");
+        str_set(items[i].ext, ".mp4");
+        Path p = lib_item_path(items[i]), dir = p;
+        *wcsrchr(dir.s, L'\\') = 0;
+        SHCreateDirectoryExW(0, dir.s, 0);
+        put_file(p, "v");
+    }
+    SHCreateDirectoryExW(0, save_data_dir(cfg.save_dir).s, 0);
+    Path file = lib_edit_path(items[0]);
+    put_file(file, "match = 51\nname = Ace: round 1\ncomment = kept\n");
+    auto scan = [&] {
+        lib_notes_scan(cfg.save_dir, items, 2, 0);
+        for (LibItem &it : items) it.display_name[0] = 0, lib_set_display_name(&it);
+    };
+    scan();
+    T(!strcmp(lib_own_name(items[0]), "Ace: round 1") && !items[1].display_name[0]);
+    T(!strcmp(lib_own_name(items[1]), items[1].name)); // a clip without one goes by its file name
+    memcpy(before, items, sizeof before);
+    memcpy(lib.items, items, sizeof items);
+    memcpy(g_lib.items, items, sizeof items);
+    lib.item_count = g_lib.item_count = 2;
+    g_lib.renamed_count = 0;
+
+    // Search finds the clip by that name
+    LibView keep_view = lib.view;
+    lib.view = LIB_CLIPS;
+    str_set(lib.search, "ace: round");
+    lib_refilter();
+    T(lib.shown_count == 1 && lib.items[lib.shown[0]].key == 0x51);
+    lib.search[0] = 0;
+
+    // Rename starts from that name; leaving it changes nothing, though no file could be called so
+    lib_rename_start(lib.items[0]);
+    T(!strcmp(lib.rename_buf, "Ace: round 1") && lib_rename_apply());
+    T(path_exists(lib_item_path(before[0]).s) && !strcmp(lib.items[0].display_name, "Ace: round 1"));
+
+    // A new name is the file's and the only one, whichever scan listed the clip
+    bool queued = g_lib.scan_queued, scanning = lib.scanning;
+    g_lib.scan_queued = true; // as if one waits already: none is started
+    str_set(lib.rename_buf, "Better name");
+    T(lib_rename_apply());
+    T(!strcmp(lib.items[0].name, "Better name") && !lib.items[0].display_name[0]);
+    T(path_exists(lib_item_path(lib.items[0]).s) && !path_exists(lib_item_path(before[0]).s));
+    lib_publish(before, 2); // a scan from before the rename
+    T(!strcmp(g_lib.items[0].name, "Better name") && !g_lib.items[0].display_name[0]);
+    str_set(before[0].name, "Better name"); // one that listed the new file name but had read the old note
+    lib_publish(before, 2);
+    T(!g_lib.items[0].display_name[0] && !strcmp(g_lib.items[1].name, items[1].name));
+    memcpy(items, lib.items, sizeof items);
+    scan(); // and the next one
+    static ClipNotes c;
+    clipfile_read(lib_edit_path(items[0]), &c);
+    T(!items[0].display_name[0] && c.there && !c.name[0] && !strcmp(c.comment, "kept"));
+
+    // The file's own name typed takes the display name off too
+    const char *v = "Ace round";
+    T(clipfile_set(lib_edit_path(items[0]), "name", &v, 1));
+    scan();
+    memcpy(lib.items, items, sizeof items);
+    lib_rename_start(lib.items[0]);
+    T(!strcmp(lib.rename_buf, "Ace round"));
+    str_set(lib.rename_buf, "Better name");
+    T(lib_rename_apply() && !lib.items[0].display_name[0]);
+    clipfile_read(lib_edit_path(items[0]), &c);
+    T(!c.name[0] && path_exists(lib_item_path(items[0]).s));
+
+    g_lib.scan_queued = queued, lib.scanning = scanning;
+    g_lib.renamed_count = 0;
+    lib.item_count = g_lib.item_count = 0;
+    g_game_override_count = g_name_count = 0;
+    lib.view = keep_view;
+    lib_refilter();
+    lib.target = keep_target;
+    lib.rename_key = keep_key;
+    lib.rename_buf[0] = 0;
+    Path home = g_app.paths.config_dir;
+    cfg.save_dir = keep_save;
+    g_app.paths = keep;
+    T(remove_tree(home));
 }
 
 TEST(test_lib_side_files)
