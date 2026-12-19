@@ -21554,7 +21554,8 @@ TEST(test_uninstall_parts)
 // A settings reset (Options' Reset all settings, uninstall's Also remove my settings) deletes the settings, sign-ins
 // and caches, and keeps the library: sessions.txt as it was, every session's buffer folder with its footage, and the
 // files of names, games, folders, markers, comments and shares. Here the buffer is inside the settings folder.
-// Options' reset keeps the privacy choices in kept.txt, which the next first run takes; uninstall's deletes it.
+// Options' reset keeps the privacy choices and the save folder in kept.txt, which the next first run takes;
+// uninstall's deletes it.
 TEST(test_settings_reset)
 {
     wchar_t temp[MAX_PATH];
@@ -21643,6 +21644,23 @@ TEST(test_settings_reset)
     back = c; // not = {}: a second Config made on the stack overflows it
     back.send_stats = true, back.send_crashes = false;
     T(config_kept_read(&back, paths, false) && !back.send_stats && back.send_crashes && here(kept));
+    // The first run after it: the save folder is the one it was, with the buffer in it
+    static Config first;
+    config_first_run(&first, paths);
+    T(!wcscmp(first.save_dir.s, c.save_dir.s) && !wcscmp(first.buffer_dir.s, path_join(c.save_dir, L"buffer").s));
+    T(!first.send_stats && first.send_crashes && !here(kept));
+    // One on a drive that isn't there (and with a long name) is kept too; the buffer waits for it in the fallback folder
+    static Config away;
+    away = c;
+    wcscpy_s(away.save_dir.s, L"?:\\");
+    for (i32 i = 0; i < 100; i++) wcscat_s(away.save_dir.s, L"\u00e9");
+    T(config_kept_write(away, paths));
+    config_first_run(&first, paths);
+    T(!wcscmp(first.save_dir.s, away.save_dir.s) && first.buffer_gb > 0);
+    auto gone = [](const Path &p) { return p.s[0] != L'?'; };
+    T(config_buffer_follow(&first, config_default_buffer_dir(paths), gone) && first.save_dir.s[0] == L'?' &&
+      !wcscmp(first.buffer_want.s, path_join(away.save_dir, L"buffer").s));
+    T(config_kept_write(c, paths));
     back.send_stats = true, back.send_crashes = false;
     T(config_kept_read(&back, paths, true) && !back.send_stats && back.send_crashes && !here(kept));
     T(!config_kept_read(&back, paths, true));

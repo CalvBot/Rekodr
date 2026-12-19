@@ -869,13 +869,14 @@ static bool config_buffer_size_for_drive(Config *c, const Path &dir)
 
 static bool config_kept_read(Config *c, const Paths &paths, bool take);
 
-// The first settings, when there's no settings.txt yet: the defaults with the privacy choices a reset kept, the
-// buffer sized to the free space on its drive, and the installed FIRST_APPS sorted. The caller saves them.
+// The first settings, when there's no settings.txt yet: the defaults with what a reset kept, the buffer
+// sized to the free space on its drive (the fallback folder's while that one is missing), and the installed FIRST_APPS
+// sorted. The caller saves them.
 static void config_first_run(Config *c, const Paths &paths)
 {
     config_defaults(c, paths);
     config_kept_read(c, paths, true);
-    config_buffer_size_for_drive(c, c->buffer_dir);
+    if (!config_buffer_size_for_drive(c, c->buffer_dir)) config_buffer_size_for_drive(c, config_default_buffer_dir(paths));
     config_first_apps(c, first_app_installed);
 }
 
@@ -1656,10 +1657,10 @@ static bool config_load(Config *c, const Paths &paths)
     return true;
 }
 
-// The privacy choices (the setup's Help development page) aren't settings, so Reset all settings keeps them:
-// settings_reset (install.cpp) writes them to kept.txt in the settings folder, and the first run after it takes them
-// from there. Uninstall's Also remove my settings deletes kept.txt with the rest.
-static const char *const KEPT_KEYS[] = {"send_stats", "send_crashes"};
+// What Reset all settings keeps: the privacy choices (the setup's Help development page) and the save folder, where
+// the library is. settings_reset (install.cpp) writes them to kept.txt in the settings folder, and the first run after
+// it takes them from there. Uninstall's Also remove my settings deletes kept.txt with the rest.
+static const char *const KEPT_KEYS[] = {"send_stats", "send_crashes", "save_dir"};
 
 static Path config_kept_path(const Paths &paths)
 {
@@ -1673,16 +1674,20 @@ static bool config_kept_write(const Config &c, const Paths &paths)
     if (!f) return false;
     fprintf(f, "send_stats = %s\nsend_crashes = %s\n", c.send_stats ? "true" : "false",
             c.send_crashes ? "true" : "false");
+    char save[MAX_PATH * 3];
+    wide_to_utf8(c.save_dir.s, save, sizeof save);
+    if (save[0]) fprintf(f, "save_dir = %s\n", save);
     return file_new_done(f, file);
 }
 
-// Sets c's privacy choices from kept.txt, if there is one, and with `take` deletes it. Returns whether there was.
+// Sets c's privacy choices and save folder from kept.txt, if there is one, with the buffer in that folder, and with
+// `take` deletes the file. Returns whether there was one.
 static bool config_kept_read(Config *c, const Paths &paths, bool take)
 {
     Path p = config_kept_path(paths);
     FILE *f = _wfopen(p.s, L"rb");
     if (!f) return false;
-    char line[256];
+    char line[MAX_PATH * 3 + 32];
     while (fgets(line, sizeof line, f)) {
         char *eq = strchr(line, '=');
         if (!eq) continue;
@@ -1692,6 +1697,7 @@ static bool config_kept_read(Config *c, const Paths &paths, bool take)
             if (!strcmp(key, k)) config_set(c, key, value);
     }
     fclose(f);
+    c->buffer_dir = config_buffer_in(c->save_dir, paths);
     if (take) delete_file(p.s);
     return true;
 }
