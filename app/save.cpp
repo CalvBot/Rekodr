@@ -2027,7 +2027,6 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         if (enc && copy)
             edit_encoder(o, plan.vendor, plan.video_kbps, req.edit.fast || (req.kind == SAVE_SHARE && plan.limit > 0));
         else if (enc) edit_encoder(o, w->cfg.vendor, 0);
-        else if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
         // The video as recorded (copied, or cut on the frame) is put back on its frames: the buffer's segments keep
         // milliseconds. A Share's copy, whose graph changes no rate, keeps its frames' times.
         if (!copy) o->fps = save_fps(w, first, end);

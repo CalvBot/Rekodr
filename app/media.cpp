@@ -67,7 +67,6 @@ struct MediaOut {
     i32  rate;          // sound: the sample rate to encode at, 0 = as the graph gives it
     char title[96];     // the stream's title and handler name, or empty
     bool is_default;    // its disposition: default, or none
-    char tag[8];        // a codec tag ("hvc1"), or empty
     f32  key_secs;      // video: a keyframe at least this often, from the stream's frame rate (60 when unknown);
                         // 0 = the encoder's own interval
     i32  fps;           // video: the frame rate the encoder is told, which its stream header carries, and its time
@@ -1383,9 +1382,6 @@ static bool media_open_input(MediaRun *r, i32 i)
     return true;
 }
 
-// The stream's codec tag from four letters ("hvc1").
-static u32 media_tag(const char *t) { return t[0] | t[1] << 8 | t[2] << 16 | (u32)t[3] << 24; }
-
 static void media_copy_chapters(MediaRun *r)
 {
     MediaJob *j = r->job;
@@ -1439,7 +1435,9 @@ static bool media_setup_outputs(MediaRun *r, char *graph_inputs)
         }
         AVStream *ist = r->in[in].fmt->streams[s];
         if (avcodec_parameters_copy(os.st->codecpar, ist->codecpar) < 0) { media_fail(r, "out of memory"); return false; }
-        os.st->codecpar->codec_tag = o.tag[0] ? media_tag(o.tag) : 0;
+        // HEVC in an MP4 is tagged hvc1: Apple and browser players don't take the muxer's own choice, hev1
+        bool hvc1 = ist->codecpar->codec_id == AV_CODEC_ID_HEVC && !strcmp(j->out_format, "mp4");
+        os.st->codecpar->codec_tag = hvc1 ? MKTAG('h', 'v', 'c', '1') : 0;
         // A video copy with its frame rate given is put on its frames: the buffer's Matroska segments keep
         // milliseconds, which leave a 120 fps video's frames 8 and 9 ms by turns, and an MP4 then reads as a
         // variable frame rate. Each timestamp rounds to the frame it is, exactly below 1000 fps.
