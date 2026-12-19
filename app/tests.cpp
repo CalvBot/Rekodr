@@ -17302,7 +17302,7 @@ TEST(test_markers_held_file)
         free(now);
         return same;
     };
-    Marker got[8];
+    static Marker got[8];
 
     // The recorder: a new marker, one changed, and a change to one that is only in the file
     g_markers_tell = 0;
@@ -17335,8 +17335,11 @@ TEST(test_markers_held_file)
     T(GetTickCount64() - t < 5000 && g_markers.unread);
     CloseHandle(held);
     T(whole(two));
-    markers_retry(200);
-    T(!g_markers.unread && !whole(two));
+    g_markers.try_ms = 0;
+    T(markers_add(T0 + 6000000, 0, "after") != 0); // the first write once the file is free: it has them all
+    T(!g_markers.unread);
+    fresh();
+    T(markers_in(T0, T0 + 9000000, got, 8) == 4 && !strcmp(got[0].note, "first") && !strcmp(got[2].note, "late"));
 
     // Main: the list stays when the file, written since, can't be read, and follows it when it can
     g_markers_tell = [](const char *) {};
