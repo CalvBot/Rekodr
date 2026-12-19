@@ -3329,11 +3329,10 @@ static void options_recording()
     char enc_preview[96];
     if (enc == 0) snprintf(enc_preview, sizeof enc_preview, "Automatic - %s", notes[0]);
     else snprintf(enc_preview, sizeof enc_preview, "%s", items[enc]);
-    char status[320];
+    char status[400];
     if (rec.paused) snprintf(status, sizeof status, "Off");
     else if (keep_waiting()) snprintf(status, sizeof status, "Waiting for a game");
-    else if (rec.recording && rec.cpu_fallback.s[0])
-        snprintf(status, sizeof status, "Encoder changed this run: %s", rec.cpu_fallback.s);
+    else if (rec.recording && rec.cpu_fallback.s[0]) recorder_fallback_text(rec, status, sizeof status);
     else if (rec.recording) snprintf(status, sizeof status, "Recording with %s", rec.encoder_used.s);
     else if (starts_with(rec.last_error.s, "Disk full")) snprintf(status, sizeof status, "%s", rec.last_error.s);
     else if (rec.last_error.s[0]) snprintf(status, sizeof status, "Not recording: %s", rec.last_error.s);

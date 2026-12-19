@@ -12313,6 +12313,21 @@ TEST(test_gpu_fallback)
     T(!rec_gpu_failed(&n, true, true, 8ull * 3600 * 1000, false) && n == 0);
     T(!rec_gpu_failed(&n, false, true, 1080, false) && n == 0);
 
+    // What the player reads: a restart is named only when it tries the encoder again
+    static Recorder rec;
+    char text[400];
+    str_set(rec.cpu_fallback.s, "h264_nvenc failed 3 times (no device); recording with libx264");
+    rec.cpu_fallback_to = 1 + VENDOR_CPU;
+    recorder_fallback_text(rec, text, sizeof text);
+    T(starts_with(text, "The graphics card failed, so the processor records now: restart Rekodr"));
+    T(strstr(text, "(h264_nvenc failed 3 times (no device); recording with libx264)"));
+    rec.cpu_fallback_to = 1 + VENDOR_AMF;
+    recorder_fallback_text(rec, text, sizeof text);
+    T(strstr(text, "restart Rekodr") && !strstr(text, "processor"));
+    rec.cpu_fallback_to = 0;
+    recorder_fallback_text(rec, text, sizeof text);
+    T(!strstr(text, "restart"));
+
     // The reason: the step that failed, else FFmpeg's newest error line, one that starts with "Error" first
     Capture *r = new Capture();
     cap_line(r, "[h264_nvenc @ 0000019a94d61680] OpenEncodeSessionEx failed: out of memory (10): (no details)");

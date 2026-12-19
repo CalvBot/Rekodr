@@ -36,6 +36,7 @@ enum RecEvent : i64 {
                       // folder by its short name (rec_buffer_here)
     REC_STRAIN,       // text: the encoder can't keep up, with a tip; empty when it can again
     REC_PACE,         // text: a 10 s window while a game is played, "wall_ms|video_ms|frames|drops|late" (quality.cpp)
+    // b: Recorder.cpu_fallback_to
     REC_CPU_FALLBACK, // text: an encoder gave way (it kept failing, or the forced one failed its test): why, and
                       // the one used now
     REC_CAPTURE_FALLBACK, // text: Automatic capture moved to Desktop Duplication (Graphics Capture didn't start twice,
@@ -2403,11 +2404,12 @@ static DWORD WINAPI recorder_thread(void *)
         if (gave_way && vendor >= 0 && strcmp(forced_said, s.encoder.s)) {
             str_set(forced_said, s.encoder.s);
             char why[200];
+            bool kept = (failed & (1 << vendor_parse(s.encoder.s))) != 0;
             snprintf(why, sizeof why, "the encoder set in Options (%s) %s; recording with %s", s.encoder.s,
-                     failed & (1 << vendor_parse(s.encoder.s)) ? "kept failing" : "failed its test encode",
+                     kept ? "kept failing" : "failed its test encode",
                      encoder_name(vendor, s.codec.s));
             log_line("recorder: %s", why);
-            rec_post(REC_CPU_FALLBACK, 0, why);
+            rec_post(REC_CPU_FALLBACK, kept ? 1 + vendor : 0, why);
         } else if (!gave_way) {
             forced_said[0] = 0;
         }
@@ -2531,8 +2533,11 @@ static DWORD WINAPI recorder_thread(void *)
                 generation = now.generation;
                 // A detection retry can find a GPU whose driver wasn't ready at start, which also lands here.
                 u8 works2 = now.s.gpu > 0 ? works_on_gpu(now.s.gpu - 1, now.s.codec.s) : now.works;
-                u8 failed2 = !strcmp(failed_for.s, now.s.encoder.s) ? failed : 0;
-                i32 v2 = now.s.test_source && !test_gpu("") ? VENDOR_CPU : pick_vendor(now.s, works2, failed2);
+                if (failed && strcmp(failed_for.s, now.s.encoder.s)) { // another one picked: all are tried again
+                    failed = 0;
+                    gpu_fails = 0;
+                }
+                i32 v2 = now.s.test_source && !test_gpu("") ? VENDOR_CPU : pick_vendor(now.s, works2, failed);
                 RecSettings ns = now.s;
                 u64 nfront;
                 i32 np = window_plan(ns, &nfront);
@@ -2851,7 +2856,7 @@ static DWORD WINAPI recorder_thread(void *)
                          rec_why(*cap), encoder_name(next, s.codec.s));
                 log_line("recorder: the GPU encoder %s%s", why,
                          next == VENDOR_CPU ? " on the CPU, which costs game frames" : "");
-                rec_post(REC_CPU_FALLBACK, 0, why);
+                rec_post(REC_CPU_FALLBACK, 1 + next, why);
             }
             backoff = 2000;
         }
@@ -2905,5 +2910,6 @@ static void recorder_settings_changed();
 static void recorder_config_changed();
 static void recorder_hotkeys(bool on);
 static void recorder_stepdown_reset();
+static void recorder_fallback_text(const Recorder &r, char *out, i32 cap);
 static void recorder_on_event(const Event &e);
 static bool rec_captures();

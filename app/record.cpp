@@ -2070,6 +2070,18 @@ static void recorder_fallback_toast(const char *line)
     toast_notice("Recording switched to a backup", line, true);
 }
 
+// Why another encoder records than the one set, for Options > Recording and the top bar's chip
+static void recorder_fallback_text(const Recorder &r, char *out, i32 cap)
+{
+    if (r.cpu_fallback_to == 1 + VENDOR_CPU)
+        snprintf(out, cap, "The graphics card failed, so the processor records now: restart Rekodr to try the card "
+                 "again (%s)", r.cpu_fallback.s);
+    else if (r.cpu_fallback_to)
+        snprintf(out, cap, "The encoder failed, so another one records now: restart Rekodr to try it again (%s)",
+                 r.cpu_fallback.s);
+    else snprintf(out, cap, "Encoder changed this run: %s", r.cpu_fallback.s);
+}
+
 static void recorder_on_event(const Event &e)
 {
     Recorder &r = g_app.recorder;
@@ -2126,9 +2138,12 @@ static void recorder_on_event(const Event &e)
     case REC_FITTED: str_set(r.fitted.s, e.text); break;
     case REC_CPU_FALLBACK:
         str_set(r.cpu_fallback.s, e.text[0] ? e.text : "no reason given");
+        r.cpu_fallback_to = (i32)e.b;
         r.cpu_chip = true;
         gpu_report_fallback(r.cpu_fallback.s);
-        recorder_fallback_toast("The encoder set in Options failed: see Options > Recording");
+        recorder_fallback_toast(!e.b ? "The encoder set in Options failed: see Options > Recording"
+                                : e.b == 1 + VENDOR_CPU ? "The graphics card failed: restart Rekodr to try it again"
+                                                        : "The encoder failed: restart Rekodr to try it again");
         break;
     case REC_CAPTURE_FALLBACK:
         str_set(r.capture_fallback.s, e.text);

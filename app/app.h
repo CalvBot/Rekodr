@@ -551,6 +551,8 @@ struct Recorder {
     Str256 strain;             // recording, but the PC can't keep up (with a tip); empty while it can
     Str256 cpu_fallback;       // an encoder gave way this run (kept failing, or forced and failed its test): why, and
                                // the one used now; shown by the encoder setting until a run starts as set again
+    i32    cpu_fallback_to;    // 1 + the vendor used now when the one before kept failing, which a restart of Rekodr
+                               // tries again; 0 when the one set in Options failed its test encode
     bool   cpu_chip;           // the top-bar chip for it, until the player opens or dismisses it
     Str256 capture_fallback;   // Automatic capture moved to Desktop Duplication this run: why; empty = it didn't
     Str64  fitted;             // the size recorded when the encoder can't take the one asked for, "4096x1152"; empty

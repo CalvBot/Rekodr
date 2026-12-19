@@ -3158,9 +3158,9 @@ static void top_bar(f32 h)
         bool open = ImGui::InvisibleButton("##cpufallback", ImVec2(cw, ch), ImGuiButtonFlags_MouseButtonLeft |
                                                                          ImGuiButtonFlags_MouseButtonRight);
         bool hot = ImGui::IsItemHovered();
-        char tip[400];
-        snprintf(tip, sizeof tip, "Recording moved to another encoder: %s. Click for the encoder setting; right-click "
-                 "to dismiss.", rec.cpu_fallback.s);
+        char why[400], tip[480];
+        recorder_fallback_text(rec, why, sizeof why);
+        snprintf(tip, sizeof tip, "%s. Click for the encoder setting; right-click to dismiss.", why);
         kit_tip(tip);
         if (open) {
             if (!ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
