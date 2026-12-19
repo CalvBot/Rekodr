@@ -593,26 +593,40 @@ static i64 clock_catch_up(ClockWatch *w)
     return fell;
 }
 
+// For tests: the error a read is to fail with, 0 for none. `path` is the file, or the folder listed; `entry` is 0 for
+// opening it, then counts the listing's entries.
+static DWORD (*g_read_fail)(const wchar_t *path, i32 entry);
+
 // Reads a whole file (up to 64 MB) into memory from malloc, zero-terminated; free() it. Other programs may be
-// writing it. Returns 0 if it can't be read.
-static char *read_file(const wchar_t *path, i64 *size_out)
+// writing it. Returns 0 if it can't be read: *err then says why, 0 when there's no such file.
+static char *read_file(const wchar_t *path, i64 *size_out, DWORD *err = 0)
 {
+    DWORD none;
+    if (!err) err = &none;
     if (size_out) *size_out = 0;
+    *err = g_read_fail ? g_read_fail(path, 0) : 0;
+    if (*err) return 0;
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, 0);
-    if (f == INVALID_HANDLE_VALUE) return 0;
+    if (f == INVALID_HANDLE_VALUE) {
+        *err = GetLastError();
+        if (*err == ERROR_FILE_NOT_FOUND) *err = 0;
+        return 0;
+    }
     LARGE_INTEGER size = {};
     char *buf = 0;
-    if (GetFileSizeEx(f, &size) && size.QuadPart <= (64 << 20)) {
-        buf = (char *)malloc((size_t)size.QuadPart + 1);
-        DWORD got = 0;
-        if (buf && ReadFile(f, buf, (DWORD)size.QuadPart, &got, 0)) {
-            buf[got] = 0;
-            if (size_out) *size_out = got;
-        } else {
-            free(buf);
-            buf = 0;
-        }
+    DWORD got = 0;
+    if (!GetFileSizeEx(f, &size)) {
+        *err = GetLastError();
+    } else if (size.QuadPart > (64 << 20) || !(buf = (char *)malloc((size_t)size.QuadPart + 1))) {
+        *err = ERROR_NOT_ENOUGH_MEMORY;
+    } else if (!ReadFile(f, buf, (DWORD)size.QuadPart, &got, 0)) {
+        *err = GetLastError();
+        free(buf);
+        buf = 0;
+    } else {
+        buf[got] = 0;
+        if (size_out) *size_out = got;
     }
     CloseHandle(f);
     return buf;

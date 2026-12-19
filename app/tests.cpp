@@ -7662,6 +7662,16 @@ TEST(test_sessions_from_031)
     g_app.config = keep_config;
 }
 
+// The read that is to fail (g_read_fail): of this path at this entry, so many times (-1: always)
+static Path t_fail_path;
+static i32 t_fail_entry, t_fail_times;
+static DWORD read_fail_one(const wchar_t *path, i32 entry)
+{
+    if (!t_fail_times || entry != t_fail_entry || _wcsicmp(path, t_fail_path.s)) return 0;
+    if (t_fail_times > 0) t_fail_times--;
+    return ERROR_NETNAME_DELETED;
+}
+
 // Each session keeps the buffer folder its footage is in. Only those in the recorder's folder expire with it; one
 // in another folder goes only when its footage there is gone, and waits while that folder's drive isn't there. A
 // buffer move takes along only the sessions in the folder it moved.
