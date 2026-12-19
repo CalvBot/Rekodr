@@ -3703,7 +3703,10 @@ static void ed_export_tile(f32 size)
     kit_menu_under(a, ImVec2(a.x + size, a.y + size), "export_menu");
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("export_menu")) {
-        f32 w = kit_px(216), isz = kit_px(18);
+        // A menu's width, or more where a label and its icons need it
+        f32 isz = kit_px(18), icons = EXPORT_EDITORS * isz + (EXPORT_EDITORS - 1) * kit_px(4), w = kit_px(216);
+        for (const Row &r : rows)
+            w = ImMax(w, ceilf(kit_px(36) + ImGui::CalcTextSize(r.label).x + kit_px(12) + icons + kit_px(8)));
         kit_menu_caption("EXPORT AS", w);
         for (const Row &r : rows) {
             bool pick = kit_menu_item(ICON_FILE, r.label, false, w);
