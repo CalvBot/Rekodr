@@ -117,6 +117,20 @@ static volatile bool g_dev;
 
 static i64 now_us();
 
+// A link's name in the bucket, "rekodr/<16 random letters and digits>", keeps its first four in the log: whoever has it
+// whole has the clip, also while the link is paused.
+static void log_short_keys(char *msg)
+{
+    for (char *p = msg; (p = strstr(p, "rekodr/")) != 0;) {
+        p += 7;
+        i32 n = 0;
+        while (isalnum((u8)p[n])) n++;
+        if (n != 16) continue;
+        memcpy(p + 4, "...", 3);
+        memmove(p + 7, p + 16, strlen(p + 16) + 1);
+    }
+}
+
 static void log_line(const char *fmt, ...)
 {
     char msg[2048];
@@ -124,6 +138,7 @@ static void log_line(const char *fmt, ...)
     va_start(args, fmt);
     vsnprintf(msg, sizeof msg, fmt, args);
     va_end(args);
+    log_short_keys(msg);
 
     // On the shared clock, in local time, so every role's log lines up
     i64 t100 = now_us() * 10 + 116444736000000000LL;

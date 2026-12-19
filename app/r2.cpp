@@ -306,6 +306,7 @@ static struct {
     SRWLOCK lock;
     R2Share shares[R2_MAX_SHARES]; // oldest first
     i32     count;
+    char   *unread; // shares.tsv's lines that couldn't be read, written back with it (r2_history_read); 0 = none
     bool    loaded;
     u32     gen;
     R2Job   jobs[16];

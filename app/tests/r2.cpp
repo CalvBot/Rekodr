@@ -442,13 +442,72 @@ TEST(test_r2)
     T(r[0].preview == 60 && !strcmp(r[0].marks, w[0].marks) && !r[1].marks[0]);
     T(r[1].social == -1 && !r[1].social_w);
     T(r[0].expires_us == w[0].expires_us && !r[1].expires_us);
-    // A row with a field more or less than the history has is refused, never read shifted
+    // A row with a field more or less than the history has is refused, never read shifted, and stays in the file
     {
+        const char *odd = "k.mp4\t1\t0\t5\t1\t0\t0\t0\t0\t0\t0\t\t\t\t\t0\t0\t0\t0\t3.5\t0\t\t\n" // 23
+                          "k.mp4\t1\t0\n";
         FILE *g = _wfopen(file.s, L"ab");
-        fputs("k.mp4\t1\t0\t0\t5\t1\t0\t0\t0\t\t0\t0\t0\t\t\t\t\t0\t0\t0\t0\t3.5\t0\t\n", g); // 24
-        fputs("k.mp4\t1\t0\n", g);
+        fputs("\n", g); // an empty line doesn't end the list
+        fputs(odd, g);
         fclose(g);
-        T(r2_history_read(file, r, 4) == 2);
+        char *unread = 0;
+        for (i32 pass = 0; pass < 2; pass++) { // read, written back and read again
+            T(r2_history_read(file, r, 4, &unread) == 2 && unread && !strcmp(unread, odd));
+            T(r2_history_write(file, r, 2, unread));
+            free(unread);
+        }
+        T(r2_history_read(file, r, 1, &unread) == 1 && unread && strstr(unread, "def.mp4\t") == unread); // no room for it
+        free(unread);
+    }
+    // The log has a link's name cut short, and what is sent from it has none of it
+    {
+        char line[200] = "r2: paused rekodr/HiDdEnHiDdEnHiDd/clip.mp4, rekodr/AbCd1234AbCd1234 and rekodr/clips/a.js";
+        static ScrubKnown none;
+        char sent[200];
+        scrub_text(line, none, sent, sizeof sent);
+        T(!strstr(sent, "HiDd") && !strstr(sent, "AbCd"));
+        log_short_keys(line);
+        T(!strcmp(line, "r2: paused rekodr/HiDd.../clip.mp4, rekodr/AbCd... and rekodr/clips/a.js"));
+    }
+    // 0.3.1's rows, 24 fields: a pinned link with an end date, one removed, an uploader's, one paused (its files are
+    // under the hidden name) and one whose pause has no hidden name, which plays
+    {
+        static const char OLD[] =
+            "rekodr/Kq3vZ8mT1xYw7RbN/clip.mp4\t2\t1\t0\t48211034\t1795000000000000\t11400714819323198485\t0\t0\t\t0\t"
+            "1920\t1080\thttps://clips.example.com/Kq3vZ8mT1xYw7RbN?v=2\tAce on Ascent\tValorant\t"
+            "C:\\Clips\\2026\\Ace on Ascent.mp4\t1\t1280\t720\t31.250\t0.000\t1795604800000000\t12.400 First kill\n"
+            "rekodr/aB4dE6gH8jK0mN2p/clip.mp4\t1\t0\t1\t9000000\t1794000000000000\t7\t0\t0\t\t0\t0\t0\t"
+            "https://clips.example.com/rekodr/aB4dE6gH8jK0mN2p/clip.mp4\tOld one\t\tC:\\Clips\\Old one.mp4\t0\t0\t0\t"
+            "10.000\t0.000\t0\t\n"
+            "catbox/Zz9Yy8Xx7Ww6Vv5U\t1\t0\t0\t5000\t1794000000000001\t8\t1\t0\t\t0\t0\t0\thttps://files.catbox.moe/q.mp4\t"
+            "Sent\tRust\tC:\\Clips\\Sent.mp4\t-1\t0\t0\t10.000\t0.000\t0\t\n"
+            "rekodr/Pa5sEdPa5sEdPa5s/clip.mp4\t1\t0\t0\t7000000\t1794000000000002\t9\t0\t1\t"
+            "rekodr/HiDdEnHiDdEnHiDd/clip.mp4\t1794000000000009\t1920\t1080\thttps://clips.example.com/Pa5sEdPa5sEdPa5s\t"
+            "Paused\tRust\tC:\\Clips\\Paused.mp4\t0\t0\t0\t20.000\t0.000\t1795000000000003\t\n"
+            "rekodr/NoNameNoNameNoNa/clip.mp4\t1\t0\t0\t7\t1794000000000003\t10\t0\t1\t\t0\t0\t0\thttps://x/n\tN\t\t\t0\t0\t0\t"
+            "1.000\t0.000\t0\t\n";
+        T(write_whole_file(file.s, OLD));
+        static R2Share o[8];
+        char *unread = 0;
+        for (i32 pass = 0; pass < 2; pass++) { // as 0.3.1 wrote them, then as they are written now
+            T(r2_history_read(file, o, 8, &unread) == 5 && !unread);
+            T(!strcmp(o[0].key, "rekodr/Kq3vZ8mT1xYw7RbN/clip.mp4") && o[0].version == 2 && o[0].bytes == 48211034);
+            T(o[0].uploaded_us == 1795000000000000 && o[0].lib_key == 11400714819323198485ull && o[0].host == HOST_R2);
+            T(!o[0].removed && !o[0].lost && !o[0].paused && o[0].page_w == 1920 && o[0].page_h == 1080);
+            T(!strcmp(o[0].url, "https://clips.example.com/Kq3vZ8mT1xYw7RbN?v=2") && !strcmp(o[0].title, "Ace on Ascent"));
+            T(!strcmp(o[0].game, "Valorant") && !strcmp(o[0].path, "C:\\Clips\\2026\\Ace on Ascent.mp4"));
+            T(o[0].social == 1 && o[0].social_w == 1280 && o[0].social_h == 720 && o[0].seconds == 31.25f);
+            T(!strcmp(o[0].marks, "12.400 First kill"));
+            T(o[0].expires_us == 1795604800000000 && !r2_expired(o[0], o[0].expires_us - 1) &&
+              r2_expired(o[0], o[0].expires_us)); // it still ends
+            T(o[1].removed && !o[1].lost && !o[1].expires_us);
+            T(o[2].host == HOST_CUSTOM && o[2].social == -1 && !strcmp(o[2].key, "catbox/Zz9Yy8Xx7Ww6Vv5U"));
+            T(o[3].paused == 1 && o[3].pause_us == 1794000000000009 && r2_expired(o[3], 1795000000000003));
+            T(!strcmp(o[3].key, "rekodr/HiDdEnHiDdEnHiDd/clip.mp4"));
+            T(!strcmp(o[3].url, "https://clips.example.com/HiDdEnHiDdEnHiDd"));
+            T(!strcmp(o[4].title, "N") && !o[4].paused);
+            T(r2_history_write(file, o, 5));
+        }
     }
     // The pages written again when a game's emoji changes: those in the bucket, paused ones too; not a link with no
     // page, one removed, one being paused, one of no game or an uploader's

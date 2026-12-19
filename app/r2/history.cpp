@@ -5,6 +5,8 @@
 //   key  version  state  bytes  uploaded_us  lib_key  host  paused  pause_us  page_w  page_h  url
 //   title  game  path  social  social_w  social_h  seconds  preview  marks
 // state: 0 plays, 1 removed, 2 lost (R2Share.lost).
+// A row as 0.3.1 wrote it is read too: it has `pinned` and `removed` (0 or 1 each) for `state`, and `hidden` after
+// `paused`. A line that can't be read stays in the file as it is (g_r2.unread), after the rows.
 
 static void r2_tsv_field(FILE *f, const char *s, bool last)
 {
@@ -12,7 +14,7 @@ static void r2_tsv_field(FILE *f, const char *s, bool last)
     fputc(last ? '\n' : '\t', f);
 }
 
-static bool r2_history_write(const Path &file, const R2Share *s, i32 n)
+static bool r2_history_write(const Path &file, const R2Share *s, i32 n, const char *unread = 0)
 {
     Path part = file;
     wcsncat(part.s, L".part", MAX_PATH - wcslen(part.s) - 1);
@@ -30,32 +32,72 @@ static bool r2_history_write(const Path &file, const R2Share *s, i32 n)
                 s[i].preview, s[i].expires_us);
         r2_tsv_field(f, s[i].marks, true);
     }
-    if (fclose(f)) {
+    if (unread) fputs(unread, f);
+    bool failed = ferror(f) != 0;
+    if (fclose(f) || failed) {
         DeleteFileW(part.s);
         return false;
     }
     return replace_file(part.s, file.s);
 }
 
-static i32 r2_history_read(const Path &file, R2Share *out, i32 max)
+// 0.3.1 paused a link by moving its files to another random name in the bucket (`hidden`), where they still are. The
+// share goes by that name from here on, so it can end, be deleted and play again; its address changes with it, as the
+// files aren't at the old one.
+static void r2_history_unhide(R2Share *s, const char *hidden)
 {
+    char was[R2_KEY_MAX], now[R2_KEY_MAX]; // the random part of "rekodr/<16 random>/clip.mp4"
+    str_set(was, s->key);
+    str_set(now, hidden);
+    str_set(s->key, hidden);
+    if (!starts_with(was, "rekodr/") || !starts_with(now, "rekodr/")) return;
+    char *a = was + 7, *b = now + 7;
+    if (char *e = strchr(a, '/')) *e = 0;
+    if (char *e = strchr(b, '/')) *e = 0;
+    char *at = a[0] ? strstr(s->url, a) : 0;
+    if (at && strlen(a) == strlen(b)) memcpy(at, b, strlen(b));
+}
+
+// `unread`, when given, gets the lines that couldn't be read, whole, from malloc; 0 when there are none.
+static i32 r2_history_read(const Path &file, R2Share *out, i32 max, char **unread = 0)
+{
+    if (unread) *unread = 0;
     char *text = read_file(file.s, 0);
     if (!text) return 0;
+    char *rest = (char *)malloc(strlen(text) + 2); // each line, taken back once it's read
+    size_t rest_n = 0;
     i32 n = 0;
-    for (char *line = text; line && *line && n < max;) {
-        char *next = strchr(line, '\n');
+    for (char *line = text, *next; line; line = next) {
+        next = strchr(line, '\n');
         if (next) *next++ = 0;
-        char *f[23] = {}; // a row has 22 fields: one with more or fewer is refused, never read shifted
+        if (!line[0] || !strcmp(line, "\r")) continue;
+        size_t rest_was = rest_n, len = strlen(line);
+        if (rest) {
+            memcpy(rest + rest_n, line, len);
+            rest_n += len;
+            rest[rest_n++] = '\n';
+        }
+        char *f[25] = {}; // a row has 22 fields, 0.3.1's 24: one with another number is refused, never read shifted
         i32 count = 0;
-        for (char *p = line; count < 23;) {
+        for (char *p = line; count < 25;) {
             f[count++] = p;
             char *tab = strchr(p, '\t');
             if (!tab) break;
             *tab = 0;
             p = tab + 1;
         }
-        if (count == 22 && strlen(f[0]) < R2_KEY_MAX &&
+        const char *hidden = "";
+        bool old = count == 24;
+        if (old) {
+            f[2] = f[3]; // removed, 0 or 1: the same as a state
+            hidden = f[9];
+            memmove(f + 3, f + 4, 5 * sizeof f[0]);   // bytes to paused
+            memmove(f + 8, f + 10, 14 * sizeof f[0]); // pause_us to marks
+            count = 22;
+        }
+        if (n < max && count == 22 && strlen(f[0]) < R2_KEY_MAX && strlen(hidden) < R2_KEY_MAX &&
             atoi(f[6]) >= 0 && atoi(f[6]) < HOST_COUNT) {
+            rest_n = rest_was;
             R2Share &s = out[n++];
             s = {};
             str_set(s.key, f[0]);
@@ -88,10 +130,17 @@ static i32 r2_history_read(const Path &file, R2Share *out, i32 max)
             str_set(s.marks, f[21]);
             if (s.social < -1 || s.social > 1 || (s.social == 1 && (s.social_w <= 0 || s.social_h <= 0))) s.social = 0;
             s.plays_today = s.plays_month = s.plays_24h = s.views_month = -1;
+            if (old && s.paused) {
+                if (hidden[0] && !s.removed) r2_history_unhide(&s, hidden);
+                else s.paused = 0; // its file never moved
+            }
         }
-        line = next;
     }
     free(text);
+    if (rest && rest_n && unread) {
+        rest[rest_n] = 0;
+        *unread = rest;
+    } else free(rest);
     return n;
 }
 
@@ -107,7 +156,9 @@ static void r2_load_locked()
 {
     if (g_r2.loaded) return;
     g_r2.loaded = true;
-    g_r2.count = r2_history_read(r2_history_file(), g_r2.shares, R2_MAX_SHARES);
+    free(g_r2.unread);
+    g_r2.count = r2_history_read(r2_history_file(), g_r2.shares, R2_MAX_SHARES, &g_r2.unread);
+    if (g_r2.unread) log_line("r2: shares.tsv has lines that can't be read: they stay in it as they are");
     static char keys[R2_MAX_SHARES][R2_KEY_MAX];
     i32 n = r2_keys_list(r2_deleting_file(), keys, R2_MAX_SHARES);
     for (i32 k = 0; k < n; k++) {
@@ -120,7 +171,7 @@ static void r2_load_locked()
 static void r2_save_locked()
 {
     g_r2.gen++;
-    if (!r2_history_write(r2_history_file(), g_r2.shares, g_r2.count)) log_line("r2: couldn't write shares.tsv");
+    if (!r2_history_write(r2_history_file(), g_r2.shares, g_r2.count, g_r2.unread)) log_line("r2: couldn't write shares.tsv");
 }
 
 // Whether `host` (its first `n` characters) is this app's Worker on a workers.dev address: rekodr.<name>.workers.dev
