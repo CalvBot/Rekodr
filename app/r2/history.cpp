@@ -146,6 +146,89 @@ static i32 r2_history_read(const Path &file, R2Share *out, i32 max, char **unrea
 
 static Path r2_history_file() { return path_join(g_app.paths.config_dir, L"shares.tsv"); }
 
+// Going back to the version before an update puts its shares.tsv back, which hasn't the links made since. Their rows
+// wait in shares.tsv.aside, beside it, until this version or a newer one reads the history again (r2_aside_merge).
+static const wchar_t R2_ASIDE[] = L"shares.tsv.aside";
+enum { R2_MAX_ASIDE = 2 * R2_MAX_SHARES };
+
+struct R2List {
+    R2Share *s; // malloc'd, as is unread
+    i32      n;
+    char    *unread;
+    bool     ok; // read, or not there
+};
+
+static R2List r2_list_read(const Path &file, i32 max)
+{
+    R2List l = {};
+    l.s = (R2Share *)malloc(max * sizeof *l.s);
+    if (!l.s) return l;
+    char *text = read_file(file.s, 0);
+    l.ok = text || !path_exists(file.s);
+    free(text);
+    if (l.ok) l.n = r2_history_read(file, l.s, max, &l.unread);
+    return l;
+}
+
+static void r2_list_free(R2List &l) { free(l.s), free(l.unread); }
+
+static bool r2_list_has(const R2Share *s, i32 n, const char *key)
+{
+    for (i32 i = 0; i < n; i++)
+        if (!strcmp(s[i].key, key)) return true;
+    return false;
+}
+
+// Adds the rows of `now` that `old`, the history about to take its place, hasn't to `aside`, with those waiting there
+// from an earlier time. False, with `aside` as it was, when one can't be read or it can't be written.
+static bool r2_shares_aside(const Path &now, const Path &old, const Path &aside)
+{
+    R2List n = r2_list_read(now, R2_MAX_SHARES), o = r2_list_read(old, R2_MAX_SHARES),
+           a = r2_list_read(aside, R2_MAX_ASIDE);
+    bool ok = n.ok && o.ok && a.ok;
+    i32 added = 0;
+    for (i32 i = 0; ok && i < n.n; i++) {
+        if (r2_list_has(o.s, o.n, n.s[i].key) || r2_list_has(a.s, a.n, n.s[i].key)) continue;
+        if (a.n == R2_MAX_ASIDE) ok = false;
+        else a.s[a.n++] = n.s[i], added++;
+    }
+    if (ok && added) ok = r2_history_write(aside, a.s, a.n, a.unread);
+    r2_list_free(n), r2_list_free(o), r2_list_free(a);
+    return ok;
+}
+
+// The rows waiting in `aside` that the history hasn't, into it by the time they were uploaded. `aside` goes once
+// `file` has them; what there is no room for stays in it.
+static void r2_aside_merge_locked(const Path &file, const Path &aside)
+{
+    if (!path_exists(aside.s)) return;
+    R2List now = r2_list_read(file, R2_MAX_SHARES), a = r2_list_read(aside, R2_MAX_ASIDE);
+    bool ok = now.ok && a.ok;
+    i32 added = 0, left = 0;
+    for (i32 i = 0; ok && i < a.n; i++) {
+        if (r2_list_has(now.s, now.n, a.s[i].key)) continue;
+        if (now.n == R2_MAX_SHARES) {
+            if (left != i) a.s[left] = a.s[i];
+            left++;
+            continue;
+        }
+        i32 at = now.n++;
+        for (; at > 0 && now.s[at - 1].uploaded_us > a.s[i].uploaded_us; at--) now.s[at] = now.s[at - 1];
+        now.s[at] = a.s[i];
+        added++;
+    }
+    if (ok && added) ok = r2_history_write(file, now.s, now.n, now.unread);
+    if (ok) {
+        memcpy(g_r2.shares, now.s, now.n * sizeof now.s[0]);
+        g_r2.count = now.n;
+        ok = left || a.unread ? r2_history_write(aside, a.s, left, a.unread) : delete_file(aside.s);
+    }
+    if (added || !ok)
+        log_line("r2: %d links from before the version went back%s", added,
+                 ok ? " are in the list again" : " couldn't all be put in the list: tried again at the next start");
+    r2_list_free(now), r2_list_free(a);
+}
+
 // Under the lock.
 static Path r2_deleting_file();
 static i32 r2_keys_list(const Path &file, char (*keys)[R2_KEY_MAX], i32 max);
@@ -159,6 +242,7 @@ static void r2_load_locked()
     free(g_r2.unread);
     g_r2.count = r2_history_read(r2_history_file(), g_r2.shares, R2_MAX_SHARES, &g_r2.unread);
     if (g_r2.unread) log_line("r2: shares.tsv has lines that can't be read: they stay in it as they are");
+    r2_aside_merge_locked(r2_history_file(), path_join(g_app.paths.config_dir, R2_ASIDE));
     static char keys[R2_MAX_SHARES][R2_KEY_MAX];
     i32 n = r2_keys_list(r2_deleting_file(), keys, R2_MAX_SHARES);
     for (i32 k = 0; k < n; k++) {

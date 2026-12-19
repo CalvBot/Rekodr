@@ -20009,6 +20009,111 @@ TEST(test_update_goes_back)
     install_delete_now(dir.s);
 }
 
+// Links made in a version that then goes back are listed again after the next update; one the version before had, and
+// the player removed there, isn't. Files only: made-up rows, nothing is sent.
+TEST(test_update_links_aside)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-aside-%lu", temp, GetCurrentProcessId());
+    install_delete_now(dir.s);
+    Path config = path_join(dir, L"config"), local = path_join(dir, L"local"), data = path_join(dir, L"Data");
+    const Path made[] = {config, local, data};
+    for (const Path &p : made) SHCreateDirectoryExW(0, p.s, 0);
+    Path list = path_join(config, L"shares.tsv"), aside = path_join(config, R2_ASIDE);
+    static Paths keep_paths;
+    keep_paths = g_app.paths;
+    g_app.paths.config_dir = config, g_app.paths.local_dir = local;
+    static R2Share keep_shares[R2_MAX_SHARES], w[R2_MAX_SHARES];
+    memcpy(keep_shares, g_r2.shares, sizeof keep_shares);
+    i32 keep_count = g_r2.count;
+    bool keep_loaded = g_r2.loaded;
+    char *keep_unread = g_r2.unread;
+    g_r2.unread = 0;
+    // The history as a list of names, one letter a link, uploaded in the alphabet's order
+    auto put = [&](const char *links) {
+        i32 n = 0;
+        for (const char *c = links; *c; c++) {
+            R2Share &s = w[n++];
+            s = {};
+            snprintf(s.key, sizeof s.key, "rekodr/%c/clip.mp4", *c);
+            s.uploaded_us = *c, s.version = 1, s.page_w = 1920, s.page_h = 1080;
+        }
+        T(r2_history_write(list, w, n));
+    };
+    auto load = [&](const char *want) { // as a start reads it
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.loaded = false;
+        r2_load_locked();
+        char got[16] = "";
+        for (i32 i = 0; i < g_r2.count && i < 15; i++) got[i] = g_r2.shares[i].key[7], got[i + 1] = 0;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        return !strcmp(got, want);
+    };
+
+    put("ac");
+    T(update_keep(config, local, data));
+    put("abcd"); // b and d in the new version
+    T(update_kept_restore() && path_exists(aside.s));
+    T(r2_history_read(list, w, 8) == 2 && r2_history_read(aside, w, 8) == 2);
+    put("ce"); // the version before: a removed, e made
+    T(update_keep(config, local, data));
+    // The list can't be written: it stays as it was, and so do the rows aside
+    Path part = path_join(config, L"shares.tsv.part");
+    CreateDirectoryW(part.s, 0);
+    T(load("ce") && path_exists(aside.s));
+    // Back a second time with the first's still aside
+    RemoveDirectoryW(part.s);
+    put("cef");
+    T(update_kept_restore() && r2_history_read(list, w, 8) == 2 && r2_history_read(aside, w, 8) == 3);
+    T(update_keep(config, local, data));
+    T(load("bcdef") && !path_exists(aside.s));
+    T(r2_history_read(list, w, 8) == 5 && w[0].page_w == 1920 && !path_exists(aside.s));
+    T(load("bcdef"));
+    // And a third, after they were listed: those the version before never had wait again, less the one removed since
+    put("cdef");
+    T(update_kept_restore() && r2_history_read(list, w, 8) == 2);
+    T(load("cdef") && !path_exists(aside.s));
+
+    // The rows can't be set aside: the lists go back all the same
+    T(update_keep(config, local, data));
+    put("cdefg");
+    Path aside_part = path_join(config, L"shares.tsv.aside.part");
+    CreateDirectoryW(aside_part.s, 0);
+    T(update_kept_restore() && r2_history_read(list, w, 8) == 4 && !path_exists(aside.s));
+    RemoveDirectoryW(aside_part.s);
+    // Nothing made since: no file. A history that can't be read is never written over
+    T(update_kept_restore() && !path_exists(aside.s));
+    put("z");
+    T(MoveFileW(list.s, aside.s));
+    put("c");
+    HANDLE held = CreateFileW(list.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    T(load("") && path_exists(aside.s));
+    CloseHandle(held);
+    T(load("cz") && !path_exists(aside.s));
+    // A full history: what there is no room for waits
+    put("z");
+    T(MoveFileW(list.s, aside.s));
+    for (i32 i = 0; i < R2_MAX_SHARES; i++) {
+        w[i] = {};
+        snprintf(w[i].key, sizeof w[i].key, "rekodr/%d/clip.mp4", i);
+        w[i].uploaded_us = i;
+    }
+    T(r2_history_write(list, w, R2_MAX_SHARES));
+    load("");
+    T(g_r2.count == R2_MAX_SHARES && r2_history_read(aside, w, 8) == 1 && w[0].key[7] == 'z');
+    T(install_library_file(R2_ASIDE)); // a reset or an uninstall leaves it
+
+    free(g_r2.unread);
+    g_r2.unread = keep_unread;
+    memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
+    g_r2.count = keep_count, g_r2.loaded = keep_loaded;
+    g_app.paths = keep_paths;
+    g_update_kept_n = 0;
+    install_delete_now(dir.s);
+}
+
 // A version an update started is on trial until it has run a minute and recorded: an early quit, a pause or a missing
 // drive decides nothing and the next start goes on with it, for a day. A recorder that keeps crashing brings the
 // version before back; one that ends another way doesn't.
