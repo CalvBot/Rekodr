@@ -14729,6 +14729,59 @@ TEST(test_static_tier)
     T(http_get(L"http://example.com", L"/", L"", 0) == 0);
 }
 
+// JSON from outside that is broken or far too deep ends the reading: at once, and in a thread's own stack. What is
+// whole, and as deep as any real file, reads as ever.
+TEST(test_json_broken)
+{
+    static char deep[3][250016]; // [[[[ and {"a":{"a": and [[[[ in a pack's manifest
+    memset(deep[0], '[', sizeof deep[0] - 1);
+    for (i32 i = 0; i + 5 < (i32)sizeof deep[1]; i += 5) memcpy(deep[1] + i, "{\"a\":", 5);
+    static const char start[] = "{\"files\":[{\"downloads\":[";
+    memset(deep[2], '[', sizeof deep[2] - 1);
+    memcpy(deep[2], start, sizeof start - 1);
+    for (const char *text : deep) T(strlen(text) > 250000);
+    static const char *const broken[] = {
+        "{\"a\":[1,2},\"b\":3}", "{\"a\":{\"c\":1],\"b\":3}", "{\"a\":[}", "{\"a\":{]", "[[}]", "{\"a\":[{\"c\":[}]}]}",
+        "{\"files\":[{\"downloads\":[ }]}", "{\"files\":[{\"downloads\":[\"x\"}]}", "{\"files\":[{\"x\":[}]}",
+        "{\"files\":[}", "{\"files\":[{]", deep[0], deep[1], deep[2]};
+    static bool clean; // none of them has a "b" to find, nor a file with a project
+    clean = true;
+    HANDLE t = thread_start([](void *) -> DWORD {
+        static const char *const paths[] = {"b", "a.b", "[1].b", "files[1].b"};
+        for (const char *text : broken) {
+            char v[16];
+            McFile f[4];
+            i64 len = (i64)strlen(text);
+            for (const char *path : paths) clean &= !json_path(text, len, path, v, sizeof v);
+            clean &= !mc_manifest_files(text, len, f, COUNT(f));
+        }
+        return 0;
+    }, 0);
+    bool ended = WaitForSingleObject(t, 20000) == WAIT_OBJECT_0;
+    if (!ended) TerminateThread(t, 1); // it would keep a core busy for the rest of the run
+    CloseHandle(t);
+    T(ended);
+    T(clean);
+
+    char text[512], v[16];
+    static const i32 depths[] = {1, 8, 63};
+    for (i32 levels : depths) { // skipped over to what comes after it
+        i32 n = snprintf(text, sizeof text, "{\"a\":");
+        for (i32 i = 0; i < levels; i++) text[n++] = '[';
+        for (i32 i = 0; i < levels; i++) text[n++] = ']';
+        n += snprintf(text + n, sizeof text - n, ",\"b\":7}");
+        T(json_path(text, n, "b", v, sizeof v) && !strcmp(v, "7"));
+    }
+    static const char whole[] = " { \"a\" : [ ] , \"c\":{},\"d\":[{\"e\":[1,{\"f\":null}],\"g\":\"]}\"},-2.5e3,true], \"b\" : 9 } ";
+    T(json_path(whole, sizeof whole - 1, "b", v, sizeof v) && !strcmp(v, "9"));
+    T(json_path(whole, sizeof whole - 1, "d[1]", v, sizeof v) && !strcmp(v, "-2.5e3"));
+    static const char pack[] = "{\"files\":[{\"x\":{\"y\":[]},\"path\":\"mods/a.jar\",\"downloads\":"
+                               "[\"https://cdn.modrinth.com/data/AbC1/versions/1/a.jar\"]},{\"projectID\":12,\"fileID\":3}]}";
+    McFile f[4];
+    T(mc_manifest_files(pack, sizeof pack - 1, f, COUNT(f)) == 2 && !strcmp(f[0].id, "mr:AbC1") &&
+      !strcmp(f[0].file, "a.jar") && !strcmp(f[1].id, "cf:12"));
+}
+
 TEST(test_mcpack)
 {
     char v[256];

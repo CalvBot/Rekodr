@@ -295,17 +295,21 @@ static bool j_string(Json *j, char *out, i32 cap)
     return true;
 }
 
-static void j_skip(Json *j)
+// Past one value. Where it can't go on (a closing bracket with no value before it, as in [}, or more than J_DEEP
+// levels of brackets) the reading is over: it goes to the end, so no loop around it stays where it is.
+enum { J_DEEP = 64 };
+static void j_skip(Json *j, i32 depth = 0)
 {
     j_ws(j);
     if (j->p >= j->end) return;
     if (*j->p == '"') { j_string(j, 0, 0); return; }
+    if (*j->p == '}' || *j->p == ']' || depth >= J_DEEP) { j->p = j->end; return; }
     if (*j->p == '{' || *j->p == '[') {
         char open = *j->p, close = open == '{' ? '}' : ']';
         j->p++;
         while (j->p < j->end && !j_eat(j, close)) {
             if (open == '{') { j_string(j, 0, 0); j_eat(j, ':'); }
-            j_skip(j);
+            j_skip(j, depth + 1);
             j_eat(j, ',');
         }
         return;
