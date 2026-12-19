@@ -4123,6 +4123,8 @@ static void lib_r2_size(i64 bytes, char *out, i32 cap)
 
 static void lib_upload_add(u32 id, const char *name, bool share = false)
 {
+    for (i32 i = 0; i < g_lib_upload_count; i++)
+        if (g_lib_uploads[i].share == share && g_lib_uploads[i].id == id) return; // a Share given again
     LibUpload &u = g_lib_uploads[g_lib_upload_count++];
     u.id = id;
     u.share = share;

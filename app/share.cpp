@@ -830,16 +830,43 @@ static bool share_refused(ShareJob &j, const ShareDecision &d, bool link, bool a
     return false;
 }
 
-// A Share pressed, `press` saying what (the clip or range, the kind, the host): the newest press wins. A Share still
-// running for the same press is that Share: its id. Any other Share running (not an edit's quiet update) is
-// cancelled at once, its copy and upload stopped and its files deleted, with nothing on the clipboard
-// (ShareJobView.replaced). 0 when this press starts a new one.
-static u32 share_press(u64 press)
+// Whether `j` gave its link out, which still plays, and its clip is still uploading
+static bool share_out(const ShareJob &j)
+{
+    return j.v.id && j.handed && j.v.state < SHARE_DONE && !j.cancelled && share_made_there(j.v.url);
+}
+
+// The link of `j` (share_out) on the clipboard again. Its id.
+static u32 share_give_again(const ShareJob &j)
+{
+    ImGui::SetClipboardText(j.v.url);
+    sound_event(SOUND_SHARE_READY);
+    log_line("share %u: gave its link again, the clip still uploading", j.v.id);
+    g_share_link_hours = -1; // a length picked goes with this press
+    return j.v.id;
+}
+
+// The same for Share `id`, when its link is out
+static void share_again(u32 id)
 {
     for (const ShareJob &j : g_share.jobs)
-        if (j.v.id && j.v.state < SHARE_DONE && !j.quiet && !j.cancelled && j.press == press) return j.v.id;
+        if (id && j.v.id == id && share_out(j)) share_give_again(j);
+}
+
+// A Share pressed, `press` saying what (the clip or range, the kind, the host): the newest press wins. A Share still
+// running for the same press is that Share: its id, its link given again when it's out. Any other Share running (not
+// an edit's quiet update) is cancelled at once, its copy and upload stopped and its files deleted, with nothing on
+// the clipboard (ShareJobView.replaced); one whose link is out (`handed`) runs on, as the link may be posted. 0 when
+// this press starts a new one.
+static u32 share_press(u64 press)
+{
+    for (const ShareJob &j : g_share.jobs) {
+        if (!j.v.id || j.v.state >= SHARE_DONE || j.quiet || j.cancelled || j.press != press) continue;
+        if (!j.handed) return j.v.id;
+        if (share_out(j)) return share_give_again(j);
+    }
     for (ShareJob &j : g_share.jobs) {
-        if (!j.v.id || j.v.state >= SHARE_DONE || j.quiet || j.cancelled) continue;
+        if (!j.v.id || j.v.state >= SHARE_DONE || j.quiet || j.cancelled || j.handed) continue;
         log_line("share %u: replaced by a newer Share", j.v.id);
         j.v.replaced = true;
         share_cancel(j.v.id);
@@ -925,8 +952,10 @@ static void share_log_end(const ShareJob &j)
 }
 
 // Starts a Share. A clip with a ready link (share_ready_link) gets that link on the clipboard at once, whatever the
-// kind, unless a host is picked. A link Share of a clip whose bucket link plays but was made from it as it was
-// before puts the clip as it is now into that link (one update at a time per clip) and gives that link. `quiet`
+// kind, unless a host is picked; so does one whose link is out with the clip still uploading, also with the bucket
+// picked: its Share goes on and no other is started. A link Share of a clip whose bucket link plays but was made from
+// it as it was before puts the clip as it is now into that link (one update at a time per clip; after the clip still
+// uploading into it, as copies and uploads go in the order they were asked for) and gives that link. `quiet`
 // (share_update_link) does only that update, with nothing on the clipboard; with no playing link it does nothing.
 static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, const EditRecord *edit,
                        const char *name, const char *game, u64 lib_key, const char *host, bool quiet, const char *from)
@@ -943,6 +972,9 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     if (!quiet) g_share_link_hours = -1;
     char playing[R2_KEY_MAX] = "";
     bool to_bucket = kind == SHARE_LINK && (!host || !_stricmp(host, "bucket") || !_stricmp(host, "r2"));
+    if (!quiet && (!host || to_bucket))
+        for (const ShareJob &u : g_share.jobs)
+            if (u.source == source && share_out(u)) return share_give_again(u);
     char ready[512];
     bool is_ready = !host && share_ready_link(lib_key, source, ready, sizeof ready);
     if (quiet && is_ready) return 0; // its link has it as it is already

@@ -1029,9 +1029,26 @@ static void tl_share_poll()
 static bool tl_save(SaveKind kind, bool edit);
 static bool tl_has_video(const BufferIdx &b, i64 a, i64 z);
 
+// The clip of save `clip` is the one Share `of` is made from. The one before it still saving, of a Share whose link is
+// out, is kept beside it, so that link is named after its clip too (tl_share_clip_poll).
+static void tl_share_clip_set(u32 clip, u32 of)
+{
+    Timeline &tl = g_app.timeline;
+    if (tl.share_clip && tl.share_clip_of != of)
+        for (auto &left : tl.share_left) {
+            if (left[0]) continue;
+            left[0] = tl.share_clip;
+            left[1] = tl.share_clip_of;
+            break;
+        }
+    tl.share_clip = clip;
+    tl.share_clip_of = of;
+}
+
 // A Share pressed in the Timeline for [a, z] (to `host`, as `pick`): the newest press wins. The same Share running
-// already is left to run (false). Another running here stops (its copy and upload); a clip saved for it goes on
-// saving, as every save finishes. Any other Share running elsewhere is cancelled too (share_press).
+// already is left to run, its link given again when it's out (false). Another running here stops (its copy and
+// upload), unless its link is out; a clip saved for it goes on saving, as every save finishes. Any other Share
+// running elsewhere is cancelled too (share_press).
 static bool tl_share_replace(i64 a, i64 z, const char *host, u8 pick)
 {
     Timeline &tl = g_app.timeline;
@@ -1040,8 +1057,15 @@ static bool tl_share_replace(i64 a, i64 z, const char *host, u8 pick)
     key = fnv64(host ? host : "", host ? strlen(host) : 0, key);
     key = fnv64(&pick, sizeof pick, key);
     key = fnv64(&g_app.config.share_height, sizeof g_app.config.share_height, key);
-    if (tl_sharing() && key == tl.share_key) return false;
-    if (tl_sharing()) {
+    bool out = tl.share_step == TL_SHARE_RUNNING && share_job(tl.share).early;
+    if (tl_sharing() && key == tl.share_key) {
+        if (out) share_again(tl.share);
+        return false;
+    }
+    if (out) {
+        log_line("timeline: share %u goes on uploading, its link is out", tl.share);
+        tl.share_step = TL_SHARE_NONE;
+    } else if (tl_sharing()) {
         log_line("timeline: its Share is replaced by a newer one");
         tl.share_clip = 0;
         tl_share_end(false, "Cancelled");
@@ -1098,8 +1122,8 @@ static bool tl_share(const char *host)
         return false;
     }
     tl.share = id;
-    tl.share_clip = tl.share_for = tl.job;
-    tl.share_clip_of = id;
+    tl_share_clip_set(tl.job, id);
+    tl.share_for = tl.job;
     tl.share_own = true;
     tl.share_step = TL_SHARE_RUNNING;
     str_set(tl.share_host, host ? host : "");
@@ -1116,19 +1140,24 @@ static bool tl_share(const char *host)
 static void tl_share_clip_poll()
 {
     Timeline &tl = g_app.timeline;
-    if (!tl.share_clip) return;
+    static u32 reading_of; // the Share whose clip is being read
     if (g_tl_clip_probe.state == 1) return;
-    i32 read = share_probe_done(&g_tl_clip_probe);
-    if (read) {
-        if (read > 0) share_range_saved(tl.share_clip_of, g_tl_clip_probe.file.s, g_tl_clip_probe.m);
-        tl.share_clip = 0;
+    if (i32 read = share_probe_done(&g_tl_clip_probe)) {
+        if (read > 0) share_range_saved(reading_of, g_tl_clip_probe.file.s, g_tl_clip_probe.m);
         return;
     }
-    SaveJobView *v = save_view(tl.share_clip);
-    if (v && v->state < SAVE_DONE) return;
-    wchar_t w[MAX_PATH];
-    if (v && v->state == SAVE_DONE) utf8_to_wide(v->path, w, MAX_PATH);
-    if (!v || v->state != SAVE_DONE || !share_probe_start(&g_tl_clip_probe, w)) tl.share_clip = 0;
+    for (i32 i = -1; i < COUNT(tl.share_left); i++) {
+        u32 &clip = i < 0 ? tl.share_clip : tl.share_left[i][0];
+        if (!clip) continue;
+        SaveJobView *v = save_view(clip);
+        if (v && v->state < SAVE_DONE) continue;
+        clip = 0;
+        if (!v || v->state != SAVE_DONE) continue;
+        wchar_t w[MAX_PATH];
+        utf8_to_wide(v->path, w, MAX_PATH);
+        reading_of = i < 0 ? tl.share_clip_of : tl.share_left[i][1];
+        if (share_probe_start(&g_tl_clip_probe, w)) return;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4425,8 +4454,7 @@ static bool tl_share_row(const TlSaveRow &row, const char *host, u8 pick)
         return false;
     }
     tl.share = id;
-    tl.share_clip = row.job;
-    tl.share_clip_of = id;
+    tl_share_clip_set(row.job, id);
     tl.share_step = TL_SHARE_RUNNING;
     str_set(tl.share_line, "Sharing");
     log_line("timeline: share %u%s%s from the footage, beside save %u", id, host ? " to " : "", host ? host : "",

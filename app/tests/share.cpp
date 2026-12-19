@@ -723,6 +723,118 @@ TEST(test_share_link_update)
     g_app.paths = keep;
 }
 
+// A Share whose link is out, its clip still uploading, runs on when another Share is pressed: the link may be posted.
+// A Share of the same clip gives that link again and starts no other; the clip cut since goes into the link after it.
+// One whose link was deleted meanwhile isn't given. A Share with no link yet is replaced as ever.
+TEST(test_share_press_link_out)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-out-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    g_app.paths.local_dir = g_app.paths.config_dir;
+    static R2Share keep_shares[R2_MAX_SHARES];
+    memcpy(keep_shares, g_r2.shares, sizeof keep_shares);
+    i32 keep_count = g_r2.count;
+    bool keep_loaded = g_r2.loaded;
+    static Config keep_config;
+    keep_config = g_app.config;
+    for (auto &s : g_app.config.sounds) s.on = false;
+    ImGuiContext *had = ImGui::GetCurrentContext(), *ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    static char copied[512];
+    copied[0] = 0;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext *, const char *s) { str_set(copied, s); };
+    for (ShareJob &j : g_share.jobs) j = {};
+    g_made = {};
+    g_made.loaded = true;
+    Path clip = path_join(g_app.paths.config_dir, L"clip.mp4");
+    FILE *f = _wfopen(clip.s, L"wb");
+    if (f) fputs("x", f), fclose(f);
+    MediaInfo m = {};
+    m.duration = 10, m.width = 1280, m.height = 720, m.fps = 30, m.track_count = 1;
+
+    static const char url[] = "https://clips.example/AAAAAAAAAAAAAAAA";
+    g_r2.loaded = true;
+    g_r2.count = 1;
+    R2Share &s = g_r2.shares[0];
+    s = {};
+    str_set(s.key, "rekodr/AAAAAAAAAAAAAAAA/clip.mp4");
+    str_set(s.url, url);
+    s.host = HOST_R2;
+    s.version = 1;
+    s.lib_key = 9;
+    s.uploaded_us = now_us();
+    s.coming = true;
+    i32 slot = r2_new_job();
+    g_r2.jobs[slot].state = R2_UPLOADING;
+    g_r2.jobs[slot].early = true;
+    str_set(g_r2.jobs[slot].url, url);
+    ShareJob &a = g_share.jobs[0], &b = g_share.jobs[1];
+    a.v.id = ++g_share.next_id, a.v.kind = SHARE_LINK, a.v.state = SHARE_UPLOADING;
+    a.press = 11, a.lib_key = 9, a.source = share_source_hash(clip.s, 0), a.r2 = g_r2.jobs[slot].id;
+    a.started_ms = GetTickCount64();
+    b.v.id = ++g_share.next_id, b.v.kind = SHARE_LINK, b.v.state = SHARE_MAKING, b.press = 22;
+    b.started_ms = GetTickCount64();
+    share_poll();
+    T(a.handed && !strcmp(copied, url));
+    u32 aid = a.v.id;
+    auto runs = [&]() { return a.v.id == aid && a.v.state == SHARE_UPLOADING && !a.cancelled && !g_r2.cancel[slot]; };
+
+    // Another Share: the link out stays, the Share with none is replaced
+    T(share_press(33) == 0 && runs() && !a.v.replaced);
+    T(b.cancelled && b.v.replaced && b.v.state == SHARE_FAILED);
+    // The same press, and the same clip shared another way: the same link, no other job
+    u32 last = g_share.next_id;
+    copied[0] = 0;
+    T(share_press(11) == aid && !strcmp(copied, url));
+    copied[0] = 0;
+    T(share_start(SHARE_LINK, clip.s, m, 0, "clip", "", 9, 0) == aid && !strcmp(copied, url));
+    copied[0] = 0;
+    T(share_start(SHARE_LINK, clip.s, m, 0, "clip", "", 9, "bucket") == aid && !strcmp(copied, url));
+    T(g_share.next_id == last && runs());
+    // Cut since: its new cut goes into the link, and what uploads now isn't stopped
+    static EditRecord cut;
+    cut = {};
+    cut.piece_count = 1, cut.pieces[0].from = 1, cut.pieces[0].to = 8;
+    copied[0] = 0;
+    u32 id = share_start(SHARE_LINK, clip.s, m, &cut, "clip", "", 9, 0);
+    bool update = false;
+    for (const ShareJob &j : g_share.jobs) update |= j.v.id == id && j.update;
+    T(id != aid && update && runs() && !copied[0]);
+    // The link deleted while the clip uploads: not given again
+    s.deleting = true;
+    T(share_press(11) == 0 && runs() && !copied[0]);
+    s.deleting = false;
+
+    // The clips of two Shares of the Timeline, saving side by side, are both followed until their saves end
+    Timeline &tl = g_app.timeline;
+    u32 keep_clip = tl.share_clip, keep_of = tl.share_clip_of;
+    tl.share_clip = 900001, tl.share_clip_of = 1;
+    tl_share_clip_set(900002, 2);
+    T(tl.share_clip == 900002 && tl.share_clip_of == 2 && tl.share_left[0][0] == 900001 && tl.share_left[0][1] == 1);
+    tl_share_clip_poll(); // no such saves: neither is waited for
+    T(!tl.share_clip && !tl.share_left[0][0]);
+    tl.share_clip = keep_clip, tl.share_clip_of = keep_of;
+
+    for (ShareJob &j : g_share.jobs) j = {};
+    g_made = {};
+    g_r2.jobs[slot] = {};
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(had);
+    g_app.config = keep_config;
+    DeleteFileW(clip.s);
+    DeleteFileW(share_made_path().s);
+    DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
+    DeleteFileW(path_join(g_app.paths.config_dir, L"perf.txt").s);
+    T(test_dir_removed(g_app.paths.config_dir)); // nothing else was left in it
+    memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
+    g_r2.count = keep_count;
+    g_r2.loaded = keep_loaded;
+    g_app.paths = keep;
+}
+
 // A link is listed as still to finish from its small copy's page until part 2 ends, however part 2 ends, so a start
 // after a crash finds only links cut off between the two (tl_coming_poll)
 TEST(test_share_link_coming)

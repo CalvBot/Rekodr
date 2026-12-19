@@ -1324,8 +1324,9 @@ struct Timeline {
     u8            share_pick;       // SharePick: how the next or running Share goes
     i32           share_run_h;      // the Share size (config.share_height) when the running Share started
     u32           share;
-    u32           share_clip;       // the clip saved after a Share's copy, until share_range_saved has it
+    u32           share_clip;       // the clip saved after a Share's copy, until it's read for share_range_saved
     u32           share_clip_of;    // that Share
+    u32           share_left[8][2]; // the same two of Shares before it whose link is out (tl_share_clip_set)
     u32           share_save;       // TL_SHARE_SAVING: the clip's save the Share waits for
     u32           share_for;        // the save whose row's Share button shows the running Share, 0 = none
     bool          share_own;        // the Share started its clip's save: cancelling the Share cancels the save too
