@@ -7778,7 +7778,8 @@ static void share_logs_window()
 static void opt_share_logs_row()
 {
     f32 bw = text_w(g_font, "Share") + dp(32);
-    opt_row_begin("Share logs", "Shows what would be sent, then gives you a code for Discord. No keys or names", bw);
+    opt_row_begin("Share logs", "Shows what would be sent, then gives you a code for Discord. No keys. It names your games",
+                  bw);
     if (kit_button("Share##sharelogs", KIT_SECONDARY, ImVec2(bw, 0))) {
         dev_click("share logs", "open");
         share_logs_start();
@@ -7824,7 +7825,8 @@ static void opt_general_troubleshooting(Config &c)
     f32 cw = ImMax(text_w(g_font, "Too long"), text_w(g_font, "Copying")) + dp(32);
     opt_row_begin("Setup code",
                   too_long ? "Too long for one message: share logs instead"
-                           : "Your settings as one line to paste in Discord when asking for help. No keys or names",
+                           : "Your settings as one line to paste in Discord when asking for help. No keys. "
+                             "It names your games",
                   cw);
     const char *code_label = code_asked ? "Copying##setupcode" : too_long ? "Too long##setupcode"
                              : code_shown                         ? "Copied##setupcode"
