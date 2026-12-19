@@ -15,7 +15,8 @@ static struct {
     bool paused;
 } g_old_links;
 
-static void old_links_failed(const char *why)
+// `no_clip`: its clip isn't in the Library, and only its coming back helps (its drive connected again, say)
+static void old_links_failed(const char *why, bool no_clip = false)
 {
     const auto &o = g_old_links;
     i32 tries = r2_update_failed(o.key, now_us());
@@ -23,6 +24,11 @@ static void old_links_failed(const char *why)
     log_line("links: %s didn't get its clip's new version (%d tries): %s", o.key, tries, why);
     if (tries > 1) return;
     char text[600];
+    if (no_clip) {
+        snprintf(text, sizeof text, "Unless its clip comes back to the Library: %s", o.title);
+        toast_notice(o.paused ? "Link won't play again" : "Link keeps the old version", text, true);
+        return;
+    }
     snprintf(text, sizeof text, "%s: %s. Rekodr tries again later", o.title, why);
     toast_notice(o.paused ? "Link stays paused" : "Link plays the old version", text, true);
 }
@@ -54,7 +60,7 @@ static void old_links_tick()
     for (i32 i = 0; i < lib.item_count && !it; i++)
         if (lib.items[i].key == s.lib_key) it = &lib.items[i];
     if (!it) {
-        old_links_failed("its clip isn't in the Library");
+        old_links_failed("its clip isn't in the Library", true);
         return;
     }
     static EditRecord rec;

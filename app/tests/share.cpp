@@ -1832,6 +1832,21 @@ TEST(test_old_links)
     id = look();
     T(id && into(id, s) && fail(id) && told() && s.paused == 2);
 
+    // Its clip isn't in the Library: told what it takes, once, and it gets the new version when the clip is back
+    card.key = 78;
+    s.update_tries = 0, s.update_next_us = 0;
+    T(!look() && s.update_tries == 1 && s.paused == 2 && s.bring == 2);
+    T(!wcscmp(g_toast_saved.title, L"Link won't play again"));
+    T(!wcscmp(g_toast_saved.line, L"Unless its clip comes back to the Library: One") && told());
+    s.update_next_us = 0;
+    T(!look() && s.update_tries == 2 && !told());
+    s.paused = s.bring = 0, s.update_tries = 0, s.update_next_us = 0;
+    T(!look() && !wcscmp(g_toast_saved.title, L"Link keeps the old version") && told());
+    card.key = 77, s.paused = s.bring = 2, s.update_next_us = 0;
+    id = look();
+    T(id && into(id, s) && fail(id));
+    told();
+
     // With a newer link of the clip that plays: still when it was asked for, not otherwise
     R2Share &newer = h.link("BBBBBBBBBBBBBBBB", one.s);
     newer.lib_key = 77;
