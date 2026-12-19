@@ -170,9 +170,9 @@ static void setup_finish(const char *how)
     options_apply(0);
     if (first) {
         online_begin();
-        Event e = {}; // the apps are named again, now that the service can be asked
+        Event e = {}; // the apps are named and art is looked for again, now that the service can be asked
         e.kind = EV_GAMEDB;
-        e.a = GAMEDB_RESOLVED;
+        e.a = GAMEDB_ONLINE;
         event_post(e);
     }
     recording_begin();

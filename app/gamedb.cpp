@@ -51,7 +51,8 @@ struct GameIndex {
 };
 
 enum { GAMEDB_LOADED = 1, GAMEDB_ART = 2, GAMEDB_RESOLVED = 3, GAMEDB_FOUND = 6, // FOUND: a search answered
-       GAMEDB_EMOJI = 7 }; // EMOJI: the service gave the game called `text` another emoji than it had
+       GAMEDB_EMOJI = 7,   // EMOJI: the service gave the game called `text` another emoji than it had
+       GAMEDB_ONLINE = 8 }; // ONLINE: a first setup ended, so what wasn't asked for during it is now
 enum GameArt { ART_ICON, ART_HERO };
 
 // What the service said to a lookup. `failed`: it couldn't be asked and nothing it said before is kept, so Discord's
@@ -72,7 +73,7 @@ struct GameDbShared {
     HANDLE     thread, wake;
     HANDLE     find_thread, find_wake; // the searches a player types, on a thread of their own
     volatile LONG stop;
-    bool       online;      // may fetch
+    volatile bool online;   // may fetch; a first setup's end sets it while the workers run
     char       service[128]; // the service's host; "" = don't ask it
     char       service_key[72]; // what requests to it are signed with (gamedb_set_service)
     // Where Share raw file asks for links and the PIN check (rawshare.cpp): the service above, or Rekodr's own host

@@ -19754,13 +19754,43 @@ TEST(test_online_waits_for_setup)
     c.setup_done = true;
     T(gamedb_may_go_online(c) && update_may_check(c));
     c.auto_update = false; // no check from a test
+    T(!update_may_check(c));
     online_begin();
     T(g_gamedb.online && !g_update.thread);
     c.game_lookup = false;
-    T(!gamedb_may_go_online(c) && !update_may_check(c));
+    T(!gamedb_may_go_online(c));
     online_begin();
     T(!g_gamedb.online);
     g_gamedb.online = online;
+    g_app.config = saved;
+}
+
+// A game drawn during the first setup had no picture to ask for: as the setup ends (GAMEDB_ONLINE) its icon, cover and
+// texture are looked for again, without a restart. A modpack being named (GAMEDB_RESOLVED) leaves them.
+TEST(test_art_retried_as_setup_ends)
+{
+    static Config saved;
+    saved = g_app.config;
+    g_app.config.app_count = 0;
+    g_app.config.flat_look = true; // the art worker isn't started
+    i32 icon = g_db_icon_count, cover = g_db_cover_count, art = g_art_count;
+    bool dirty = g_art_worker.dirty;
+    T(icon < COUNT(g_db_icons) && cover < COUNT(g_db_covers) && art < COUNT(g_art));
+    g_db_icons[icon] = {}, g_db_covers[cover] = {}, g_art[art] = {};
+    g_db_icons[icon].tried = g_db_covers[cover].tried = true;
+    g_art[art].state = ART_DONE;
+    g_db_icon_count++, g_db_cover_count++, g_art_count++;
+    Event e = {};
+    e.kind = EV_GAMEDB;
+    e.a = GAMEDB_RESOLVED;
+    gamedb_on_event(e);
+    T(g_db_icons[icon].tried && g_db_covers[cover].tried && g_art[art].state == ART_DONE);
+    e.a = GAMEDB_ONLINE;
+    gamedb_on_event(e);
+    T(!g_db_icons[icon].tried && !g_db_covers[cover].tried && g_art[art].state == ART_NEW);
+    g_db_icons[icon] = {}, g_db_covers[cover] = {}, g_art[art] = {};
+    g_db_icon_count = icon, g_db_cover_count = cover, g_art_count = art;
+    g_art_worker.dirty = dirty;
     g_app.config = saved;
 }
 

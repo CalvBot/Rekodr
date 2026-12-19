@@ -1002,7 +1002,8 @@ static void game_icon_tile(ImDrawList *dl, const char *name, ImVec2 a, f32 size,
 
 static void library_rescan(); // library.cpp
 
-// The games list has loaded, art has arrived, a modpack has been named or a search answered. Main thread.
+// The games list has loaded, lookups may go online, art has arrived, a modpack has been named or a search answered.
+// Main thread.
 static void lib_unused_sweep(); // library.cpp
 
 static void gamedb_on_event(const Event &e)
@@ -1011,7 +1012,8 @@ static void gamedb_on_event(const Event &e)
         ui_wake();
         return;
     }
-    if (e.a == GAMEDB_LOADED || e.a == GAMEDB_RESOLVED) {
+    bool all = e.a == GAMEDB_LOADED || e.a == GAMEDB_ONLINE; // every game without a picture is looked for again
+    if (all || e.a == GAMEDB_RESOLVED) {
         Config &c = g_app.config;
         bool changed = false;
         for (i32 i = 0; i < c.app_count; i++) changed |= gamedb_name_app(&c.apps[i]);
@@ -1056,16 +1058,16 @@ static void gamedb_on_event(const Event &e)
         ReleaseSRWLockExclusive(&g_art_worker.lock);
     }
     for (i32 i = 0; i < g_db_icon_count; i++)
-        if (!g_db_icons[i].srv && (g_db_icons[i].waiting || e.a == GAMEDB_LOADED)) g_db_icons[i].tried = false;
+        if (!g_db_icons[i].srv && (g_db_icons[i].waiting || all)) g_db_icons[i].tried = false;
     for (i32 i = 0; i < g_db_cover_count; i++)
-        if (!g_db_covers[i].srv && (g_db_covers[i].waiting || e.a == GAMEDB_LOADED)) g_db_covers[i].tried = false;
+        if (!g_db_covers[i].srv && (g_db_covers[i].waiting || all)) g_db_covers[i].tried = false;
     for (i32 i = 0; i < g_art_count; i++)
-        if (g_art[i].state == ART_DONE && !g_art[i].srv && (g_art[i].waiting || e.a == GAMEDB_LOADED)) {
+        if (g_art[i].state == ART_DONE && !g_art[i].srv && (g_art[i].waiting || all)) {
             g_art[i].state = ART_NEW;
             g_art_worker.dirty = true;
         }
-    if (e.a == GAMEDB_LOADED) g_art_worker.dirty = true;
-    if (!g_app.config.flat_look && (e.a == GAMEDB_LOADED || e.a == GAMEDB_ART)) art_worker_wake(true);
+    if (all) g_art_worker.dirty = true;
+    if (!g_app.config.flat_look && (all || e.a == GAMEDB_ART)) art_worker_wake(true);
     art_textures_update(); // with the window hidden too, so the textures are ready when it shows
     ui_wake();
 }
