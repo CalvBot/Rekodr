@@ -518,7 +518,10 @@ static u32 discord_fake(const char *method, const char *where, const char *, con
     if (!strcmp(where, "rekodr/AbCdEfGh12345678/discord-page.txt")) snprintf(resp, cap, "1700000000000 200\n");
     else if (!strcmp(where, "rekodr/AbCdEfGh12345678/discord-social.txt"))
         snprintf(resp, cap, "1700000000100 missing\n1700000001000 there 5\n");
-    else return 404;
+    else { // an empty 404 would say the key isn't taken (r2_s3_check)
+        snprintf(resp, cap, "<Error><Code>NoSuchKey</Code></Error>");
+        return 404;
+    }
     return 200;
 }
 
