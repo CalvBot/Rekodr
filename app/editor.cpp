@@ -48,18 +48,20 @@ static void edit_write_layers(FILE *f, const EditRecord &e)
 static const char *const EDIT_FORMAT = CLIP_FORMAT;
 
 // Reads `file` into e. A file whose first line isn't EDIT_FORMAT gives an empty edit, unless `bare` (a file from
-// before the format had a name, which edit_files_migrate reads once).
-static void edit_parse(const Path &file, EditRecord *e, bool bare)
+// before the format had a name, which edit_files_migrate reads once). False when the file couldn't be opened or read
+// to its end.
+static bool edit_parse(const Path &file, EditRecord *e, bool bare)
 {
     *e = {};
     FILE *f = _wfopen(file.s, L"rb");
-    if (!f) return;
+    if (!f) return false;
     static thread_local char line[16 * 1024]; // a note's line (a comment) can be long
     if (!bare) {
         if (!fgets(line, sizeof line, f) || strcmp(trim(line), EDIT_FORMAT)) {
             log_line("editor: an edit file isn't %s: left as it is", EDIT_FORMAT);
+            bool read = !ferror(f);
             fclose(f);
-            return;
+            return read;
         }
     }
     while (fgets(line, sizeof line, f)) {
@@ -171,43 +173,38 @@ static void edit_parse(const Path &file, EditRecord *e, bool bare)
             }
         }
     }
+    bool read = !ferror(f);
     fclose(f);
+    return read;
 }
 
 static void edit_read(const Path &file, EditRecord *e) { edit_parse(file, e, false); }
 
 // Writes the edit into the clip's file, its notes kept as they are (clipfile.cpp). A default edit leaves the notes
-// alone, and no file when there are none.
-static void edit_write_body(const Path &file, const EditRecord &e);
-static void edit_write(const Path &file, const EditRecord &e)
+// alone, and no file when there are none. False when it couldn't be written: the file is then as it was.
+static bool edit_write_body(const Path &file, const EditRecord &e);
+static bool edit_write(const Path &file, const EditRecord &e)
 {
     AcquireSRWLockExclusive(&g_clipfile_lock);
-    edit_write_body(file, e);
+    bool ok = edit_write_body(file, e);
     ReleaseSRWLockExclusive(&g_clipfile_lock);
+    return ok;
 }
 
-static void edit_write_body(const Path &file, const EditRecord &e)
+static bool edit_write_body(const Path &file, const EditRecord &e)
 {
     static char notes[64 * 1024];
     if (!clipfile_read_part(file, true, notes, sizeof notes)) {
         log_line("editor: the clip's file couldn't be read, or its notes are too long to keep: the edit isn't written");
-        return;
+        return false;
     }
-    if (edit_is_default(e)) { // nothing to remember but the notes
-        clipfile_write(file, notes, "");
-        return;
-    }
+    if (edit_is_default(e)) return clipfile_write(file, notes, ""); // nothing to remember but the notes
     Path dir = file;
     wchar_t *slash = wcsrchr(dir.s, L'\\');
     if (slash) *slash = 0;
     SHCreateDirectoryExW(0, dir.s, 0);
-    Path tmp = {};
-    swprintf(tmp.s, MAX_PATH, L"%s.tmp", file.s);
-    FILE *f = _wfopen(tmp.s, L"wb");
-    if (!f) {
-        log_line("editor: couldn't write the edit");
-        return;
-    }
+    FILE *f = file_new(file);
+    if (!f) return false;
     fprintf(f, "%s\n%s", EDIT_FORMAT, notes);
     if (e.mode == EDIT_ADVANCED) {
         fprintf(f, "mode = advanced\n"
@@ -232,9 +229,7 @@ static void edit_write_body(const Path &file, const EditRecord &e)
             if (e.muted[t]) fprintf(f, "volume = %d 1 1\n", t);
         edit_write_layers(f, e);
         if (e.height) fprintf(f, "height = %d\n", e.height);
-        fclose(f);
-        if (!replace_file(tmp.s, file.s)) DeleteFileW(tmp.s);
-        return;
+        return file_new_done(f, file);
     }
     fprintf(f, "# Rekodr edit: pieces kept in the order they play (from to, seconds; then f fade or x crossfade and\n"
                "# its length when the piece before goes into it that way), fades from and to black (in out, seconds),\n"
@@ -263,13 +258,13 @@ static void edit_write_body(const Path &file, const EditRecord &e)
             fprintf(f, "ckey = %c %.3f %.3f %d\n", "bcs"[c], e.color[c][k].t, e.color[c][k].v, e.color[c][k].ease);
     edit_write_layers(f, e);
     if (e.height) fprintf(f, "height = %d\n", e.height);
-    fclose(f);
-    if (!replace_file(tmp.s, file.s)) DeleteFileW(tmp.s);
+    return file_new_done(f, file);
 }
 
-// Each <name>.edit.txt in the Data folder `data` rewritten as <name>.rkdr, and the old file deleted once the .rkdr
-// is there (or the edit was empty). One that couldn't be written stays, for the next try. The library runs it before
-// each scan, so everything that looks for an edit finds the .rkdr. How many old files went.
+// Each <name>.edit.txt in the Data folder `data` rewritten as <name>.rkdr, and the old file deleted once it was
+// read whole and the .rkdr is there (or the edit was empty). One that couldn't be read or written stays, for the next
+// try. The library runs it before each scan, so everything that looks for an edit finds the .rkdr. How many old files
+// went.
 static i32 edit_files_migrate(const Path &data)
 {
     WIN32_FIND_DATAW fd;
@@ -283,9 +278,7 @@ static i32 edit_files_migrate(const Path &data)
         static EditRecord e;
         bool done = path_is_file(to.s);
         if (!done) {
-            edit_parse(old, &e, true);
-            edit_write(to, e);
-            done = edit_is_default(e) || path_is_file(to.s);
+            done = edit_parse(old, &e, true) && (edit_is_default(e) || edit_write(to, e));
         }
         if (!done) log_line("editor: couldn't rewrite an edit file as .rkdr: it stays for the next try");
         else if (DeleteFileW(old.s)) n++;

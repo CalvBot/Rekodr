@@ -316,7 +316,8 @@ static FILE *file_new(const Path &path)
 static bool file_new_done(FILE *f, const Path &path)
 {
     Path tmp = file_new_tmp(path);
-    bool ok = fclose(f) == 0 && replace_file(tmp.s, path.s);
+    bool written = !ferror(f); // a write that failed midway: fclose only tells of the last one
+    bool ok = fclose(f) == 0 && written && replace_file(tmp.s, path.s);
     if (!ok) {
         log_line("couldn't save %ls (%d)", wcsrchr(path.s, L'\\') ? wcsrchr(path.s, L'\\') + 1 : path.s, (int)GetLastError());
         DeleteFileW(tmp.s);

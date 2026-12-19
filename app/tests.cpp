@@ -5783,6 +5783,43 @@ TEST(test_edit_rkdr)
       r.height == 720);
     edit_read(path_join(data, L"Other.0123456789abcdef.rkdr"), &r);
     T(r.mode == EDIT_ADVANCED && r.item_count == 1 && r.items[0].to == 5);
+
+    // An old file that can't be read isn't taken for an empty one: it stays until it can
+    put(L"Held.edit.txt", "height = 720\n");
+    Path held = path_join(data, L"Held.edit.txt"), held_to = path_join(data, L"Held.rkdr");
+    HANDLE h = CreateFileW(held.s, GENERIC_READ, FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0); // may be deleted, not read
+    T(h != INVALID_HANDLE_VALUE);
+    T(edit_files_migrate(data) == 0);
+    CloseHandle(h);
+    T(path_is_file(held.s) && !path_exists(held_to.s));
+    T(edit_files_migrate(data) == 1 && !path_exists(held.s));
+    edit_read(held_to, &r);
+    T(r.height == 720);
+
+    // A write that fails midway, as on a full disk, leaves the clip's file with its edit and notes; a stream open for
+    // reading fails every write, and its fclose still succeeds
+    const char *v = "ace";
+    T(clipfile_set(held_to, "tags", &v, 1));
+    put(L"Held.rkdr.tmp", "rkdr 1\n");
+    FILE *cut = _wfopen(file_new_tmp(held_to).s, L"rb");
+    T(cut && fputs("height = 1080\n", cut) < 0);
+    T(cut && !file_new_done(cut, held_to));
+    T(!path_exists(file_new_tmp(held_to).s));
+    edit_read(held_to, &r);
+    static ClipNotes c;
+    clipfile_read(held_to, &c);
+    T(r.height == 720 && !strcmp(c.tags, "ace"));
+    CreateDirectoryW(file_new_tmp(held_to).s, 0); // nothing can be written beside it
+    e.height = 1080;
+    T(!edit_write(held_to, e));
+    RemoveDirectoryW(file_new_tmp(held_to).s);
+    edit_read(held_to, &r);
+    T(r.height == 720);
+    T(edit_write(held_to, e));
+    edit_read(held_to, &r);
+    clipfile_read(held_to, &c);
+    T(r.height == 1080 && !strcmp(c.tags, "ace"));
+    e.height = 720;
     T(!path_exists(path_join(data, L"Empty.rkdr").s)); // nothing to keep
     edit_read(path_join(data, L"Both.rkdr"), &r);
     T(r.height == 720); // the .rkdr there stays
@@ -5797,7 +5834,7 @@ TEST(test_edit_rkdr)
       !wcscmp(wcsrchr(lib_wave_path(it).s, L'\\'), L"\\Clip A.wave"));
 
     const wchar_t *names[] = {L"New.rkdr", L"Bare.rkdr", L"Later.rkdr", L"Clip A.rkdr",
-                              L"Other.0123456789abcdef.rkdr", L"Both.rkdr"};
+                              L"Other.0123456789abcdef.rkdr", L"Both.rkdr", L"Held.rkdr"};
     for (const wchar_t *n : names) DeleteFileW(path_join(data, n).s);
     T(RemoveDirectoryW(data.s));
 }
