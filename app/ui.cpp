@@ -732,6 +732,7 @@ static void capture_watch(bool closed); // setup.cpp
 
 static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    off_screen_hold(msg, lp);
     ui_unfocused_modifiers(hwnd, msg);
     tl_zoom_key_message(msg, wp, lp);
     if (ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) {
@@ -781,6 +782,7 @@ static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         MINMAXINFO *m = (MINMAXINFO *)lp;
         m->ptMinTrackSize.x = (LONG)(850 * g_dpi_scale);
         m->ptMinTrackSize.y = (LONG)(560 * g_dpi_scale);
+        if (off_screen()) m->ptMaxTrackSize = {3840, 2400}; // Windows' own limit is the size of the monitors
         return 0;
     }
     }
@@ -897,11 +899,12 @@ static bool ui_init()
     if (is_test_copy() && (on_main ? main_monitor(&work, &mon) : rightmost_monitor(&work, &mon)) &&
         GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy) == S_OK)
         scale = dx / 96.f;
+    if (off_screen()) work = off_screen_area(); // only the scale is the monitor's: a small one doesn't make it small
     i32 w = ImMin((i32)(1280 * scale), (i32)(work.right - work.left)), h = ImMin((i32)(800 * scale), (i32)(work.bottom - work.top));
     i32 x = work.left + (work.right - work.left - w) / 2, y = work.top + (work.bottom - work.top - h) / 2;
     state_place(&x, &y, &w, &h);
     live_place(work, &x, &y, &w, &h);
-    if (off_screen()) x = off_screen_area().left, y = off_screen_area().top;
+    if (off_screen()) x = work.left, y = work.top;
     wchar_t title[64];
     ui_window_title(title, COUNT(title), UPDATE_RELEASE_BUILD, REKODR_COMMIT);
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, title, WS_OVERLAPPEDWINDOW, x, y, w, h, 0, 0, inst, 0);

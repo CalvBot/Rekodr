@@ -747,6 +747,7 @@ static void toast_share_poll(Toast &t)
 
 static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    off_screen_hold(msg, lp);
     Toast *tp = (Toast *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (!tp) return DefWindowProcW(hwnd, msg, wp, lp);
     Toast &t = *tp;

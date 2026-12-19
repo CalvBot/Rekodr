@@ -51,13 +51,22 @@ static bool off_screen()
     return is_test_copy() && GetEnvironmentVariableA("REKODR_MONITOR", want, sizeof want) == 3 && !strcmp(want, "off");
 }
 
-// A monitor-sized place past the right edge of every monitor, where an off-screen test copy's windows go: drawn
-// (a test can read them back), seen by no one
-static RECT off_screen_area()
+// A monitor-sized place far past the right edge of any desktop, where an off-screen test copy's windows go: drawn
+// (a test can read them back), seen by no one. It is the same whatever monitors there are, as they can change while the
+// copy runs (Remote Desktop comes or goes). Below 32767: window messages carry places in 16 bits.
+static const i32 OFF_SCREEN_X = 20000;
+static RECT off_screen_area() { return {OFF_SCREEN_X, 0, OFF_SCREEN_X + 3840, 2400}; }
+
+// For the window procedures of the main window, the toasts and the installer: an off-screen one stays there, whoever
+// moves it. Windows does so itself when the monitors or their scale change. A move that doesn't ask first
+// (SWP_NOSENDCHANGING) is taken back. -32000 is where Windows puts a minimised one.
+static void off_screen_hold(UINT msg, LPARAM lp)
 {
-    i32 x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 200;
-    i32 y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    return {x, y, x + 2560, y + 1440};
+    if ((msg != WM_WINDOWPOSCHANGING && msg != WM_WINDOWPOSCHANGED) || !off_screen()) return;
+    WINDOWPOS *p = (WINDOWPOS *)lp;
+    if ((p->flags & SWP_NOMOVE) || p->x >= OFF_SCREEN_X || p->x == -32000) return;
+    if (msg == WM_WINDOWPOSCHANGING) p->x = OFF_SCREEN_X;
+    else SetWindowPos(p->hwnd, 0, OFF_SCREEN_X, p->y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 // ShellExecute's "open", but an off-screen test copy only logs it and answers as if it opened, and any other test

@@ -952,6 +952,7 @@ static void install_page(InstallView &v)
 
 static LRESULT install_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    off_screen_hold(msg, lp);
     if (ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return 1;
     switch (msg) {
     case WM_CLOSE: g_install_win.closed = true; return 0;

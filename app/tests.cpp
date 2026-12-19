@@ -916,6 +916,18 @@ TEST(test_off_screen_windows)
     RECT area = off_screen_area();
     T(area.right - area.left >= 1280 && area.bottom - area.top >= 800);
     T(!MonitorFromRect(&area, MONITOR_DEFAULTTONULL)); // on no monitor
+    // Far past the screens' right edge, not next to it, so one that comes later isn't there either; its far end still
+    // fits in a window message
+    T(area.left == OFF_SCREEN_X && area.right < 32767);
+    T(area.left - (GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN)) >= 3840);
+    // A move onto a monitor ends there too; a size, a move further out and a minimise stay as asked
+    auto held = [](i32 x, UINT flags) {
+        WINDOWPOS p = {0, 0, x, 50, 1280, 800, flags};
+        off_screen_hold(WM_WINDOWPOSCHANGING, (LPARAM)&p);
+        return p.y == 50 && p.cx == 1280 && p.cy == 800 ? p.x : -1;
+    };
+    T(held(0, 0) == OFF_SCREEN_X && held(-1920, 0) == OFF_SCREEN_X);
+    T(held(0, SWP_NOMOVE) == 0 && held(OFF_SCREEN_X + 300, 0) == OFF_SCREEN_X + 300 && held(-32000, 0) == -32000);
     RECT work = {};
     PopupCorner corner;
     HMONITOR mon = (HMONITOR)1;
@@ -928,7 +940,7 @@ TEST(test_off_screen_windows)
     RECT second = {at.x, at.y, at.x + 360, at.y + 120};
     T(second.bottom <= up.top && !MonitorFromRect(&second, MONITOR_DEFAULTTONULL));
     SetEnvironmentVariableA("REKODR_MONITOR", 0);
-    T(!off_screen());
+    T(!off_screen() && held(100, 0) == 100);
     T(toast_monitor(&work, &corner, &mon) && mon && MonitorFromRect(&work, MONITOR_DEFAULTTONULL) == mon);
     SetEnvironmentVariableA("REKODR_MONITOR", set ? had : 0);
 }
@@ -1038,6 +1050,11 @@ TEST(test_toast_png)
     toast_saved_show(SAVE_CLIP, "C:\\nowhere\\clip.mp4", false, "");
     RECT r = {};
     T(g_toast_saved.open && GetWindowRect(g_toast_saved.hwnd, &r) && !MonitorFromRect(&r, MONITOR_DEFAULTTONULL));
+    RECT moved = {}; // moved onto the main monitor, as Windows can do when the monitors change: it doesn't go
+    SetWindowPos(g_toast_saved.hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    T(GetWindowRect(g_toast_saved.hwnd, &moved) && moved.left == OFF_SCREEN_X);
+    SetWindowPos(g_toast_saved.hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+    T(GetWindowRect(g_toast_saved.hwnd, &moved) && moved.left == OFF_SCREEN_X); // nor one that wasn't asked
     T(toast_png(png) && png_look(png, &w, &h, &opaque, &lit));
     T(w > 100 && h > 40 && opaque == (i32)(w * h) && lit > (i32)(w * h) / 2);
     toast_hide(g_toast_saved);
