@@ -531,11 +531,13 @@ static const BufferIdx *sessions_away_index(const Path &dir)
 }
 
 // The buffer folder setting changed from `from` to `to`. Sessions whose footage was in `from` follow it: a move took
-// the footage along, or there was none to take. Sessions in another folder stay there.
-static void sessions_buffer_moved(const Path &from, const Path &to)
+// the footage along, or there was none to take. With `only_open` the footage stayed in `from`: the sessions that ended
+// stay with it, and an open one goes along, as it is recorded into `to` from now on. Sessions in another folder stay
+// there.
+static void sessions_buffer_moved(const Path &from, const Path &to, bool only_open)
 {
     for (Session &s : g_app.sessions.items) {
-        if (s.state == SES_FREE || _wcsicmp(s.buffer.s, from.s)) continue;
+        if (s.state == SES_FREE || _wcsicmp(s.buffer.s, from.s) || (only_open && s.state != SES_OPEN)) continue;
         s.buffer = to;
         g_app.sessions.dirty = true;
     }

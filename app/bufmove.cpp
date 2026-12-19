@@ -65,7 +65,7 @@ static bool play_closing_wait(u32 ms);                  // play.cpp
 static void tl_play_let_go();                           // timeline.cpp
 static bool update_trial();                             // update.cpp
 
-static void sessions_buffer_moved(const Path &from, const Path &to); // sessions.cpp
+static void sessions_buffer_moved(const Path &from, const Path &to, bool only_open = false); // sessions.cpp
 
 static void sessions_folder_changed(); // sessions.cpp
 
@@ -726,7 +726,8 @@ static void bm_pick(const Path &to)
     BmPickKind kind = bm_pick_kind(c.buffer_dir, c.buffer_want.s[0] != 0, to);
     if (kind != BM_PICK_MOVE) {
         g_bm.phase = BM_IDLE;
-        if (kind == BM_PICK_EMPTY) sessions_buffer_moved(c.buffer_dir, to);
+        // The fallback folder's footage stays in it, and so do the sessions that ended; with none there they go along
+        if (kind == BM_PICK_EMPTY) sessions_buffer_moved(c.buffer_dir, to, bm_has_buffer(c.buffer_dir));
         bm_known_add(c.buffer_dir);
         bm_known_add(to);
         char a[MAX_PATH * 3], b[MAX_PATH * 3];

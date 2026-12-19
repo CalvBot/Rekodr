@@ -7585,6 +7585,64 @@ TEST(test_sessions_folder_back)
     g_rec.settings = keep_rec, g_rec.generation = keep_gen, g_sup.config_serial = keep_serial;
 }
 
+// Another Buffer folder picked while the setting's drive is missing: what was recorded into the fallback folder stays
+// there, and so do its sessions, which can still be saved. Without footage in it they go along to the new folder.
+TEST(test_sessions_pick_in_fallback)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static Paths keep_paths;
+    static Config keep_config;
+    static RecSettings keep_rec;
+    static BufMove keep_bm;
+    keep_paths = g_app.paths, keep_config = g_app.config, keep_rec = g_rec.settings, keep_bm = g_bm;
+    auto keep_gen = g_rec.generation;
+    LONG keep_serial = g_sup.config_serial;
+    i64 keep_oldest = g_app.recorder.oldest_us;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-sespick-%lu", temp, GetCurrentProcessId());
+    remove_tree(root);
+    SHCreateDirectoryExW(0, root.s, 0);
+    g_app.paths.config_dir = g_app.paths.local_dir = root, g_app.paths.settings = path_join(root, L"settings.txt");
+    Config &c = g_app.config;
+    Sessions &ss = g_app.sessions;
+    for (i32 i = 0; i < 2; i++) {
+        bool footage = i == 0;
+        Path fallback = path_join(root, footage ? L"fallback" : L"bare"), picked = path_join(root, L"picked");
+        SHCreateDirectoryExW(0, fallback.s, 0);
+        if (footage) {
+            Path run = path_join(fallback, L"video\\20260101_120000_000");
+            SHCreateDirectoryExW(0, run.s, 0);
+            put_file(path_join(run, L"anchor.txt"), "1000000");
+            put_file(path_join(run, L"list.csv"), "v_00000.mkv,0.000000,2.000000\n");
+            put_file(path_join(run, L"v_00000.mkv"), "x");
+        }
+        T(bm_has_buffer(fallback) == footage);
+        c.buffer_dir = fallback, c.buffer_want = path_join(root, L"unplugged");
+        g_bm = {};
+        memset(&ss, 0, sizeof ss);
+        ss.loaded = true;
+        Session *s = session_new("game.exe", "Game", 1500000, 2500000);
+        s->state = SES_NOT_SAVED;
+        u32 id = s->id, open = session_new("other.exe", "Other", 1500000, 2500000)->id;
+        bm_pick(picked);
+        T(!bm_busy() && !_wcsicmp(c.buffer_dir.s, picked.s) && !c.buffer_want.s[0]);
+        T(session_find(id) && !_wcsicmp(session_find(id)->buffer.s, footage ? fallback.s : picked.s));
+        T(!_wcsicmp(session_find(open)->buffer.s, picked.s)); // still being recorded, into the new folder
+        if (footage) { // its footage is looked for in the fallback folder, and found
+            T(g_ses_away.thread && WaitForSingleObject(g_ses_away.thread, 10000) == WAIT_OBJECT_0);
+            sessions_away_take();
+            T(session_find(id) && sessions_away_index(fallback) && sessions_away_index(fallback)->seg_count == 1);
+        }
+        sessions_away_reset();
+    }
+    sessions_stop();
+    memset(&ss, 0, sizeof ss);
+    remove_tree(root);
+    g_app.paths = keep_paths, g_app.config = keep_config, g_bm = keep_bm, g_app.recorder.oldest_us = keep_oldest;
+    g_rec.settings = keep_rec, g_rec.generation = keep_gen, g_sup.config_serial = keep_serial;
+}
+
 // The log: lines queue on the calling thread and reach the file in order once flushed
 TEST(test_log_queue)
 {
