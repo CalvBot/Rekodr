@@ -24,15 +24,18 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
 - **Free.** Every feature, for everyone.
 
 ## Install
-Run `rekodr-setup.exe`. It installs for your Windows account only, with no admin prompt, and starts with Windows.
+Run `rekodr-setup.exe`. It installs for your Windows account only, with no admin prompt, and starts with
+Windows unless you turn that off in the setup.
 The installer isn't signed, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
 
 Rekodr updates itself. If a new version crashes in its first minute or can't record, it goes back to the one before.
-It needs Windows 10 or 11.
+It needs 64-bit Windows 11, or an up-to-date 64-bit Windows 10.
 
-To start again from nothing, uninstall it from Windows Settings > Apps and tick **Also remove my settings**. Clips
-and sessions are never deleted. Your Cloudflare bucket and clip pages stay; remove them first with **Options >
-Integrations > Storage > Cloudflare > Advanced > Remove Rekodr from Cloudflare**.
+To go back to the first settings, uninstall it from Windows Settings > Apps and tick **Also remove my settings**.
+Clips and saved sessions are never deleted, nor are the Library's names, folders, markers and tags. The replay
+buffer, with any session you haven't saved, is deleted unless you tick **Keep the replay buffer**. Your Cloudflare
+bucket and clip pages stay; remove them first with **Options > Integrations > Storage > Cloudflare > Advanced >
+Remove Rekodr from Cloudflare**.
 
 ## Stream Deck
 **Options > Integrations > Stream Deck > Install keys** adds three keys to Stream Deck:
@@ -65,7 +68,7 @@ keys use the same commands.
 | `timeline` | Shows the timeline. |
 | `quick` | Shows the timeline with the last 30 s picked. |
 | `options` | Shows Options. |
-| `show <page>` | Shows a page: `clips`, `sessions`, `player`, `timeline`, `help`, or an Options tab (`apps`, `recording`, `hotkeys`, `integrations`, `auto-markers`, `storage`, `general`). |
+| `show <page>` | Shows a page: `clips`, `sessions`, `player`, `timeline`, `help`, `news`, `privacy`, or an Options tab (`apps`, `recording`, `hotkeys`, `integrations`, `auto-markers`, `storage`, `general`). |
 | `edit <path>` | Opens a file in the editor. |
 | `open-in <name>` | Opens the editor's clip in another video editor, by the start of its name. |
 | `folder` | Opens this year's clips folder. |
@@ -80,7 +83,8 @@ state and each save's result back. [docs/SCRIPTING.md](docs/SCRIPTING.md) explai
 
 ## Files
 Settings are kept in `%APPDATA%\Rekodr`, and the log and crash dumps in `%LOCALAPPDATA%\Rekodr`. Clips and
-sessions are saved in `<Videos>\Rekodr` unless Options says otherwise.
+sessions are saved in `<Videos>\Rekodr` unless Options says otherwise. In the same folder, `Data` holds
+your edits, layers and render notes, and `Projects` the edits you export for other editors.
 
 The cache folder, `%LOCALAPPDATA%\Rekodr\cache` unless Options moves it, holds what Rekodr can make again:
 thumbnails, waveforms, Timeline colours, game art and lookups, webcam copies, a downloaded update and Share's
