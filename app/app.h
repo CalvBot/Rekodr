@@ -1116,7 +1116,8 @@ struct Library {
     i32      folder_items[LIB_MAX_FOLDERS]; // this view's cards in each, in the date range
     LibFiled filed[LIB_MAX_ITEMS]; // the cards that are in folders, in key order
     i32      filed_count;
-    bool     folders_loaded;
+    bool     folders_loaded;       // the folders and favourites have been read (lib_lists_load)
+    bool     folders_unread;       // ...or are there but couldn't be: none show, and none are changed
     i32      folder_renaming;      // the folder whose name is being edited in the list, index + 1; 0 = none
     bool     folder_focus;         // give its name field the keyboard next frame
     char     folder_buf[64];

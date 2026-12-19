@@ -2069,11 +2069,11 @@ static int lib_sort_cmp(const void *pa, const void *pb)
 }
 
 // Folders: groups of clips, and of sessions, made by hand (each view has its own). A card can be in several. The
-// folders are listed in Data\folders.txt (lib_folders_load), and each card's file says the ones it is in.
+// folders are listed in Data\folders.txt (lib_lists_load), and each card's file says the ones it is in.
 
 static void lib_message(bool error, const char *fmt, ...);
 static void lib_refilter();
-static void lib_favourites_load();
+static void lib_favourites_parse(char *text);
 static const char *lib_noun(i32 n);
 
 static const char *lib_view_word(LibView v) { return v == LIB_SESSIONS ? "sessions" : "clips"; }
@@ -2128,32 +2128,75 @@ static void lib_folder_mask_set(u64 key, u64 mask)
 // The folders of each view: <save_dir>\Data\folders.txt, a line "folder | <clips or sessions> | <name>" each. The cards
 // in them are in the cards' own files ("folder = ", clipfile.cpp), taken from each scan (lib_notes_apply).
 static Path lib_folders_file() { return path_join(save_data_dir(g_app.config.save_dir), L"folders.txt"); }
+static Path lib_favourites_file() { return path_join(save_data_dir(g_app.config.save_dir), L"favourites.txt"); }
 
 static void lib_notes_apply(bool force);
 
-static void lib_folders_load()
+// A list in Data, whole, into `text` (malloc'd, 0 when there's no such file). False when it can't be read: it's there
+// but held, or its drive doesn't answer.
+static bool lib_list_read(const Path &file, char **text)
+{
+    const Path &save = g_app.config.save_dir;
+    DWORD err = 0;
+    *text = read_file(file.s, 0, &err);
+    return !err || (err == ERROR_PATH_NOT_FOUND && (!save.s[0] || lib_dir_answered(save))); // no Data folder yet
+}
+
+static void lib_folders_parse(char *text)
 {
     Library &lib = g_app.library;
-    lib.folders_loaded = true;
     lib.folder_count = 0;
-    lib_lists_to_data(g_app.config.save_dir);
-    if (FILE *f = _wfopen(lib_folders_file().s, L"rb")) {
-        char line[512];
-        while (fgets(line, sizeof line, f)) {
-            char first[32] = "", view[16] = "", name[64] = "";
-            if (sscanf(line, "%31[^|]| %15[^| \r\n] | %63[^|\r\n]", first, view, name) != 3) continue;
-            LibView v = !strcmp(view, "sessions") ? LIB_SESSIONS : LIB_CLIPS;
-            char *n = trim(name);
-            if (strcmp(trim(first), "folder") || !*n || lib.folder_count == LIB_MAX_FOLDERS || lib_folder_find(v, n) >= 0)
-                continue;
-            str_set(lib.folders[lib.folder_count].name, n);
-            lib.folders[lib.folder_count++].view = v;
-        }
-        fclose(f);
+    for (char *line = text, *next; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        char first[32] = "", view[16] = "", name[64] = "";
+        if (sscanf(line, "%31[^|]| %15[^| \r\n] | %63[^|\r\n]", first, view, name) != 3) continue;
+        LibView v = !strcmp(view, "sessions") ? LIB_SESSIONS : LIB_CLIPS;
+        char *n = trim(name);
+        if (strcmp(trim(first), "folder") || !*n || lib.folder_count == LIB_MAX_FOLDERS || lib_folder_find(v, n) >= 0)
+            continue;
+        str_set(lib.folders[lib.folder_count].name, n);
+        lib.folders[lib.folder_count++].view = v;
     }
-    lib_favourites_load();
-    lib_notes_apply(true);
-    log_line("library: %d folders, %d cards in them", lib.folder_count, lib.filed_count);
+}
+
+enum { LIB_LISTS_RETRY_MS = 2000 };
+static u64 g_lib_lists_try_ms; // GetTickCount64 from which unread lists are tried again
+
+// Reads the folders and the favourites, both or neither, as a folder's rename and delete change both. While one can't
+// be read nothing is taken from them and nothing written to them (lib_lists_ready), and they are tried again every
+// LIB_LISTS_RETRY_MS while the Library shows. True once they are loaded.
+static bool lib_lists_load()
+{
+    Library &lib = g_app.library;
+    if (lib.folders_loaded) return true;
+    if (lib.folders_unread && GetTickCount64() < g_lib_lists_try_ms) return false;
+    lib_lists_to_data(g_app.config.save_dir);
+    char *folders = 0, *favourites = 0;
+    bool ok = lib_list_read(lib_folders_file(), &folders) && lib_list_read(lib_favourites_file(), &favourites);
+    bool first = !lib.folders_unread;
+    if (ok) {
+        lib_folders_parse(folders);
+        lib_favourites_parse(favourites);
+    }
+    free(folders);
+    free(favourites);
+    lib.folders_loaded = ok;
+    lib.folders_unread = !ok;
+    if (ok || first) lib_notes_apply(true); // the comments and tags show without the folders too
+    if (ok) log_line("library: %d folders, %d cards in them", lib.folder_count, lib.filed_count);
+    else if (first) log_line("library: the folders or favourites can't be read: they stay as they are until they can");
+    g_lib_lists_try_ms = GetTickCount64() + LIB_LISTS_RETRY_MS;
+    return ok;
+}
+
+// Whether the folders and favourites may be changed. While they can't be read the player is told that nothing was, as
+// writing them would leave only the change.
+static bool lib_lists_ready()
+{
+    if (lib_lists_load()) return true;
+    lib_message(true, "Folders and favourites can't be read right now: nothing changed. Try again in a moment");
+    return false;
 }
 
 // The folders a card was in as last written to its file: a hash of its folder lines, by key, so lib_folders_save
@@ -2276,14 +2319,13 @@ static i32 lib_favourite_find(const char *list, const char *name)
     return -1;
 }
 
-static void lib_favourites_load()
+static void lib_favourites_parse(char *text)
 {
     Library &lib = g_app.library;
     lib.favourite_count = 0;
-    FILE *f = _wfopen(path_join(save_data_dir(g_app.config.save_dir), L"favourites.txt").s, L"rb");
-    if (!f) return;
-    char line[256];
-    while (fgets(line, sizeof line, f) && lib.favourite_count < LIB_MAX_FAVOURITES) {
+    for (char *line = text, *next; line && *line && lib.favourite_count < LIB_MAX_FAVOURITES; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
         LibFavourite p = {};
         char list[16] = "", name[64] = "";
         if (sscanf(line, "%15[^| ] | %63[^|\r\n]", list, name) != 2) continue;
@@ -2293,13 +2335,12 @@ static void lib_favourites_load()
         str_set(p.name, n);
         lib.favourites[lib.favourite_count++] = p;
     }
-    fclose(f);
 }
 
 static void lib_favourites_save()
 {
     Library &lib = g_app.library;
-    Path path = path_join(save_data_dir(g_app.config.save_dir), L"favourites.txt");
+    Path path = lib_favourites_file();
     FILE *f = file_new(path);
     if (!f) {
         lib_message(true, "Couldn't save the favourites");
@@ -2313,6 +2354,7 @@ static void lib_favourites_save()
 static void lib_favourite_set(const char *list, const char *name, bool on)
 {
     Library &lib = g_app.library;
+    if (!lib_lists_ready()) return;
     i32 i = lib_favourite_find(list, name);
     if (on == (i >= 0)) return;
     if (on) {
@@ -2364,6 +2406,7 @@ static void lib_folder_clean(char (&out)[64], const char *in)
 static i32 lib_folder_new(const char *base)
 {
     Library &lib = g_app.library;
+    if (!lib_lists_ready()) return -1;
     if (lib.folder_count == LIB_MAX_FOLDERS) {
         lib_message(true, "That's as many folders as there can be");
         return -1;
@@ -2844,7 +2887,7 @@ static void library_on_event(const Event &e)
         if (!lib.deleting && !running) g_lib_dim_count = 0; // those that went are out of the list now
         lib.scanned = true;
         lib.scanning = running;
-        if (lib.folders_loaded) lib_notes_apply(false);
+        if (lib.folders_loaded || lib.folders_unread) lib_notes_apply(false);
         lib_refilter();
         lib_unused_sweep();
         break;
@@ -8928,10 +8971,7 @@ static void screen_library()
     Library &lib = g_app.library;
     if (!lib.scanned && !lib.scanning) library_rescan();
     lib_watch_poll();
-    if (!lib.folders_loaded) {
-        lib_folders_load();
-        lib_refilter();
-    }
+    if (!lib.folders_loaded && lib_lists_load()) lib_refilter();
     f32 fh = ImGui::GetFrameHeight(), switch_w = kit_px(2 * 104 + 4); // both switches are switch_w by fh
     if (!lib.player.open) lib_side_list(fh, switch_w);
 

@@ -9394,6 +9394,88 @@ static DWORD read_fail_one(const wchar_t *path, i32 entry)
     return ERROR_NETNAME_DELETED;
 }
 
+// folders.txt or favourites.txt there but not readable, or their drive away: neither is taken for empty, nothing is
+// written over them, and the player is told. Once both can be read they are there whole, and changes work again.
+TEST(test_library_lists_unread)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Library &lib = g_app.library;
+    static LibFolder keep_folders[LIB_MAX_FOLDERS];
+    static LibFavourite keep_favourites[LIB_MAX_FAVOURITES];
+    memcpy(keep_folders, lib.folders, sizeof keep_folders);
+    memcpy(keep_favourites, lib.favourites, sizeof keep_favourites);
+    i32 keep_fn = lib.folder_count, keep_pn = lib.favourite_count;
+    bool keep_loaded = lib.folders_loaded, keep_unread = lib.folders_unread;
+    LibView keep_view = lib.view;
+    Path keep_save = g_app.config.save_dir, keep_dir = g_app.paths.config_dir, root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-lists-%lu", temp, GetCurrentProcessId());
+    Path save = path_join(root, L"save"), data = save_data_dir(save);
+    SHCreateDirectoryExW(0, data.s, 0);
+    g_app.config.save_dir = save;
+    g_app.paths.config_dir = root;
+    lib.view = LIB_CLIPS;
+    Path folders = path_join(data, L"folders.txt"), favourites = path_join(data, L"favourites.txt");
+    const char *FOLDERS = "folder | clips | Best\r\nfolder | sessions | Old\r\n", *FAVOURITES = "clips | Best\r\n";
+    auto same = [](const Path &f, const char *want) {
+        char *text = read_file(f.s, 0);
+        bool ok = text && !strcmp(text, want);
+        free(text);
+        return ok;
+    };
+    auto unload = [&] {
+        lib.folders_loaded = lib.folders_unread = false;
+        lib.folder_count = lib.favourite_count = 0;
+        lib.message[0] = 0;
+        g_lib_lists_try_ms = 0;
+    };
+    g_read_fail = read_fail_one;
+    t_fail_entry = 0;
+    for (const Path &held : {folders, favourites}) {
+        T(write_whole_file(folders.s, FOLDERS) && write_whole_file(favourites.s, FAVOURITES));
+        unload();
+        t_fail_path = held;
+        t_fail_times = -1;
+        T(!lib_lists_load() && lib.folders_unread && !lib.folder_count && !lib.favourite_count);
+        T(lib_folder_new("New folder") == -1 && lib.message[0]);
+        lib.message[0] = 0;
+        lib_favourite_set("games", "Rust", true);
+        T(lib.message[0] && !lib.favourite_count);
+        T(same(folders, FOLDERS) && same(favourites, FAVOURITES));
+        t_fail_times = 0;
+        T(!lib_lists_load()); // not asked again yet
+        g_lib_lists_try_ms = 0;
+        T(lib_lists_load() && !lib.folders_unread && lib.folder_count == 2 && lib.favourite_count == 1);
+        T(lib_folder_new("New folder") == 2);
+        lib_favourite_set("games", "Rust", true);
+        T(same(folders, "folder | clips | Best\r\nfolder | sessions | Old\r\nfolder | clips | New folder\r\n"));
+        T(same(favourites, "clips | Best\r\ngames | Rust\r\n"));
+    }
+    g_read_fail = 0;
+    // A save folder with no Data yet has none, which is known; one on a drive that isn't there isn't
+    unload();
+    g_app.config.save_dir = path_join(root, L"new");
+    T(lib_lists_load() && !lib.folder_count);
+    wchar_t away = 0;
+    for (wchar_t d = L'Z'; d > L'C' && !away; d--)
+        if (!(GetLogicalDrives() >> (d - L'A') & 1)) away = d;
+    if (away) {
+        unload();
+        swprintf(g_app.config.save_dir.s, MAX_PATH, L"%c:\\Rekodr", away);
+        T(!lib_lists_load() && lib.folders_unread);
+    }
+    unload();
+    g_app.config.save_dir = keep_save;
+    g_app.paths.config_dir = keep_dir;
+    memcpy(lib.folders, keep_folders, sizeof keep_folders);
+    memcpy(lib.favourites, keep_favourites, sizeof keep_favourites);
+    lib.folder_count = keep_fn, lib.favourite_count = keep_pn;
+    lib.folders_loaded = keep_loaded, lib.folders_unread = keep_unread;
+    lib.view = keep_view;
+    lib.shown_count = 0;
+    install_delete_now(root.s);
+}
+
 // sessions.txt held by another program at start, or read only part way: nothing is loaded and the file stays as it is
 // until it can be read; then its sessions are there beside one made by hand meanwhile, whose id they don't take. The
 // layers of a session in another folder are kept while it can't be read, by main and by the recorder.
