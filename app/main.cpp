@@ -1308,6 +1308,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     live_save(true);
     state_save(true);
     play_volume_flush(true);
+    ed_save_record(); // an edit that couldn't be written before: one more try
     log_line("main: quitting");
     // Each part's stop, timed: the log names any that held the quit up
     struct { const char *name; void (*stop)(); } parts[] = {

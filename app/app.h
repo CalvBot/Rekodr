@@ -1174,6 +1174,8 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     EditRecord edit;
     EditRecord at_open;         // the edit as the clip was opened: a link of it changes when the edit does
     bool       dirty;           // the record changed and isn't written yet
+    bool       save_wait;       // its last write failed: the frames don't try again until it changes (ed_autosave)
+    bool       save_told;       // the player was told so, once until a write works or another clip opens
     Player     player;
     i32        tab;             // side panel: 0 edit, 1 keep and share
     i32        solo;            // the track heard alone, -1 = all (for listening only: not saved)

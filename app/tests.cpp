@@ -5878,6 +5878,101 @@ TEST(test_edit_rkdr)
     T(RemoveDirectoryW(data.s));
 }
 
+static void put_file(const Path &p, const char *text);
+
+// An edit that can't be written (a full save drive) stays unsaved and the player is told once. The frames don't try
+// again by themselves; a change, a close and opening the clip again do, and the edit is there until a try works.
+TEST(test_edit_save_fails)
+{
+    CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+    char had[16] = {};
+    bool set = GetEnvironmentVariableA("REKODR_MONITOR", had, sizeof had) != 0;
+    SetEnvironmentVariableA("REKODR_MONITOR", "off");
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Editor &ed = g_app.editor;
+    static EditRecord keep_edit, keep_settled, r;
+    keep_edit = ed.edit, keep_settled = ed.settled;
+    LibItem keep_item = ed.item;
+    Path keep_save = g_app.config.save_dir, keep_path = ed.path;
+    bool keep_open = ed.open, keep_dirty = ed.dirty;
+    i32 keep_undo = ed.undo_count;
+    swprintf(g_app.config.save_dir.s, MAX_PATH, L"%srekodr-test-nosave-%u", temp, GetCurrentProcessId());
+    LibItem a = {}, b = {};
+    str_set(a.name, "Clip A"), str_set(a.ext, ".mp4");
+    a.key = 0xa, a.year = 2026;
+    b = a;
+    str_set(b.name, "Clip B");
+    b.key = 0xb;
+    Path file = lib_edit_path(a), block = file_new_tmp(file), footage = lib_item_path(a), dir = footage;
+    *wcsrchr(dir.s, L'\\') = 0;
+    SHCreateDirectoryExW(0, dir.s, 0);
+    put_file(footage, "v");
+    SHCreateDirectoryExW(0, block.s, 0); // in the way of every write
+    auto unblock = [&] { T(RemoveDirectoryW(block.s)); };
+    auto told = [&] { // whether a notice came since the last look
+        bool is = g_toast_saved.open;
+        if (is) toast_hide(g_toast_saved);
+        return is;
+    };
+    told();
+    auto change = [&](i32 h) { ed.edit.height = h, ed.dirty = true; };
+    ed.dirty = false;
+    ed_load_edit(a);
+    ed.item = a, ed.path = footage, ed.open = true;
+    ed.settled = ed.edit;
+
+    change(720);
+    ed_autosave();
+    T(ed.dirty && ed.save_wait && told() && !path_exists(file.s));
+    unblock();
+    ed_autosave(); // nothing changed: not tried, though it would work
+    T(ed.dirty && !path_exists(file.s));
+    CreateDirectoryW(block.s, 0);
+    change(1080);
+    ed_autosave(); // tried and failed again, and said nothing
+    T(ed.dirty && ed.save_wait && !told());
+    ed_save_record(); // as the clip closes
+    ed.open = false;
+    T(ed.dirty && !told());
+    ed_load_edit(a); // opened again: the unsaved edit, not the file's
+    T(ed.dirty && ed.edit.height == 1080);
+    unblock();
+    ed_save_record(); // as Rekodr quits
+    edit_read(file, &r);
+    T(!ed.dirty && !ed.save_wait && !ed.save_told && r.height == 1080 && !told());
+
+    // Once the clip is closed and its footage gone, no file is made for it
+    DeleteFileW(file.s);
+    ed.dirty = true;
+    DeleteFileW(footage.s);
+    ed_save_record();
+    T(!path_exists(file.s) && !told());
+    // Another clip has its own edit, and a failure of its own is told
+    ed_load_edit(b);
+    T(!ed.dirty && ed.edit.height == 0);
+    ed.item = b, ed.path = lib_item_path(b), ed.open = true;
+    ed.settled = ed.edit;
+    Path block_b = file_new_tmp(lib_edit_path(b));
+    CreateDirectoryW(block_b.s, 0);
+    change(480);
+    ed_autosave();
+    T(ed.dirty && told());
+    ed_undo(false); // an undo is a change too
+    RemoveDirectoryW(block_b.s);
+    ed_autosave();
+    T(!ed.dirty && !ed.save_told);
+
+    ed.undo_count = keep_undo, ed.redo_count = 0;
+    ed.edit = keep_edit, ed.settled = keep_settled, ed.item = keep_item, ed.path = keep_path;
+    ed.open = keep_open, ed.dirty = keep_dirty, ed.save_wait = ed.save_told = false;
+    install_delete_now(g_app.config.save_dir.s);
+    T(!path_exists(g_app.config.save_dir.s));
+    g_app.config.save_dir = keep_save;
+    SetEnvironmentVariableA("REKODR_MONITOR", set ? had : 0);
+    CoUninitialize();
+}
+
 // Charge reports: the scrubber takes out the player's names, the account ID, links, paths, quotes, hosts, files,
 // addresses and anything like a key or token, and keeps counts, units and fixed words; the Worker's status keeps its
 // shape with "removed" as a count; the log keeps the r2: and share lines since the event, newest first to stay.

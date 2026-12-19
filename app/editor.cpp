@@ -642,12 +642,36 @@ static void ed_apply_volumes()
     for (i32 t = 0; t < p.audio_count; t++) player_gain(&p, t, g[t]);
 }
 
+static void toast_notice(const char *title, const char *text, bool failed); // toast.cpp
+
+// Writes the edit when it changed. One that can't be written stays unsaved, and the player is told once; it's tried
+// again at the next change, at a button that saves, when the clip is closed, when one is opened and as Rekodr quits,
+// one try each. Once the clip is closed, only while its footage is still there (it may have been renamed or deleted).
 static void ed_save_record()
 {
     Editor &ed = g_app.editor;
     if (!ed.dirty || !ed.item.name[0]) return;
-    edit_write(lib_edit_path(ed.item), ed.edit);
-    ed.dirty = false;
+    if (!ed.open && !path_is_file(ed.path.s)) return;
+    if (edit_write(lib_edit_path(ed.item), ed.edit)) {
+        if (ed.save_told) log_line("editor: the edit of %s is saved now", ed.item.name);
+        ed.dirty = ed.save_wait = ed.save_told = false;
+        return;
+    }
+    ed.save_wait = true;
+    if (ed.save_told) return;
+    ed.save_told = true;
+    log_line("editor: the edit of %s couldn't be saved: it's kept to try again", ed.item.name);
+    if (!g_app.quitting) toast_notice("Edit not saved", "The save drive is full or can't be written to", true);
+}
+
+// The edit of `item`, about to be opened, into ed.edit: the one still unsaved when it's the clip that was open last,
+// else its file's
+static void ed_load_edit(const LibItem &item)
+{
+    Editor &ed = g_app.editor;
+    if (ed.dirty && ed.item.key == item.key && !_wcsicmp(lib_edit_path(ed.item).s, lib_edit_path(item).s)) return;
+    edit_read(lib_edit_path(item), &ed.edit);
+    ed.dirty = ed.save_wait = ed.save_told = false;
 }
 
 // Recent shares: the cache's Share copies, last shared first. Copies not shared for share_keep_days are cleared;
@@ -880,13 +904,12 @@ static void editor_open(const LibItem &item)
     ed.open = true;
     ed.pending[0] = 0;
     ed.pending_job = 0;
+    ed_load_edit(item);
     ed.item = item;
     ed.path = lib_item_path(item);
     g_ed_mark_n = clip_marks(ed.path, g_ed_marks, COUNT(g_ed_marks));
     g_ed_mark_pick = -1;
-    edit_read(lib_edit_path(item), &ed.edit);
     ed.at_open = ed.edit;
-    ed.dirty = false;
     ed.tracks_ready = false;
     ed.lane_drag = 0;
     ed.lane_scroll = 0;
@@ -1332,6 +1355,14 @@ static void ed_settle()
     ed_push(ed.undo, &ed.undo_count, COUNT(ed.undo), ed.settled);
     ed.redo_count = 0;
     ed.settled = ed.edit;
+    ed.save_wait = false;
+}
+
+// Each frame with nothing held: a change settles and is written
+static void ed_autosave()
+{
+    ed_settle();
+    if (g_app.editor.dirty && !g_app.editor.save_wait) ed_save_record();
 }
 
 static void ed_undo(bool redo)
@@ -1346,6 +1377,7 @@ static void ed_undo(bool redo)
     ed.edit = from[--*from_n];
     ed.settled = ed.edit;
     ed.dirty = true;
+    ed.save_wait = false;
     ed.play_piece = -1;
     ed_sel_clear();
     if (was_adv != adv_on()) { // Undo went back across Simple / Advanced
@@ -4422,10 +4454,7 @@ static void screen_editor()
         }
     }
     // A change settles once nothing is held: it goes on the undo list and the record is written.
-    if (!ImGui::IsAnyItemActive() && ed.lane_drag == ED_DRAG_NONE && !ed.adv_drag) {
-        ed_settle();
-        if (ed.dirty) ed_save_record();
-    }
+    if (!ImGui::IsAnyItemActive() && ed.lane_drag == ED_DRAG_NONE && !ed.adv_drag) ed_autosave();
     if (back) {
         editor_close();
         g_app.ui.screen = SCREEN_LIBRARY;
