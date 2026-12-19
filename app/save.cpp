@@ -1017,6 +1017,8 @@ static void save_free_name(const Path &dir, const wchar_t *stem, Path *file, Pat
     }
 }
 
+static void (*g_save_naming)(const Path &part); // the tests' program that opens a finished file before it's named
+
 // Listed while it's alive: the .part a job writes. A `whole` one stays listed.
 struct PartNote {
     Path part;
@@ -1033,6 +1035,7 @@ static u32 g_save_name_ms = 5000; // how long a finished file's name is tried fo
 // is `whole` then: it stays, and gets it later when it's `listed`. False with the move's error left for GetLastError.
 static bool save_give_name(PartNote *n, const Path &file, bool keep)
 {
+    if (g_save_naming) g_save_naming(n->part);
     for (u64 until = GetTickCount64() + g_save_name_ms;;) {
         if (MoveFileExW(n->part.s, file.s, 0)) {
             n->whole = false;

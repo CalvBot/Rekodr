@@ -3925,27 +3925,20 @@ TEST(test_edit_run)
     T(!strcmp(p.streams[1].title, CAM_STREAM_TITLE) && !strcmp(p.streams[2].title, "Mix") &&
       !strcmp(p.streams[4].title, "Mic") && !strcmp(p.genre, "Test Game") && p.chapter_count == 2);
 
-    // Another program has the finished file open from before it's whole: the Keep is told as failed, and its file stays
-    // until it can have its name
-    static Path open_part;
+    // Another program has the finished file open as it gets its name: the Keep is told as failed, and its file stays
+    // until it can have it
     static HANDLE open_file;
-    auto opens = [](void *) -> DWORD {
-        for (i32 i = 0; i < 6000; i++, Sleep(5)) {
-            open_file = CreateFileW(open_part.s, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0,
-                                    0);
-            if (open_file != INVALID_HANDLE_VALUE) break;
-        }
-        return 0;
+    open_file = INVALID_HANDLE_VALUE;
+    g_save_naming = [](const Path &part) {
+        open_file = CreateFileW(part.s, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
     };
     u32 keep_ms = g_save_name_ms;
     g_save_name_ms = 150;
-    open_part = path_join(e.out_dir, L"held.mp4.part");
+    Path open_part = path_join(e.out_dir, L"held.mp4.part");
     str_set(e.stem, "held");
     w->req = req;
-    HANDLE opener = thread_start(opens, 0);
     T(edit_run(w, out, sizeof out) == SAVE_EV_FAILED && strstr(out, "listed after the next save"));
-    WaitForSingleObject(opener, INFINITE);
-    CloseHandle(opener);
+    g_save_naming = 0;
     made = path_join(e.out_dir, L"held.mp4");
     T(open_file != INVALID_HANDLE_VALUE && path_exists(open_part.s) && !path_exists(made.s));
     CloseHandle(open_file);
