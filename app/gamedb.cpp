@@ -2583,7 +2583,7 @@ static i32 gamedb_want_at(const char *id, GameArt kind)
 
 // The games kept as having no pictures ("{}") that were asked about again this run. Each is asked again once a run,
 // however lately it was asked, so a game the service has learned of since gets its art without waiting a day.
-// With `mark`, `id` is being asked now. True if it was asked this run, and for every game once the list is full, so
+// With `mark`, `id` has just been asked. True if it was asked this run, and for every game once the list is full, so
 // none is asked again on every look. Any thread.
 static struct { SRWLOCK lock; char ids[256][48]; i32 count; } g_art_retried = {SRWLOCK_INIT};
 static bool art_retried(const char *id, bool mark)
@@ -2703,10 +2703,16 @@ static bool art_json_fetch(const char *id, const char *key, const char *name, u3
     bool none = there && art_none_unretried(id, fa);
     if (there && !none && !file_older_than(fa, art_json_days() * 24 * 3600)) return true;
     if (!g_gamedb.online) return there;
+    // Marked as asked again when this is done, not as it starts: until the answer is in, the "{}" from before isn't
+    // settled, so a picture looked for meanwhile is asked for too and shows when it comes
+    struct Asked {
+        const char *id;
+        ~Asked() { if (id) art_retried(id, true); }
+    } asked = {};
     char *body = 0;
     i64 len = 0;
     if (!g_gamedb.service[0]) {
-        if (none) art_retried(id, true);
+        if (none) asked.id = id;
         bool ok = g_gamedb.sgdb_key[0] ? sgdb_art_json(steam, name, &body, &len) : (body = _strdup("{}")) != 0;
         if (ok && body && !g_gamedb.sgdb_key[0]) len = 2;
         if (ok) write_whole(file, body, len);
@@ -2717,7 +2723,7 @@ static bool art_json_fetch(const char *id, const char *key, const char *name, u3
         *paced = true;
         return there;
     }
-    if (none) art_retried(id, true);
+    if (none) asked.id = id;
     char k[48];
     snprintf(k, sizeof k, "%s", key);
     if (!k[0]) {

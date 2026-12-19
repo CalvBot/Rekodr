@@ -22963,12 +22963,15 @@ TEST(test_buffer_move)
 }
 
 // A web server on this PC for the http tests: /ok answers "hello" with an ETag, /missing 404, /echo the body it was
-// sent, /big 2 MB. It serves one request per connection until `stop`.
+// sent, /big 2 MB, and /v1/art/... `art`, with `during` called before the answer goes. It serves one request per
+// connection until `stop`.
 struct TestWeb {
     SOCKET          ls;
     u16             port;
     volatile LONG   stop;
     char            method[8];
+    const char     *art;
+    void          (*during)();
 };
 
 static DWORD WINAPI test_web_run(void *arg)
@@ -23001,7 +23004,10 @@ static DWORD WINAPI test_web_run(void *arg)
         static char big[2 << 20];
         if (strstr(req, " /ok ")) out = "hello", out_len = 5;
         else if (strstr(req, " /echo ")) out = body, out_len = body_len;
-        else if (strstr(req, " /big ")) memset(big, 'x', sizeof big), out = big, out_len = (i32)sizeof big;
+        else if (w.art && strstr(req, " /v1/art/")) {
+            if (w.during) w.during();
+            out = w.art, out_len = (i32)strlen(out);
+        } else if (strstr(req, " /big ")) memset(big, 'x', sizeof big), out = big, out_len = (i32)sizeof big;
         bool found = out_len || strstr(req, " /echo ");
         if (!found) out = "nope", out_len = 4;
         i32 n = snprintf(head, sizeof head, "HTTP/1.1 %s\r\nETag: \"abc\"\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
@@ -23040,6 +23046,61 @@ static bool test_http_sent(HttpRequest &, i64 n)
 {
     g_test_http_sent += n;
     return true;
+}
+
+// A game kept as having no pictures is asked about again once a run. Until that answer is in, its pictures aren't
+// settled, so one looked for meanwhile is asked for too; after it, they are, until the next run.
+static bool g_test_art_settled;
+static void test_art_during() { g_test_art_settled = art_settled("s99912", ART_ICON); }
+TEST(test_art_asked_while_drawn)
+{
+    const char *id = "s99912";
+    SHCreateDirectoryExW(0, gamedb_art_dir().s, 0);
+    Path json = gamedb_art_json(id), side = gamedb_art_file(id, ART_ICON, L".url");
+    TestWeb w = {};
+    HANDLE thread = 0;
+    w.during = test_art_during;
+    T(test_web_start(w, &thread));
+    char service[128], key[72];
+    str_set(service, g_gamedb.service);
+    str_set(key, g_gamedb.service_key);
+    auto online = g_gamedb.online;
+    i32 retried = g_art_retried.count;
+    static u64 calls[COUNT(g_service_calls)];
+    memcpy(calls, g_service_calls, sizeof calls);
+    snprintf(g_gamedb.service, sizeof g_gamedb.service, "http://127.0.0.1:%u", (unsigned)w.port);
+    str_set(g_gamedb.service_key, "test-key");
+    g_gamedb.online = true;
+    const char *const answers[] = {
+        "{\"key\":\"s99912\",\"art\":{\"icon\":{\"url\":\"https://cdn2.steamgriddb.com/icon/a.ico\"}}}", "{}"};
+    for (const char *answer : answers) {
+        memset(g_service_calls, 0, sizeof g_service_calls);
+        g_art_retried.count = retried;
+        w.art = answer;
+        T(write_whole(json, "{}", 2) && write_whole(side, "none", 4));
+        g_test_art_settled = true;
+        bool paced = false;
+        T(art_json_fetch(id, id, "Asked While Drawn Test", 0, &paced) && !paced);
+        T(!g_test_art_settled && art_retried(id, false));
+        i64 n = 0;
+        char *got = read_file(json.s, &n);
+        T(got && !strcmp(got, answer));
+        free(got);
+    }
+    // Still none: settled once that is written down, so it isn't asked for on every look
+    T(write_whole(side, "none", 4) && art_settled(id, ART_ICON));
+    g_gamedb.online = online;
+    str_set(g_gamedb.service, service);
+    str_set(g_gamedb.service_key, key);
+    memcpy(g_service_calls, calls, sizeof calls);
+    g_art_retried.count = retried;
+    w.stop = 1;
+    closesocket(w.ls);
+    WaitForSingleObject(thread, 5000);
+    CloseHandle(thread);
+    WSACleanup();
+    DeleteFileW(json.s);
+    DeleteFileW(side.s);
 }
 
 // Requests to the test server: answers, bodies from memory and a file, ETags, limits, and addresses
