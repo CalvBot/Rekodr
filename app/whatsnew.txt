@@ -28,6 +28,7 @@ Open with another editor: it gets the original file, unrendered, and your edit t
 Export an edit to Premiere or Resolve: Final Cut XML (FCP7) with zoom and volume, or OTIO with the cuts
 Saved clips carry their markers in a form Premiere reads
 Ctrl+Z in the Library brings what you just deleted back from the Recycle Bin, with its name, notes and folders
+Deleting several clips at once asks first when one would be gone for good
 Rekodr opens where you left it, on the same monitor
 The editor, Library player and Timeline share their play keys and one volume
 Options: General first, a Storage page, Start with Windows and Reset all settings
