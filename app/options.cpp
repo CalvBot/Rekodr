@@ -1765,6 +1765,74 @@ static Path app_folder_in(const Path &picked)
     return path_join(p, L"" APP_NAME);
 }
 
+// Whether a file in a save folder's Data folder starts as Rekodr writes it: one kind's first line.
+static bool save_note_is_ours(const Path &dir, const wchar_t *pattern, const char *first)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(dir, pattern).s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool ours = false;
+    i32 left = 8; // files looked into
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char line[64] = "";
+        if (FILE *f = _wfopen(path_join(dir, fd.cFileName).s, L"rb")) {
+            if (!fgets(line, sizeof line, f)) line[0] = 0;
+            fclose(f);
+        }
+        ours = starts_with(line, first);
+    } while (!ours && --left && FindNextFileW(h, &fd));
+    FindClose(h);
+    return ours;
+}
+
+// Whether one of the first videos in the year folders of `top` (Clips or Sessions) has Rekodr's tag.
+static bool save_video_is_ours(const Path &top)
+{
+    WIN32_FIND_DATAW fd, v;
+    HANDLE years = FindFirstFileW(path_join(top, L"*").s, &fd);
+    if (years == INVALID_HANDLE_VALUE) return false;
+    bool ours = false;
+    i32 left = 4; // videos read
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !backup_is_year(fd.cFileName)) continue;
+        Path dir = path_join(top, fd.cFileName);
+        HANDLE h = FindFirstFileW(path_join(dir, L"*.mp4").s, &v);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (v.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            static MediaProbe p;
+            char err[512];
+            left--;
+            ours = export_probe(path_join(dir, v.cFileName), &p, err, sizeof err) && starts_with(p.comment, "rekodr");
+        } while (!ours && left && FindNextFileW(h, &v));
+        FindClose(h);
+    } while (!ours && left && FindNextFileW(years, &fd));
+    FindClose(years);
+    return ours;
+}
+
+// Whether a folder is a save folder with a library in it: its Data folder has a layers file or a session's record
+// (every save writes one), or, with those gone, its Clips or Sessions has a video Rekodr tagged in a year folder.
+// Another program's Clips or Data folder is neither.
+static bool save_folder_has_library(const Path &dir)
+{
+    Path data = save_data_dir(dir);
+    return save_note_is_ours(data, L"*.layers.txt", "# Rekodr layers") ||
+           save_note_is_ours(data, L"*.session.txt", "# Rekodr session record") ||
+           save_video_is_ours(path_join(dir, L"Clips")) || save_video_is_ours(path_join(dir, L"Sessions"));
+}
+
+// The save folder for a folder the player picks or types: the folder itself when it already has a library in it,
+// whatever its name, else Rekodr's folder there (app_folder_in).
+static Path save_folder_in(const Path &picked)
+{
+    Path p = picked;
+    size_t n = wcslen(p.s);
+    while (n > 3 && (p.s[n - 1] == L'\\' || p.s[n - 1] == L'/')) p.s[--n] = 0;
+    return save_folder_has_library(p) ? p : app_folder_in(p);
+}
+
 // The Projects folder for a folder the player picks or types: the folder itself, or a Projects folder in a drive's
 // root (D:\ gives D:\Projects)
 static Path projects_folder_in(const Path &picked)
@@ -6163,7 +6231,7 @@ static bool pick_folder(const Path &start, Path *out, HWND owner)
 static f32 opt_folder_field_w() { return fmaxf(dp(220), fminf(dp(420), (g_card.w - 2 * dp(OPT_PAD)) * 0.55f)); }
 
 // A folder row's controls: the path in a box (edits count when finished) and a button that opens the folder picker.
-// A folder typed or picked goes through `fit` (app_folder_in, buffer_folder_in) when there is one.
+// A folder typed or picked goes through `fit` (save_folder_in, buffer_folder_in) when there is one.
 static bool opt_folder_controls(const char *name, const char *id, Path *p, Path (*fit)(const Path &))
 {
     f32 field_w = opt_folder_field_w();
@@ -7351,7 +7419,7 @@ static void opt_storage_folders(Config &c)
     }
     opt_section("FOLDERS");
     opt_card_begin();
-    if (opt_row_folder("Save folder", "Clips and sessions, in a folder per year", "save", &c.save_dir, app_folder_in))
+    if (opt_row_folder("Save folder", "Clips and sessions, in a folder per year", "save", &c.save_dir, save_folder_in))
         options_apply(0);
     Path projects = projects_root(), was = projects;
     if (opt_row_folder("Projects folder", "Exports for other editors, a folder for each video", "projects", &projects,

@@ -22903,6 +22903,77 @@ TEST(test_app_folder)
     T(in(L"\\\\nas\\clips", L"\\\\nas\\clips\\Rekodr"));
 }
 
+// Picking the save folder: one that already has a library in it is taken as it is, whatever its name; any other gets a
+// Rekodr folder, one with another program's Clips and Data folders too. The setup's drive cards go by the same rule.
+TEST(test_save_folder)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-savepick-%u", temp, GetCurrentProcessId());
+    remove_tree(root);
+    auto put = [](const Path &dir, const wchar_t *rel, const char *text) {
+        Path p = bm_in(dir, rel), parent = p;
+        *wcsrchr(parent.s, L'\\') = 0;
+        SHCreateDirectoryExW(0, parent.s, 0);
+        put_file(p, text);
+    };
+    auto same = [](const Path &a, const Path &b) { return !wcscmp(a.s, b.s); };
+    auto taken = [&](const Path &p) { return same(save_folder_in(p), p); };
+    auto added = [&](const Path &p) { return same(save_folder_in(p), path_join(p, L"Rekodr")); };
+
+    // A library: a clip's layers file, or a session's record
+    Path clips = path_join(root, L"My clips"), sessions = path_join(root, L"Games");
+    put(clips, L"Clips\\2026\\a.mp4", "x");
+    put(clips, L"Data\\a.layers.txt", "# Rekodr layers. Times are UTC microseconds since 1970.\npiece = 1 2 0\n");
+    put(sessions, L"Data\\b.session.txt", "# Rekodr session record. Its video, if saved, has the same name\nname = b\n");
+    T(taken(clips) && taken(sessions));
+    Path slash = clips;
+    wcscat_s(slash.s, L"\\");
+    T(same(save_folder_in(slash), clips));
+    T(same(save_folder_in(root), path_join(root, L"Rekodr"))); // the folder above it isn't one
+
+    // Not a library: another program's folders of the same names, a file that only has the name, an empty folder
+    Path other = path_join(root, L"Other"), named = path_join(root, L"Named"), empty = path_join(root, L"Empty");
+    put(other, L"Clips\\2026\\beach.mp4", "not a video");
+    put(other, L"Sessions\\2026\\band.wav", "x");
+    put(other, L"Data\\notes.txt", "mine");
+    put(named, L"Data\\drawing.layers.txt", "background, sky, house\n");
+    put(named, L"Data\\yoga.session.txt", "");
+    put(named, L"Clips\\hair\\a.mp4", "x");
+    CreateDirectoryW(empty.s, 0);
+    T(added(other) && added(named) && added(empty));
+
+    // With no Data folder, a video in a year folder says whose it is by its tag
+    static MediaJob j;
+    auto video = [&](const Path &dir, const char *comment) {
+        Path file = bm_in(dir, L"Clips\\2025\\c.mp4"), parent = file;
+        *wcsrchr(parent.s, L'\\') = 0;
+        SHCreateDirectoryExW(0, parent.s, 0);
+        media_job_reset(&j);
+        str_set(media_add_input(&j, Path{L"testsrc2=size=64x64:rate=10:duration=1"}, false)->format, "lavfi");
+        j.graph = "[0:v]format=yuv420p[v]";
+        MediaOut *o = media_add_output(&j, "v", false);
+        str_set(o->encoder, "libx264");
+        str_set(o->opts, "preset=ultrafast");
+        media_meta(&j, "comment", comment);
+        j.out_path = file;
+        str_set(j.out_format, "mp4");
+        return export_media(&j, 0) == 0;
+    };
+    Path tagged = path_join(root, L"Tagged"), theirs = path_join(root, L"Theirs");
+    T(video(tagged, "rekodr; games=a.exe") && video(theirs, "made by hand"));
+    T(taken(tagged) && added(theirs));
+
+    // A drive's card: back on the drive of a library, that library; without one, the drive's usual folder
+    Path def = {};
+    wcscpy_s(def.s, L"?:\\Videos\\Rekodr"); // on no drive there is
+    T(same(setup_card_folder(clips, sessions, clips.s[0]), sessions));
+    T(same(setup_card_folder(clips, other, clips.s[0]), clips) && same(setup_card_folder(clips, {}, clips.s[0]), clips));
+    T(same(setup_card_folder(def, sessions, sessions.s[0]), sessions));
+    remove_tree(root);
+}
+
 // Picking the buffer's folder: a Rekodr\buffer folder inside it, unless it is a buffer folder already with nothing
 // else in it. A folder that only looks like one (a Video folder of the player's own), or one with other things
 // beside the footage, is never the buffer itself.

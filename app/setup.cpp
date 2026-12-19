@@ -447,6 +447,17 @@ static Path setup_folder_on(const Path &def, wchar_t letter)
     return p;
 }
 
+// The folder a drive's card picks: `had`, the folder that was picked on that drive before, when it has a library; else
+// the drive's root when that is one; else setup_folder_on's.
+static Path setup_card_folder(const Path &def, const Path &had, wchar_t letter)
+{
+    if (had.s[0] && had.s[1] == L':' && towupper(had.s[0]) == towupper(letter) && save_folder_has_library(had)) return had;
+    Path p = setup_folder_on(def, letter), root = {};
+    if (!_wcsicmp(p.s, def.s) || save_folder_has_library(p)) return p;
+    swprintf(root.s, MAX_PATH, L"%c:\\", towupper(letter));
+    return save_folder_has_library(root) ? root : p;
+}
+
 // Where the buffer goes when the save folder moves from `from` to `to`: a "buffer" folder in `to` beside Clips and
 // Sessions, on any drive, or the fallback folder (def) when to is on no drive letter. A buffer the player put
 // somewhere else in Options (neither def nor the one for `from`) stays where it is.
@@ -631,8 +642,9 @@ static bool setup_drive_card(const SetupDrive &d, bool chosen, f32 w, f32 h)
 }
 
 // The save folder: the PC's drives side by side with their free space, and under them the folder in a box to type
-// in and a button for any other one. A drive's card puts the folder on it (setup_folder_on); a typed or picked
-// folder gets a Rekodr folder in it (app_folder_in). The folder is made at once if it isn't there.
+// in and a button for any other one. A drive's card puts the folder on it (setup_card_folder); a typed or picked
+// folder gets a Rekodr folder in it unless it has a library (save_folder_in). The folder is made at once if it isn't
+// there.
 static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     Config &c = g_app.config;
@@ -653,6 +665,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 
     bool changed = false;
     Path from = c.save_dir;
+    static Path had[26]; // by drive letter: the folder last moved away from
     wchar_t on = c.save_dir.s[1] == L':' ? (wchar_t)towupper(c.save_dir.s[0]) : 0;
     f32 gap = dp(12), card_h = dp(136);
     i32 cols, rows;
@@ -671,7 +684,8 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
             ImGui::SetCursorScreenPos(ImVec2(top.x + (i % cols) * (cw + gap), top.y + (i / cols) * (card_h + gap)));
             ImGui::PushID(i);
             if (setup_drive_card(drives[i], drives[i].letter == on, cw, card_h) && drives[i].letter != on) {
-                c.save_dir = setup_folder_on(config_default_save_dir(), drives[i].letter);
+                wchar_t d = (wchar_t)towupper(drives[i].letter);
+                c.save_dir = setup_card_folder(config_default_save_dir(), d >= L'A' && d <= L'Z' ? had[d - L'A'] : Path{}, d);
                 changed = true;
             }
             ImGui::PopID();
@@ -708,7 +722,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         if (opt_text("##setupsave", path, bw, 0, 0, text, sizeof text) && trim(text)[0]) {
             Path typed = {};
             utf8_to_wide(trim(text), typed.s, MAX_PATH);
-            typed = app_folder_in(typed);
+            typed = save_folder_in(typed);
             if (wcscmp(typed.s, c.save_dir.s)) {
                 c.save_dir = typed;
                 changed = true;
@@ -720,11 +734,12 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     Path picked = {};
     kit_next_tip("Choose a folder");
     if (kit_icon_button(ICON_FOLDER, "##setupfolder", KIT_SECONDARY) && pick_folder(c.save_dir, &picked) &&
-        (picked = app_folder_in(picked), wcscmp(picked.s, c.save_dir.s))) {
+        (picked = save_folder_in(picked), wcscmp(picked.s, c.save_dir.s))) {
         c.save_dir = picked;
         changed = true;
     }
     if (changed) {
+        if (on >= L'A' && on <= L'Z') had[on - L'A'] = from;
         SHCreateDirectoryExW(0, c.save_dir.s, 0);
         wide_to_utf8(c.save_dir.s, path, sizeof path);
         log_line("setup: save folder %s", path);
