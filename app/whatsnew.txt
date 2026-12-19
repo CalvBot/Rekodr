@@ -15,8 +15,6 @@ New Rekodr sounds, or upload your own for each event
 Timeline colour themes, with each app shown in its own icon's colour
 Minecraft modpacks from Prism or MultiMC show their launcher's icon, and a game with no art shows its initials
 AMD graphics cards record H.264 on the GPU, and AV1 is offered only where the graphics card can also play it back
-If the encoder fails while recording, Rekodr goes on with the next one
-Very wide screens record on the graphics card
 Clips can be kept at 1080p, 720p or 480p
 Change the buffer folder while recording: the footage moves too, unless the new folder already has its own. Old buffer folders can be used again or deleted
 The buffer moves to your save folder and gets a new default size, unless you set them yourself. If it holds more than that, its oldest footage goes, with sessions you haven't saved
@@ -30,7 +28,6 @@ Open with another editor: it gets the original file, unrendered, and your edit t
 Export an edit to Premiere or Resolve: Final Cut XML (FCP7) with zoom and volume, or OTIO with the cuts
 Saved clips carry their markers in a form Premiere reads
 Ctrl+Z in the Library brings what you just deleted back from the Recycle Bin, with its name, notes and folders
-Deleting several clips at once asks first when one would be gone for good
 Rekodr opens where you left it, on the same monitor
 The editor, Library player and Timeline share their play keys and one volume
 Options: General first, a Storage page, Start with Windows and Reset all settings
@@ -38,27 +35,20 @@ Rekodr says when another program already uses a hotkey, and keeps trying to get 
 Stream Deck keys can start Rekodr when it's closed: press Update the keys in Options > Integrations to get this
 New clips and sessions have the month and day before the time in their names, and no year, unless you had picked your own: change it in Options > Storage
 Getting help: copy a setup code or share your logs as a code, and the reports you send have an ID to quote
-Backup deletes only the copies it made itself, and says why if its folder can't be used
-Crash reports are sent only if you turn them on, and leave out every part of your folders' names
-The uninstaller lists anything it couldn't delete
-Safer by default: Rekodr deletes only its own buffer files, only your Windows account can control it, and links from upload servers must be https
+Crash reports are sent only if you turn them on
 Fixed saves of footage that changes size or format part way
-Fixed clips lost or broken when Rekodr closed, the power went or a virus scanner was reading them
-Fixed clips without sound after the buffer folder changed or its drive came back
+Fixed clips lost or broken when Rekodr closed or the power went
 Fixed new clips reading as a variable frame rate in video editors
 Fixed a click at the start of shared clips
-Fixed most leftovers after a crash or a full disk, and nothing is recorded before setup is finished
-Fixed settings, markers, unsaved sessions, Library folders, clip edits and notes lost when a drive is full or another program has their file open
+Fixed settings, markers, clip edits and notes lost when a drive is full
 Fixed F-key and mouse button hotkeys doing nothing while Shift or Ctrl is held
-While the PC is locked the mic, webcam and apps' sound stop too, and recording no longer restarts over and over
-Rekodr restarts itself if it loses the graphics card or stays frozen, as can happen after sleep
+While the PC is locked the mic, webcam and apps' sound stop too
+Rekodr restarts itself if it stays frozen or loses the graphics card, as can happen after sleep
 Fixed games picked from a search losing their pictures after a restart
-Fixed new clips missing from a Library of more than 4,096
 Fixed long sessions failing to save
-Fixed very large buffers growing past their size limit
-Fixed clips that came out seconds too late when a slow drive held Rekodr up
+Fixed clips that came out seconds too late on a slow drive
 Fixed a slow quit
-Fixed a deleted clip's link that could still play, and deleting footage now says when a file couldn't be deleted
+Fixed a deleted clip's link that could still play
 Fixed shares that could send a clip without its cuts
 # 0.3.1
 Recording works when another ffmpeg is installed on the PC
