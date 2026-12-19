@@ -2578,8 +2578,10 @@ static void options_hotkeys()
         for (i32 k = 0; k < c.hotkey_count; k++)
             same |= k != i && h->keys.s[0] && !_stricmp(c.hotkeys[k].keys.s, h->keys.s) &&
                     !strcmp(c.hotkeys[k].game.s, h->game.s); // one game's own keys may match an every-game one
-        const char *warn = !capturing && !hotkey_parse(h->keys.s, &parsed) ? "Not a key combination"
-                           : same ? "Same keys as another hotkey" : 0;
+        bool known = hotkey_parse(h->keys.s, &parsed);
+        const char *warn = !capturing && !known ? "Not a key combination"
+                           : same ? "Same keys as another hotkey"
+                           : !capturing && hotkey_refused(parsed) ? "Used by another program" : 0;
         if (warn) opt_text_at(dl, g_font, ImVec2(warn_x, opt_row_text_y(g_font)), COL_WARN, warn, del_x - dp(8));
 
         ImGui::SetCursorScreenPos(ImVec2(del_x, cy));

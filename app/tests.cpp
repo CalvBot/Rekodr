@@ -12841,6 +12841,102 @@ TEST(test_hotkeys_held_too)
     T(told_apart);
 }
 
+// Keys another program has: told once they have stayed refused, tried again now and then without touching the hotkeys
+// that work, and one popup for each in a run
+TEST(test_hotkeys_refused)
+{
+    static Config c;
+    c = {};
+    const char *keys[] = {"Alt+F6", "Alt+F8", "Alt+F9"};
+    for (const char *k : keys) {
+        str_set(c.hotkeys[c.hotkey_count].keys.s, k);
+        str_set(c.hotkeys[c.hotkey_count++].action.s, "save 30s");
+    }
+    str_set(c.hotkeys[2].game.s, "game.exe");
+    static struct { HotkeyKeys refused[HOTKEY_MAX], told[32]; i32 refused_count, told_count; } was;
+    static_assert(sizeof was == sizeof g_hotkeys_main, "the same as g_hotkeys_main");
+    memcpy(&was, &g_hotkeys_main, sizeof was);
+    memset(&g_hotkeys_main, 0, sizeof g_hotkeys_main);
+    g_hotkeys_refused.count = 0, g_hotkeys_refused.tried = 0;
+    g_hotkey_take = fake_key_take, g_hotkey_free = fake_key_free;
+    g_fake_key_count = 0;
+    g_fake_other_vk = VK_F6, g_fake_other_count = 1;
+    g_fake_other_mods[0] = MOD_NOREPEAT | MOD_ALT;
+    char list[128], title[96];
+    hotkeys_apply(c, 0, "");
+    u64 now = GetTickCount64();
+    T(fake_key_press("Alt+F6") == -1 && fake_key_press("Shift+Alt+F6") == -1 && fake_key_press("Alt+F8") == 1);
+    T(!hotkeys_refused_text(list, sizeof list, now)); // it may be let go at once
+    T(hotkeys_refused_text(list, sizeof list, now + HOTKEY_REFUSED_MS) && !strcmp(list, "Alt+F6"));
+    // Tried again: nothing changes while the other program has it, and nothing is taken or given back
+    auto holds = [] {
+        static char ids[HOTKEY_BINDS * 4 + 1];
+        ids[0] = 0;
+        i32 n = 0;
+        for (i32 i = 0; i < g_fake_key_count; i++) n += snprintf(ids + n, sizeof ids - n, "%d ", g_fake_keys[i].id);
+        return ids;
+    };
+    char before[256];
+    str_set(before, holds());
+    u64 since = g_hotkeys_refused.k[0].since;
+    hotkeys_retry(c, 0, "", now + HOTKEY_RETRY_MS);
+    T(!strcmp(before, holds()) && g_hotkeys_refused.count == 1 && g_hotkeys_refused.k[0].since == since);
+    hotkeys_apply(c, 0, "game.exe"); // another game in front: still the same refusal
+    hotkeys_apply(c, 0, "");
+    T(g_hotkeys_refused.count == 1 && g_hotkeys_refused.k[0].since == since);
+
+    // Main's side: the row's warning, and one popup however often it hears of it
+    hotkeys_refused_told(list, title, sizeof title);
+    T(!strcmp(title, "Alt+F6 doesn't work"));
+    HotkeyKeys k6, k8;
+    T(hotkey_parse("alt+f6", &k6) && hotkey_parse("Alt+F8", &k8) && hotkey_refused(k6) && !hotkey_refused(k8));
+    hotkeys_refused_told("", title, sizeof title);
+    T(!title[0] && !hotkey_refused(k6));
+    hotkeys_refused_told("Alt+F6", title, sizeof title);
+    T(!title[0] && hotkey_refused(k6));
+    hotkeys_refused_told("Alt+F6\tAlt+F8\tAlt+F9", title, sizeof title);
+    T(!strcmp(title, "2 hotkeys don't work") && hotkey_refused(k6) && hotkey_refused(k8));
+
+    // Let go: taken at the next try, not before it
+    g_fake_other_count = 0;
+    hotkeys_retry(c, 0, "", now + HOTKEY_RETRY_MS + 1);
+    T(fake_key_press("Alt+F6") == -1);
+    hotkeys_retry(c, 0, "", now + 2 * HOTKEY_RETRY_MS);
+    T(fake_key_press("Alt+F6") == 0 && fake_key_press("Ctrl+Alt+F6") == 0 && fake_key_press("Alt+F8") == 1);
+    T(hotkeys_refused_text(list, sizeof list, now) && !list[0]);
+
+    // Only with Shift on top: the hotkey works, so there is nothing to tell
+    g_fake_other_count = 1;
+    g_fake_other_mods[0] = MOD_NOREPEAT | MOD_ALT | MOD_SHIFT;
+    hotkeys_apply(c, 0, "");
+    T(fake_key_press("Alt+F6") == 0 && fake_key_press("Shift+Alt+F6") == -1 && g_hotkeys_refused.count == 0);
+
+    // A game's own key keeps its answer outside the game, and one let go meanwhile isn't kept by us there
+    g_fake_other_vk = VK_F9;
+    g_fake_other_mods[0] = MOD_NOREPEAT | MOD_ALT;
+    hotkeys_apply(c, 0, "game.exe");
+    hotkeys_apply(c, 0, "");
+    T(g_hotkeys_refused.count == 1 && !strcmp(g_hotkeys_refused.k[0].text.s, "Alt+F9"));
+    g_fake_other_count = 0;
+    hotkeys_retry(c, 0, "", now + 3 * HOTKEY_RETRY_MS);
+    T(g_hotkeys_refused.count == 0 && fake_key_press("Alt+F9") == -1);
+
+    // Two hotkeys on the same keys isn't another program; a refused one that is removed is forgotten
+    str_set(c.hotkeys[2].keys.s, "Alt+F8");
+    c.hotkeys[2].game.s[0] = 0;
+    g_fake_other_vk = VK_F6, g_fake_other_count = 1;
+    hotkeys_apply(c, 0, "");
+    T(g_hotkeys_refused.count == 1 && !strcmp(g_hotkeys_refused.k[0].text.s, "Alt+F6"));
+    str_set(c.hotkeys[0].keys.s, "Alt+F10");
+    hotkeys_apply(c, 0, "");
+    T(g_hotkeys_refused.count == 0);
+
+    hotkeys_clear(0);
+    g_fake_other_count = 0;
+    g_hotkey_take = RegisterHotKey, g_hotkey_free = UnregisterHotKey;
+    memcpy(&g_hotkeys_main, &was, sizeof was);
+}
+
 TEST(test_hotkeys)
 {
     HotkeyKeys k;
@@ -24542,6 +24638,28 @@ TEST(test_recorder_commands)
         for (Event e; event_take(&e);) {}
         memcpy(g_rust_view, views, sizeof views);
         for (i32 g = 0; g < AMG_COUNT; g++) g_am.state[g] = states[g];
+        // And the hotkeys whose keys another program has, the same way
+        u64 now = GetTickCount64();
+        HotkeyKeys f6;
+        T(hotkey_parse("Alt+F6", &f6));
+        g_hotkeys_refused.count = 0;
+        hotkey_refused_set(f6, "Alt+F6", true, 0);
+        g_rr.told_refused_any = false;
+        rr_tell_refused(now);
+        T(!heard(far_end[0], text, sizeof text)[0]); // only just refused
+        rr_tell_refused(now + 60000);
+        T(!strcmp(heard(far_end[0], text, sizeof text), "refused Alt+F6\n"));
+        rr_tell_refused(now + 61000);
+        T(!heard(far_end[0], text, sizeof text)[0]);
+        hotkey_refused_set(f6, "Alt+F6", false, 0);
+        rr_tell_refused(now + 62000);
+        T(!strcmp(heard(far_end[0], text, sizeof text), "refused \n"));
+        char refused[32] = "refused Alt+F6\tF9";
+        sup_line(refused, &beat, &moved);
+        bool came = false;
+        for (Event e; event_take(&e);)
+            came |= e.kind == EV_RECORDER && e.a == REC_KEYS && !strcmp(e.text, "Alt+F6\tF9");
+        T(came);
         g_rr.au_live = live;
     }
     const char *state = "{\"type\":\"state\",\"paused\":false}\n";

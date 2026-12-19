@@ -41,6 +41,7 @@ enum RecEvent : i64 {
     REC_CAPTURE_FALLBACK, // text: Automatic capture moved to Desktop Duplication (Graphics Capture didn't start twice,
                           // or froze twice): why; empty when it is back on Graphics Capture or the setting changed
     REC_STEPDOWN,     // main's own: the recorder kept dying, so it records with safer settings; text: which
+    REC_KEYS,         // main's own, from the recorder's "refused": the hotkeys whose keys another program has
 };
 
 // Whether a REC_BUFFER's text is about `dir`. A pass over the buffer takes a while, so one can report the folder that

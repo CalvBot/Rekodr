@@ -8,6 +8,8 @@
 // The mouse hook and the controller reads run on their own thread, and only while a hotkey uses them.
 // A key or mouse hotkey also works with Shift, Ctrl or both held on top, as when sprinting or crouching in a game,
 // unless those keys are a hotkey of their own (hotkeys_plan).
+// Keys another program has (a second Rekodr too) are tried again every HOTKEY_RETRY_MS until they are free, and main
+// hears of them: Options says so in the hotkey's row, and a popup the first time.
 
 #include <xinput.h>
 #pragma comment(lib, "xinput.lib")
@@ -271,6 +273,38 @@ static decltype(&RegisterHotKey) g_hotkey_take = RegisterHotKey;
 static decltype(&UnregisterHotKey) g_hotkey_free = UnregisterHotKey;
 static i32 g_hotkeys_ours[HOTKEY_BINDS], g_hotkeys_ours_count; // the ids Windows gave
 
+// The hotkeys whose keys another program has. One for a game that isn't played keeps its last answer.
+static const u64 HOTKEY_RETRY_MS = 3000, HOTKEY_REFUSED_MS = 2000; // refused that long, main hears of it
+struct HotkeyRefused { HotkeyKeys keys; Str64 text; u64 since; };
+static struct {
+    HotkeyRefused k[HOTKEY_MAX];
+    i32           count;
+    u64           tried; // the last retry
+} g_hotkeys_refused;
+
+static void hotkey_refused_drop(i32 i)
+{
+    g_hotkeys_refused.k[i] = g_hotkeys_refused.k[--g_hotkeys_refused.count];
+}
+
+static void hotkey_refused_set(const HotkeyKeys &k, const char *text, bool refused, DWORD err)
+{
+    i32 i = 0;
+    while (i < g_hotkeys_refused.count && !hotkey_same(g_hotkeys_refused.k[i].keys, k)) i++;
+    if (i < g_hotkeys_refused.count) {
+        if (!refused) {
+            log_line("hotkey %s: the other program let go of it", text);
+            hotkey_refused_drop(i);
+        }
+        return;
+    }
+    if (!refused || i == HOTKEY_MAX) return;
+    log_line("hotkey %s: taken by another program (%lu)", text, err);
+    HotkeyRefused &r = g_hotkeys_refused.k[g_hotkeys_refused.count++];
+    r = {k, {}, GetTickCount64()};
+    str_set(r.text.s, text);
+}
+
 // Drops every hotkey (while Options sets one's keys, so pressing them doesn't fire the old one).
 static void hotkeys_clear(HWND hwnd)
 {
@@ -302,23 +336,103 @@ static void hotkeys_apply(const Config &c, HWND hwnd, const char *game)
         i32 i = b.index;
         if (b.keys.pad || hotkey_is_mouse(b.keys)) binds[n++] = b;
         else if (b.held && !works[i]) continue;
-        else if (g_hotkey_take(hwnd, hotkey_id(b), b.keys.mods, b.keys.vk)) {
+        else {
+            bool got = g_hotkey_take(hwnd, hotkey_id(b), b.keys.mods, b.keys.vk) != 0;
+            DWORD err = got ? 0 : GetLastError();
+            // With Shift or Ctrl on top another program may have them: the hotkey itself works all the same
+            if (got || !b.held) hotkey_refused_set(b.keys, c.hotkeys[i].keys.s, !got, err);
+            if (!got) continue;
             g_hotkeys_ours[g_hotkeys_ours_count++] = hotkey_id(b);
             works[i] = true;
-        } else {
-            // With Shift or Ctrl on top another program may have them: the hotkey itself works all the same
-            if (!b.held) log_line("hotkey %s: taken by another program (%d)", c.hotkeys[i].keys.s, (int)GetLastError());
-            continue;
         }
         if (!b.held && nl < (i32)sizeof now)
             nl += snprintf(now + nl, sizeof now - nl, "%s%s -> %s", nl ? ", " : "", c.hotkeys[i].keys.s,
                            c.hotkeys[i].action.s);
+    }
+    for (i32 r = g_hotkeys_refused.count - 1; r >= 0; r--) { // no hotkey's keys any more
+        bool set = false;
+        for (i32 i = 0; i < c.hotkey_count; i++) {
+            HotkeyKeys k;
+            set |= hotkey_parse(c.hotkeys[i].keys.s, &k) && hotkey_same(k, g_hotkeys_refused.k[r].keys);
+        }
+        if (!set) hotkey_refused_drop(r);
     }
     if (strcmp(now, told)) {
         log_line("hotkeys: %s", now[0] ? now : "none");
         str_set(told, now);
     }
     hotkey_input_set(binds, n, hwnd);
+}
+
+// Tries the refused keys again, now and then. The hotkeys that work are left alone until there is one to take.
+static void hotkeys_retry(const Config &c, HWND hwnd, const char *game, u64 now_ms)
+{
+    if (!g_hotkeys_refused.count || now_ms - g_hotkeys_refused.tried < HOTKEY_RETRY_MS) return;
+    g_hotkeys_refused.tried = now_ms;
+    static const i32 TRY_ID = HOTKEY_BINDS + 1; // no bind's
+    bool freed = false;
+    for (i32 i = g_hotkeys_refused.count - 1; i >= 0; i--) {
+        HotkeyRefused r = g_hotkeys_refused.k[i];
+        if (!g_hotkey_take(hwnd, TRY_ID, r.keys.mods, r.keys.vk)) continue;
+        g_hotkey_free(hwnd, TRY_ID);
+        hotkey_refused_set(r.keys, r.text.s, false, 0);
+        freed = true;
+    }
+    if (freed) hotkeys_apply(c, hwnd, game);
+}
+
+// The refused keys for main, a tab between them. False while one was only just refused: it may be let go at once, as
+// when a program is started again.
+static bool hotkeys_refused_text(char *out, i32 cap, u64 now_ms)
+{
+    out[0] = 0;
+    i32 n = 0;
+    for (i32 i = 0; i < g_hotkeys_refused.count; i++) {
+        const HotkeyRefused &r = g_hotkeys_refused.k[i];
+        if (now_ms < r.since + HOTKEY_REFUSED_MS) return false;
+        if (n + (i32)strlen(r.text.s) + 2 <= cap) n += snprintf(out + n, cap - n, "%s%s", n ? "\t" : "", r.text.s);
+    }
+    return true;
+}
+
+// Main's side: the refused keys as the recorder last told them, and those a popup has told the player about.
+static struct {
+    HotkeyKeys refused[HOTKEY_MAX], told[32];
+    i32        refused_count, told_count;
+} g_hotkeys_main;
+
+static bool hotkey_refused(const HotkeyKeys &k)
+{
+    for (i32 i = 0; i < g_hotkeys_main.refused_count; i++)
+        if (hotkey_same(g_hotkeys_main.refused[i], k)) return true;
+    return false;
+}
+
+// The recorder's list is here. The popup's title, "" when every one in it was told in this run.
+static void hotkeys_refused_told(const char *list, char *title, i32 cap)
+{
+    char text[512], first[64] = "";
+    str_set(text, list);
+    i32 fresh = 0;
+    g_hotkeys_main.refused_count = 0;
+    for (char *p = text; *p && g_hotkeys_main.refused_count < HOTKEY_MAX;) {
+        char *next = p + strcspn(p, "\t");
+        if (*next) *next++ = 0;
+        HotkeyKeys k;
+        if (hotkey_parse(p, &k)) {
+            g_hotkeys_main.refused[g_hotkeys_main.refused_count++] = k;
+            bool told = false;
+            for (i32 i = 0; i < g_hotkeys_main.told_count; i++) told |= hotkey_same(g_hotkeys_main.told[i], k);
+            if (!told && g_hotkeys_main.told_count < COUNT(g_hotkeys_main.told)) {
+                g_hotkeys_main.told[g_hotkeys_main.told_count++] = k;
+                if (!fresh++) str_set(first, p);
+            }
+        }
+        p = next;
+    }
+    if (!fresh) title[0] = 0;
+    else if (fresh == 1) snprintf(title, cap, "%s doesn't work", first);
+    else snprintf(title, cap, "%d hotkeys don't work", fresh);
 }
 
 #define TIMER_HOLD 2 // while a hotkey with a hold action is down: tap or hold

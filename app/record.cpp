@@ -44,7 +44,8 @@
 //   other programs use (pipe.cpp). A hotkey's action or a client's command goes to main ("do") while main is up;
 //   while it is down the recorder runs the saves itself (save.cpp, with the sound and the toast) and drops the
 //   rest. Main drops the hotkeys while Options takes a hotkey's keys ("keys 0"), sends its state and saved lines
-//   for the clients ("out") and hears who is connected ("clients").
+//   for the clients ("out") and hears who is connected ("clients") and which hotkeys another program has
+//   ("refused").
 // Its log is record.log and its dumps record-crash-*.dmp and record-hang-*.dmp, beside main's in the local folder.
 
 static const u32 SUP_SILENT_MS = 5000;   // a recorder that long without a beat is stuck
@@ -213,6 +214,8 @@ struct RecRole {
     volatile LONG au_reset; // main connected: it hears the watcher's state afresh (rr_audio_replay)
     bool    au_live;      // main has the watcher's state and hears its events
     LONG    told_wait;    // Games only's waiting as main was last told, -1 = not yet
+    char    told_refused[480]; // the keys another program has (hotkeys_refused_text), as main was last told
+    bool    told_refused_any;  // false: main hasn't been told them yet
     Event   streams[32];  // the watcher's streams (AE_STARTED), for a main that connects
     i32     stream_count;
     Event   game, window;  // its newest AE_GAME and AE_WINDOW (kind 0: none yet)
@@ -731,7 +734,7 @@ static void rr_audio_replay()
     g_rr.au_live = true;
     g_rr.told_wait = -1;
     memset(g_rr.plug_told, 0xff, sizeof g_rr.plug_told);
-    g_rr.am_told_any = g_rr.rust_told_any = false;
+    g_rr.am_told_any = g_rr.rust_told_any = g_rr.told_refused_any = false;
     rr_tell_wait();
     Event e = {};
     e.kind = EV_AUDIO;
@@ -800,6 +803,18 @@ static void rr_tell_am()
     g_rr.rust_told_any = true;
 }
 
+// The hotkeys whose keys another program has, when that changed: Options and a popup say so.
+static void rr_tell_refused(u64 now_ms)
+{
+    char keys[sizeof g_rr.told_refused], line[sizeof keys + 16];
+    if (!g_rr.au_live || !hotkeys_refused_text(keys, sizeof keys, now_ms)) return;
+    if (g_rr.told_refused_any && !strcmp(keys, g_rr.told_refused)) return;
+    snprintf(line, sizeof line, "refused %s", keys);
+    if (!link_send(&g_rr.link, line)) return;
+    str_set(g_rr.told_refused, keys);
+    g_rr.told_refused_any = true;
+}
+
 // A plugin's marker (EV_MARKER): kept here, main up or not. Its text is the note, and a tab and the detail when it
 // has one.
 static void rr_marker(const Event &e)
@@ -811,8 +826,8 @@ static void rr_marker(const Event &e)
     markers_add_late(e.a, (u8)e.b, note, tab);
 }
 
-// Once a second: the Front window's line, seen.txt, the plugins, an unread markers.tsv, and settings that couldn't be
-// read
+// Once a second: the Front window's line, seen.txt, the plugins, an unread markers.tsv, settings that couldn't be read,
+// and hotkeys another program has
 static void rr_tick()
 {
     static u64 last;
@@ -824,6 +839,9 @@ static void rr_tick()
     plugins_tick();
     rr_tell_plugins();
     rr_tell_am();
+    if (!is_test_copy() && !InterlockedCompareExchange(&g_rr.keys_off, 0, 0))
+        hotkeys_retry(g_app.config, g_app.msg_hwnd, g_app.audio.game.s, ms);
+    rr_tell_refused(ms);
     markers_retry();
 }
 
@@ -1350,6 +1368,8 @@ static void sup_line(char *line, LONG *beat, u64 *beat_moved)
             *why++ = 0;
             plugin_state_told(folder, (PluginState)atoi(line + 5), why);
         }
+    } else if (!strncmp(line, "refused ", 8)) { // the hotkeys whose keys another program has
+        sup_post(REC_KEYS, 0, line + 8);
     } else if (!strncmp(line, "do ", 3)) { // a hotkey's action or a pipe client's command: "do <from>\t<command>"
         Event e = {};
         e.kind = EV_COMMAND;
@@ -2037,6 +2057,12 @@ static void recorder_on_event(const Event &e)
         char line[128];
         snprintf(line, sizeof line, "Recording kept stopping: now with %s", e.text);
         recorder_fallback_toast(line);
+        break;
+    }
+    case REC_KEYS: {
+        char title[96];
+        hotkeys_refused_told(e.text, title, sizeof title);
+        if (title[0]) toast_notice(title, "Another program uses these keys. Change them in Options", true);
         break;
     }
     default: break;
