@@ -6091,6 +6091,7 @@ TEST(test_save_sound_tail)
     CreateDirectoryW(w->cfg.work_dir.s, 0);
     str_set(w->cfg.codec, "h264");
     w->cfg.vendor = VENDOR_CPU;
+    w->req.audio.mic_raw = true; // the Mix takes the mic before its sound, whose cleaning takes a steady tone out
     w->req.id = 330;
     w->req.kind = SAVE_CLIP;
     w->req.from_us = t0 + 500000;
