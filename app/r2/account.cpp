@@ -209,6 +209,11 @@ static void r2_key_renew()
     r2_key_store("");
 }
 
+// How often, 3 s apart, the probe's test file is fetched through the Worker that gave `answer`. A new Worker or
+// workers.dev address can take a while to answer. A 503 is sharing stopped: after a lift, a copy of the Worker can
+// still say so for a minute (worker.js PAUSED_HOLD), so it's tried for a little longer than that.
+static i32 r2_probe_tries(bool fresh, u32 answer) { return answer == 503 ? 23 : fresh ? 10 : 1; }
+
 // Checks the setup: this PC joins the Worker when it has no key yet, then a test file goes up through the Worker
 // and is fetched back from its address.
 static void r2_run_probe(const R2Conf &conf, bool fresh)
@@ -268,8 +273,7 @@ static void r2_run_probe(const R2Conf &conf, bool fresh)
     if (!starts_with(c.public_url, "https://") || !WinHttpCrackUrl(wurl, 0, 0, &parts)) {
         snprintf(fail, sizeof fail, "The Worker's address should start with https://");
     } else {
-        // A new Worker or workers.dev address can take a while to answer
-        for (i32 tries = fresh ? 10 : 1; tries > 0 && !g_r2.stop; tries--) {
+        for (i32 n = 1; !g_r2.stop; n++) {
             char *got = 0;
             u32 answer = http_get(whost, wpath, L"", 0, &got, 0);
             bool same = answer == 200 && got && !strcmp(got, body);
@@ -277,7 +281,7 @@ static void r2_run_probe(const R2Conf &conf, bool fresh)
             if (same) { fail[0] = 0; break; }
             silent = !answer;
             snprintf(fail, sizeof fail, "Uploaded, but the Worker at %ls answered %u", whost, answer);
-            if (tries > 1 && !wait_unless(&g_r2.stop, 3000)) break;
+            if (n >= r2_probe_tries(fresh, answer) || !wait_unless(&g_r2.stop, 3000)) break;
         }
     }
     bool deleted = r2_delete_object(c, name);

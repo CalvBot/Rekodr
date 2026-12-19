@@ -15692,6 +15692,9 @@ TEST(test_r2_warm)
     r2_run_probe(c, false);
     T(puts == 2 && g_r2.status.state == R2_SETUP_STARTING);
     r2_warm_mark(false);
+    // The Worker's 503 (sharing stopped) is tried for over the minute it can outlast a lift; no other answer is
+    T((r2_probe_tries(false, 503) - 1) * 3 > 60 && r2_probe_tries(true, 503) == r2_probe_tries(false, 503));
+    T(r2_probe_tries(false, 404) == 1 && r2_probe_tries(false, 0) == 1 && r2_probe_tries(true, 404) == 10);
 
     r2_net_fake = 0;
     g_r2.warm = {};
