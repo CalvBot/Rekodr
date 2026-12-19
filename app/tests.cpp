@@ -23090,6 +23090,54 @@ TEST(test_crash_reports_off)
     str_set(g_gamedb.service, service);
 }
 
+// Rekodr 0.3.1 wrote send_crashes on for everyone: after an update they are off until the player turns them on here,
+// and then stay on, also after Reset all settings and when 0.3.1 ran in between or was put back.
+TEST(test_crash_reports_asked)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths paths = g_app.paths;
+    swprintf(paths.config_dir.s, MAX_PATH, L"%srekodr-tests-asked-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(paths.config_dir.s, 0);
+    paths.settings = path_join(paths.config_dir, L"settings.txt");
+    Path mark = path_join(paths.config_dir, L"crash-reports.txt");
+    auto here = [](const Path &p) { return GetFileAttributesW(p.s) != INVALID_FILE_ATTRIBUTES; };
+    auto old_version = [&](bool on) { // settings.txt as 0.3.1 leaves it
+        FILE *f = _wfopen(paths.settings.s, L"wb");
+        if (!f) return false;
+        fprintf(f, "setup_done = true\ngame_lookup = 1\nsend_stats = true\nsend_crashes = %s\n", on ? "true" : "false");
+        return fclose(f) == 0;
+    };
+    static Config c;
+    T(old_version(true) && config_load(&c, paths) && c.setup_done && c.send_stats && !c.send_crashes);
+    T(!gpu_report_allowed(c));
+    // Off in the file too from the first save, for a 0.3.1 that starts after it
+    T(config_save(c, paths) && !here(mark));
+    char *text = read_file(paths.settings.s, 0);
+    T(text && strstr(text, "\nsend_crashes = false"));
+    free(text);
+    T(config_load(&c, paths) && !c.send_crashes);
+    T(old_version(true) && config_load(&c, paths) && !c.send_crashes); // an update undone, and updated again
+    // Turned on
+    c.send_crashes = true;
+    T(config_save(c, paths) && here(mark));
+    T(config_load(&c, paths) && c.send_crashes);
+    T(old_version(true) && config_load(&c, paths) && c.send_crashes);
+    // Reset all settings: both files go, and kept.txt brings the choice back
+    T(config_kept_write(c, paths));
+    delete_file(paths.settings.s);
+    delete_file(mark.s);
+    config_first_run(&c, paths);
+    T(c.send_crashes && config_save(c, paths) && here(mark));
+    T(config_load(&c, paths) && c.send_crashes);
+    // Turned off, here or in 0.3.1
+    T(old_version(false) && config_load(&c, paths) && !c.send_crashes);
+    T(config_save(c, paths) && !here(mark));
+    T(old_version(true) && config_load(&c, paths) && !c.send_crashes);
+    delete_file(paths.settings.s);
+    T(RemoveDirectoryW(paths.config_dir.s));
+}
+
 // The update check reads GitHub's release JSON: the rekodr-setup.exe asset among others, and the signature in an
 // HTML comment with release notes before and after it. Signed with a key made here.
 // The recorder role crashing (the 0.4.0 release gate's crash kill), in a home of its own with `record --test-source`:

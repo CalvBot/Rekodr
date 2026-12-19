@@ -1613,6 +1613,26 @@ static void old_settings_use(const OldSettings &o, Config *c)
     if (!o.link_hours && o.link_days >= 1 && o.link_days <= 90) c->share_link_hours = o.link_days * 24;
 }
 
+// There while Send crash reports is on: the player turned it on. settings.txt alone doesn't say so, as Rekodr 0.3.1
+// wrote it on for everyone. 0.3.1 leaves the file alone, so a choice made here holds through a start of it.
+static Path config_crashes_path(const Paths &paths)
+{
+    return path_join(paths.config_dir, L"crash-reports.txt");
+}
+
+static void config_crashes_keep(bool on, const Paths &paths)
+{
+    Path file = config_crashes_path(paths);
+    if (on == (GetFileAttributesW(file.s) != INVALID_FILE_ATTRIBUTES)) return;
+    if (!on) {
+        delete_file(file.s);
+        return;
+    }
+    FILE *f = file_new(file);
+    if (f) fprintf(f, "Send crash reports was turned on.\n");
+    if (!f || !file_new_done(f, file)) log_line("couldn't keep that crash reports are on (%d)", (int)GetLastError());
+}
+
 static bool config_load(Config *c, const Paths &paths)
 {
     config_defaults(c, paths);
@@ -1649,6 +1669,7 @@ static bool config_load(Config *c, const Paths &paths)
     }
     fclose(f);
     old_settings_use(old, c);
+    if (GetFileAttributesW(config_crashes_path(paths).s) == INVALID_FILE_ATTRIBUTES) c->send_crashes = false;
     if (c->desktop_bitrate_mbps < 0) c->desktop_bitrate_mbps = c->bitrate_mbps;
     // An empty or relative cache folder would put the cache under a drive's root: the default instead
     if (!path_is_full(c->cache_dir)) c->cache_dir = cache_default_dir(paths.local_dir);
@@ -1982,6 +2003,7 @@ static void config_log_changes(const char *was, const char *now)
 
 static bool config_save(const Config &c, const Paths &paths)
 {
+    config_crashes_keep(c.send_crashes, paths);
     Path tmp = paths.settings;
     wcscat_s(tmp.s, L".tmp");
     FILE *f = _wfopen(tmp.s, L"wb");
