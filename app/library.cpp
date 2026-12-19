@@ -5653,6 +5653,8 @@ static void lib_rename_drop_name(const LibItem &it)
         lib_message(true, "Couldn't take the old name off %s", it.name);
 }
 
+static bool save_name_taken(const Path &file); // save.cpp
+
 // Renames lib.target to what's in lib.rename_buf, with its edit. True when done (renamed, or the name didn't
 // change); false with lib.rename_error set when it can't be: then every file keeps its old name.
 static bool lib_rename_apply()
@@ -5693,7 +5695,7 @@ static bool lib_rename_apply()
                            {lib_layers_path(lib.target), lib_layers_path(renamed)},
                            {lib_wave_path(lib.target), lib_wave_path(renamed)},
                            {lib_session_record_path(lib.target), lib_session_record_path(renamed)}};
-        bool taken = false;
+        bool taken = save_name_taken(lib_playable_path(renamed));
         for (auto &p : pairs) taken |= p[1].s[0] && path_exists(p[1].s);
         if (taken) str_set(lib.rename_error, "There's already a file with that name");
         else {

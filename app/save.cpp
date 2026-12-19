@@ -955,6 +955,31 @@ static void parts_note(const Path &part, bool add)
     ReleaseSRWLockExclusive(&g_parts_lock);
 }
 
+// Whether a clip can't be called `file`: one is there, or the original of an edited clip by that name is in Source
+// beside it (render.cpp). Without its rendered copy, which can be deleted outside Rekodr, the new clip would be taken
+// for that copy and be replaced by the next one.
+static bool save_name_taken(const Path &file)
+{
+    const wchar_t *name = wcsrchr(file.s, L'\\');
+    if (path_exists(file.s)) return true;
+    if (!name) return false;
+    Path orig = {};
+    swprintf(orig.s, MAX_PATH, L"%.*s\\Source%s", (int)(name - file.s), file.s, name);
+    return path_exists(orig.s);
+}
+
+// The first free name for a file `stem` in `dir`, <stem>.mp4 or <stem> (2).mp4 and so on, and the .part ffmpeg writes,
+// renamed when complete, so the library never sees half a file
+static void save_free_name(const Path &dir, const wchar_t *stem, Path *file, Path *part)
+{
+    for (i32 n = 1; n < 1000; n++) {
+        if (n == 1) swprintf(file->s, MAX_PATH, L"%s\\%s.mp4", dir.s, stem);
+        else swprintf(file->s, MAX_PATH, L"%s\\%s (%d).mp4", dir.s, stem, n);
+        swprintf(part->s, MAX_PATH, L"%s.part", file->s);
+        if (!save_name_taken(*file) && !path_exists(part->s)) return;
+    }
+}
+
 // Listed while it's alive: the .part a job writes
 struct PartNote {
     Path part;
@@ -1835,14 +1860,8 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     else save_name_expand(session ? w->cfg.session_names : w->cfg.clip_names, game, clip_start, stem, sizeof stem);
     wchar_t wstem[400];
     utf8_to_wide(stem, wstem, COUNT(wstem));
-    // ffmpeg writes "<name>.mp4.part", renamed when complete, so the library never sees half a file.
     Path final_path = {}, part_path = {};
-    for (i32 n = 1; n < 1000; n++) {
-        if (n == 1) swprintf(final_path.s, MAX_PATH, L"%s\\%s.mp4", dir.s, wstem);
-        else swprintf(final_path.s, MAX_PATH, L"%s\\%s (%d).mp4", dir.s, wstem, n);
-        swprintf(part_path.s, MAX_PATH, L"%s.part", final_path.s);
-        if (!path_exists(final_path.s) && !path_exists(part_path.s)) break;
-    }
+    save_free_name(dir, wstem, &final_path, &part_path);
     PartNote noted(part_path);
     char final8[MAX_PATH * 3];
     wide_to_utf8(final_path.s, final8, sizeof final8);
@@ -3782,12 +3801,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     wchar_t wstem[256];
     utf8_to_wide(j.stem, wstem, COUNT(wstem));
     Path final_path = {}, part_path = {};
-    for (i32 n = 1; n < 1000; n++) {
-        if (n == 1) swprintf(final_path.s, MAX_PATH, L"%s\\%s.mp4", j.out_dir.s, wstem);
-        else swprintf(final_path.s, MAX_PATH, L"%s\\%s (%d).mp4", j.out_dir.s, wstem, n);
-        swprintf(part_path.s, MAX_PATH, L"%s.part", final_path.s);
-        if (!path_exists(final_path.s) && !path_exists(part_path.s)) break;
-    }
+    save_free_name(j.out_dir, wstem, &final_path, &part_path);
     PartNote noted(part_path);
     char final8[MAX_PATH * 3];
     wide_to_utf8(final_path.s, final8, sizeof final8);

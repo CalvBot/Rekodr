@@ -15525,6 +15525,17 @@ TEST(test_clip_display_name)
     HANDLE keep_thread = g_lib.threads[0];
     if (!keep_thread) g_lib.threads[0] = GetCurrentThread();
     Path keep_dirs[] = {g_lib.save_dir, g_lib.buffer_dir, g_lib.cache_dir};
+    // Not the name of an edited clip whose original is in Source
+    Path other = path_join(save_source_dir(cfg.save_dir, items[0].year), L"Edited.mp4"), source = other;
+    *wcsrchr(source.s, L'\\') = 0;
+    SHCreateDirectoryExW(0, source.s, 0);
+    put_file(other, "v");
+    str_set(lib.rename_buf, "Edited");
+    T(!lib_rename_apply() && strstr(lib.rename_error, "already") && path_exists(lib_item_path(before[0]).s));
+    lib.rename_error[0] = 0;
+    DeleteFileW(other.s);
+    RemoveDirectoryW(source.s);
+
     str_set(lib.rename_buf, "Better name");
     T(lib_rename_apply());
     T(!strcmp(lib.items[0].name, "Better name") && !lib.items[0].display_name[0]);
@@ -25323,6 +25334,26 @@ TEST(test_save_names)
     T(!strcmp(out, "{nope} X"));
     save_name_expand(":/?", "X", us, out, sizeof out);
     T(!strcmp(out, "X"));
+
+    // A name is free only when no clip, no half-written one and no edited clip's original in Source has it
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {}, file, part;
+    swprintf(root.s, MAX_PATH, L"%srekodr-names-%lu", temp, GetCurrentProcessId());
+    install_delete_now(root.s);
+    Path clips = save_clips_dir(root, 2026), source = save_source_dir(root, 2026);
+    SHCreateDirectoryExW(0, source.s, 0);
+    auto free_is = [&](const wchar_t *want) {
+        save_free_name(clips, L"ace", &file, &part);
+        return !_wcsicmp(file.s, path_join(clips, want).s);
+    };
+    T(free_is(L"ace.mp4") && !_wcsicmp(part.s, path_join(clips, L"ace.mp4.part").s));
+    put_file(path_join(source, L"ace.mp4"), "the original, its copy deleted in Explorer");
+    T(free_is(L"ace (2).mp4"));
+    put_file(path_join(clips, L"ace (2).mp4"), "v");
+    put_file(path_join(clips, L"ace (3).mp4.part"), "v");
+    T(free_is(L"ace (4).mp4"));
+    install_delete_now(root.s);
 }
 
 // Clip page updates (workerupd.cpp): a release is read only when its fields are right and it is signed with the key
