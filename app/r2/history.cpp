@@ -296,7 +296,7 @@ static i32 r2_find_locked(const char *key)
 
 // Lists of keys in the settings folder, one key a line:
 // - links-coming.txt: links whose clip is still to go up after their small copy and page (r2_upload_first). A key
-//   still listed at the start was cut off by a crash or a kill (tl_coming_poll).
+//   still listed at the start was cut off by a quit, a crash or a kill (tl_coming_poll).
 // - links-deleting.txt: links asked to be deleted whose files aren't all out of the bucket yet (r2_delete). Their
 //   entries stay in shares.tsv, hidden, and r2_tick tries again until every file has gone.
 static SRWLOCK g_r2_keys_lock = SRWLOCK_INIT;

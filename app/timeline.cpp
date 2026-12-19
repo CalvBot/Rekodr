@@ -1341,10 +1341,11 @@ static bool tl_trim_saved(const char *path, i32 secs)
 }
 
 // After "Save and edit": open the editor once the file is there. A Share goes on a step.
-// Links cut off between their small copy and their clip by a crash or a kill (r2_coming_list), once the bucket is
-// set up after the start, one at a time: a link that plays, of a clip still there, and the newest playing link of
-// its library card gets the clip put in place (share_update_link). Any other is deleted from the bucket and the
-// history (r2_delete); one not in the history any more is only taken off the list.
+// Links cut off between their small copy and their clip by a quit, a crash or a kill (r2_coming_list), once the bucket
+// is set up after the start, one at a time: a link that plays, of a clip still there, and the newest playing link of
+// its library card gets the clip put in place (share_update_link). It stays listed until the clip is in
+// (r2_upload_held), so each start tries once. Any other is deleted from the bucket and the history (r2_delete); one
+// not in the history any more is only taken off the list.
 static void tl_coming_poll()
 {
     static bool listed;
@@ -1370,11 +1371,9 @@ static void tl_coming_poll()
             const char *slash = strrchr(path, '\\');
             str_set(name, slash ? slash + 1 : path);
             if (char *dot = strrchr(name, '.')) *dot = 0;
-            if (share_update_link(probe.file.s, probe.m, edited ? &e : 0, name, probe.game, lib_key)) {
+            if (share_update_link(probe.file.s, probe.m, edited ? &e : 0, name, probe.game, lib_key))
                 log_line("link %s: cut off before its clip went up: the clip goes into it now", key);
-                r2_coming_note(key, false);
-            } else log_line("link %s: cut off before its clip went up: Share is busy, it's tried at the next start",
-                            key);
+            else log_line("link %s: cut off before its clip went up: Share is busy, it's tried at the next start", key);
         } else {
             log_line("link %s: cut off before its clip went up, and %s: deleted", key,
                      read < 0 ? "its clip couldn't be read" : "it isn't its clip's link any more");

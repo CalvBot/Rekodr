@@ -301,10 +301,11 @@ static R2Job r2_job(u32 id)
 }
 
 // Stops a link at once and deletes what it made: the copy being made or sent, the parts of an upload in pieces,
-// what is already in the bucket with its page and picture, a custom uploader's file at its DeletionURL. An
-// uploader's upload stopped mid-way leaves nothing; one that finished with no DeletionURL stays there, only no
-// longer given out.
+// what is already in the bucket with its page and picture, a custom uploader's file at its DeletionURL. A link out
+// before its clip counts as deleted from here on (r2_delete), so no later start finishes it. An uploader's upload
+// stopped mid-way leaves nothing; one that finished with no DeletionURL stays there, only no longer given out.
 static void r2_cancel(u32 id);
+static void r2_delete(const char *key);
 
 // Stops every link of the library item `lib_key` still being made or uploaded (r2_cancel): a clip deleted meanwhile
 // never gets a link afterwards
@@ -330,9 +331,19 @@ static void r2_cancel(u32 id)
         if (g_r2.work[i].full_save) save_cancel(g_r2.work[i].full_save);
         static R2Task t;
         t = {};
+        char out[R2_KEY_MAX] = ""; // a link out, its clip still to come
+        const SaveJobView *v = save_view(g_r2.work[i].save);
+        bool never = v && v->state == SAVE_CANCELLED; // its copy was still waiting: no part 2 comes to end the job
         AcquireSRWLockExclusive(&g_r2.lock);
         g_r2.cancel[i] = 1;
         R2Job &j = g_r2.jobs[i];
+        if (j.state == R2_UPLOADING && g_r2.work[i].key[0]) {
+            str_set(out, g_r2.work[i].key);
+            if (never) {
+                j.state = R2_FAILED;
+                str_set(j.error, "Cancelled");
+            }
+        }
         if (j.state == R2_DONE && j.key[0] && !g_r2.work[i].keep) { // done just before: it goes
             str_set(t.key, j.key);
             str_set(t.undo, j.undo);
@@ -341,6 +352,10 @@ static void r2_cancel(u32 id)
             str_set(j.error, "Cancelled");
         }
         ReleaseSRWLockExclusive(&g_r2.lock);
+        if (out[0]) {
+            r2_delete(out);
+            r2_coming_note(out, false);
+        }
         if (!t.key[0]) continue;
         t.kind = R2_T_DELETE;
         r2_conf(&t.conf);

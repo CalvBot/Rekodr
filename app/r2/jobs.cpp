@@ -585,7 +585,7 @@ static void r2_upload_held(const R2Task &t)
     }
     R2Share &s = g_r2.shares[at];
     s.version++;
-    s.removed = s.lost = false;
+    s.removed = s.lost = s.coming = false;
     s.paused = 0;
     s.host = HOST_R2;
     s.bytes = bytes + extra;
@@ -644,6 +644,7 @@ static void r2_upload_held(const R2Task &t)
                                       COUNT(plan));
     r2_save_locked();
     ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_coming_note(key, false); // a link cut off before its clip went up has it now
     r2_upload_log(job, key, bytes + social_bytes, up_us);
     if (!r2_job_end(job, true, url, "", key)) {
         if (!t.keep) r2_undo(t.conf, key, "");
@@ -815,6 +816,12 @@ static void r2_upload_first(const R2Task &t)
         r2_job_end(job, false, "", "The link's page didn't upload: try again");
         return;
     }
+    if (r2_cancelled(job)) {
+        r2_undo(t.conf, key, "");
+        r2_coming_note(key, false);
+        r2_job_end(job, false, "", "Cancelled");
+        return;
+    }
     log_line("r2: job %u: the small copy (%lld bytes) and the page are up in %.1f s: the link goes out, the clip "
              "still to come", job, social_bytes, (f64)(now_us() - up_us) / 1e6);
     r2_job_early(job, url);
@@ -822,7 +829,8 @@ static void r2_upload_first(const R2Task &t)
 
 // Part 2 (R2Task.part): the clip into the link part 1 made, its picture and the page's markers from it, and the
 // page then plays it. Cancelled, the link goes; when the clip doesn't go up, the link stays on the small copy and its
-// page says the clip didn't finish uploading (R2Share.lost).
+// page says the clip didn't finish uploading (R2Share.lost). Stopped as Rekodr quits, the clip is still coming: the
+// link stays listed as one to finish, which the next start does (tl_coming_poll).
 static void r2_upload_rest(const R2Task &t)
 {
     char key[R2_KEY_MAX], title[256];
@@ -836,10 +844,11 @@ static void r2_upload_rest(const R2Task &t)
     i64 out_us = g_r2.work[t.slot].out_us;
     bool there = r2_find_locked(key) >= 0;
     ReleaseSRWLockShared(&g_r2.lock);
-    struct Ended { // however part 2 ends, the link isn't one still to finish (r2_coming_note)
+    struct Ended { // however part 2 ends but by a quit, the link isn't one still to finish (r2_coming_note)
         const char *key;
-        ~Ended() { r2_coming_note(key, false); }
-    } ended = {key};
+        bool        quit;
+        ~Ended() { if (!quit) r2_coming_note(key, false); }
+    } ended = {key, false};
     if (!on) { // part 1 failed: the job has ended
         if (t.file.s[0]) DeleteFileW(t.file.s);
         return;
@@ -869,7 +878,16 @@ static void r2_upload_rest(const R2Task &t)
         r2_probe_marks(t.file, marks, sizeof marks);
     }
     if (t.file.s[0]) DeleteFileW(t.file.s);
-    if (!err[0] && r2_cancelled(job)) str_set(err, "Cancelled");
+    if (r2_cancelled(job)) str_set(err, "Cancelled"); // by the player, a quit right after it too
+    else if (err[0] && g_r2.stop) {
+        AcquireSRWLockShared(&g_r2.lock);
+        i32 at = r2_find_locked(key);
+        ended.quit = at >= 0 && r2_in_bucket(g_r2.shares[at]) && !g_r2.shares[at].deleting;
+        ReleaseSRWLockShared(&g_r2.lock);
+        if (ended.quit) log_line("r2: job %u: the clip was still uploading: the next start finishes the link", job);
+        r2_job_end(job, false, "", "Stopped");
+        return;
+    }
     if (err[0] && there && strcmp(err, "Cancelled")) {
         log_line("r2: job %u: the clip didn't go up (%s): the link stays on the small copy", job, err);
         R2Share kept = {};
@@ -917,6 +935,7 @@ static void r2_upload_rest(const R2Task &t)
     bool paged = false;
     for (i32 i = 0; i < 3 && !paged; i++) paged = r2_put_page(t.conf, page, false);
     if (!paged) log_line("r2: job %u: the page didn't take the clip: it plays the small copy", job);
+    ended.quit = !paged && g_r2.stop; // the next start puts the page right
     log_line("r2: job %u: the clip (%lld bytes) is up in %.1f s, %.1f s after its link went out", job, bytes,
              (f64)(now_us() - up_us) / 1e6, (f64)(now_us() - out_us) / 1e6);
     r2_upload_log(job, key, bytes, up_us, out_us);

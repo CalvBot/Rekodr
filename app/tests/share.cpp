@@ -941,6 +941,8 @@ static struct {
     char keys[16][R2_KEY_MAX];
     i32  n;
     bool no_clip; // a clip's PUT fails
+    bool quit;    // Rekodr quits as a clip's PUT goes
+    bool cancel;  // and the job running is cancelled just before
 } g_held;
 
 static u32 held_fake(const char *method, const char *where, const char *query, const char *cond, R2Progress *p,
@@ -953,6 +955,12 @@ static u32 held_fake(const char *method, const char *where, const char *query, c
     if (cap) resp[0] = 0;
     if (!strcmp(method, "PUT")) {
         if (g_held.no_clip && strstr(where, "/clip.mp4")) return 403;
+        if (g_held.quit && strstr(where, "/clip.mp4")) {
+            for (i32 i = 0; i < COUNT(g_r2.jobs) && g_held.cancel; i++)
+                if (g_r2.jobs[i].state == R2_UPLOADING) g_r2.cancel[i] = 1;
+            InterlockedExchange(&g_r2.stop, 1);
+            return 0;
+        }
         if (at == COUNT(g_held.keys)) return 500;
         if (at == g_held.n) str_set(g_held.keys[g_held.n++], where);
     } else if (!strcmp(method, "DELETE")) {
@@ -1122,6 +1130,93 @@ TEST(test_share_listed_while_coming)
     T(h.clip() == R2_FAILED && s.lost);
     g_held.n = 0;
     T(r2_bucket_bytes(conf) == 0 && s.removed);
+}
+
+// Quitting while a link's clip uploads leaves the link one still to finish, which a later start does, also when that
+// start quits too. A link cancelled or deleted is never finished: it leaves the list, and the bucket, for good.
+TEST(test_share_quit_while_coming)
+{
+    HeldLink h(L"quit");
+    if (!h.ok) {
+        test_skip("test_share_quit_while_coming", "no ffmpeg");
+        return;
+    }
+    static char keys[4][R2_KEY_MAX];
+    const R2Share &s = g_r2.shares[0];
+    auto quitting = [&](auto upload) { // Rekodr quits as `upload` puts the clip up
+        g_held.quit = true;
+        R2State st = upload();
+        T(g_r2.stop);
+        InterlockedExchange(&g_r2.stop, 0);
+        g_held.quit = false;
+        return st;
+    };
+    auto clip = [&]() { return h.clip(); };
+    auto finish = [&]() { // what a start puts into it: the clip, in place (share_update_link)
+        h.job();
+        h.t.part = 0;
+        h.t.keep = true;
+        h.t.hours = -1;
+        h.t.social = {};
+        h.t.file = h.copy_of_made(L"copy.mp4");
+        str_set(h.t.key, s.key);
+        str_set(h.t.replace, s.key);
+        r2_run_upload(h.t);
+        h.t.keep = false;
+        h.t.key[0] = h.t.replace[0] = 0;
+        return r2_job(h.id).state;
+    };
+
+    h.small_copy();
+    T(quitting(clip) == R2_FAILED && g_r2.count == 1 && s.coming && !s.lost && r2_share_live(s) && g_held.n == 3);
+    T(r2_coming_list(keys, 4) == 1 && !strcmp(keys[0], s.key));
+    h.restart();
+    T(g_r2.count == 1 && r2_share_live(s));
+    T(quitting(finish) == R2_FAILED && r2_share_live(s) && r2_coming_list(keys, 4) == 1);
+    h.restart();
+    T(finish() == R2_DONE && r2_share_live(s) && g_held.n == 4 && r2_coming_list(keys, 4) == 0);
+    h.delete_link();
+
+    // Cancelled as Rekodr quits: deleted
+    h.small_copy();
+    g_held.cancel = true;
+    T(quitting(clip) == R2_FAILED);
+    g_held.cancel = false;
+    T(g_r2.count == 0 && g_held.n == 0 && r2_coming_list(keys, 4) == 0);
+
+    // Deleted while the clip uploads, then a quit: not one to finish
+    h.small_copy();
+    g_r2.shares[0].deleting = true;
+    T(quitting(clip) == R2_FAILED && r2_coming_list(keys, 4) == 0);
+    g_r2.shares[0].deleting = false;
+    h.delete_link();
+
+    // Cancelled before part 2 gets its turn: deleted from then on, whatever comes first, the delete or a quit. With
+    // the clip's copy still waiting to be made there is no part 2, and the job ends at once, also just before its link
+    // goes out.
+    T(!g_r2.thread);
+    for (i32 waiting = 0; waiting < 3 && !g_r2.thread; waiting++) {
+        h.small_copy();
+        if (waiting == 2) g_r2.jobs[h.t.slot].early = false;
+        SaveJobView &v = g_app.saving.jobs[0], keep_view = v;
+        if (waiting) {
+            v = {};
+            v.id = g_r2.work[h.t.slot].save = 900001;
+            v.state = SAVE_CANCELLED;
+        }
+        i32 tasks = g_r2.task_count;
+        g_r2.thread = (HANDLE)(intptr_t)-2; // the worker counts as started, so none starts
+        r2_cancel(h.id);
+        g_r2.thread = 0;
+        v = keep_view;
+        T(g_r2.task_count == tasks + 1 && g_r2.tasks[tasks].kind == R2_T_DELETE);
+        T(!strcmp(g_r2.tasks[tasks].key, s.key) && s.deleting && r2_coming_list(keys, 4) == 0);
+        T((r2_job(h.id).state == R2_FAILED) == (waiting > 0));
+        g_r2.task_count = tasks;
+        h.restart();
+        T(g_r2.count == 1 && s.deleting && !r2_share_live(s)); // a quit here: the next start deletes it
+        h.delete_link();
+    }
 }
 
 // A bucket that stores or moves files as Infrequent Access (no free tier: a single write bills) stops an upload
