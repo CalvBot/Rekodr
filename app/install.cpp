@@ -1507,8 +1507,8 @@ static void install_delete_parts(const InstallItem *items, i32 n, const bool kee
 // ---------------------------------------------------------------------------------------------------------------
 // Resetting the settings. Options' Reset all settings (rekodr.exe reset-settings) and uninstall's Also remove my
 // settings both clear them with settings_reset, so Rekodr starts as new, at its first-run setup, with its library as
-// it was. Options' reset keeps the privacy choices (Send usage stats, Send crash reports) and the save folder in kept.txt
-// (config_kept_write); uninstall's doesn't. It deletes:
+// it was. Options' reset keeps the privacy choices (Send usage stats, Send crash reports) and the save, buffer and
+// backup folders in kept.txt (config_kept_write); uninstall's doesn't. It deletes:
 //   - every file and folder in the settings folder but the library's (install_library_file): settings.txt (with
 //     the first-run state), the app list (custom_games.txt), Plugins, the bucket and Worker notes
 //   - the cache (cache.cpp), the reports and game notes in the local folder (SETTINGS_CACHES), and the temp copies
@@ -1606,7 +1606,7 @@ static void settings_reset(const Paths &paths, const Config &c, bool uninstall, 
     settings_sign_out(c);
     settings_delete(paths, c, uninstall, del);
     if (uninstall) settings_streamdeck_remove(del);
-    else if (!config_kept_write(c, paths)) log_line("settings: the privacy choices and the save folder could not be kept");
+    else if (!config_kept_write(c, paths)) log_line("settings: the privacy choices and the folders could not be kept");
 }
 
 // rekodr.exe reset-settings: quits the Rekodr that's running, resets the settings and, if one was running, starts
