@@ -2484,6 +2484,113 @@ TEST(test_save_av1)
     T(SHFileOperationW(&op) == 0);
 }
 
+// The times of the frames in a file's first video stream, in order, in frames of `fps`. Returns how many, or -1.
+static i32 test_frame_times(const Path &file, i32 fps, f64 *at, i32 cap)
+{
+    char p8[MAX_PATH * 3];
+    wide_to_utf8(file.s, p8, sizeof p8);
+    AVFormatContext *f = 0;
+    if (avformat_open_input(&f, p8, 0, 0) < 0) return -1;
+    i32 n = 0, v = -1;
+    if (avformat_find_stream_info(f, 0) >= 0) v = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
+    AVPacket *p = av_packet_alloc();
+    while (v >= 0 && av_read_frame(f, p) >= 0) {
+        if (p->stream_index == v && n < cap) at[n++] = p->pts * av_q2d(f->streams[v]->time_base) * fps;
+        av_packet_unref(p);
+    }
+    av_packet_free(&p);
+    avformat_close_input(&f);
+    qsort(at, n > 0 ? n : 0, sizeof *at, [](const void *a, const void *b) { // packets come in decode order
+        f64 x = *(const f64 *)a, y = *(const f64 *)b;
+        return x < y ? -1 : x > y;
+    });
+    return v < 0 ? -1 : n;
+}
+
+// A save across a size change and across a format change is made one stream first: every frame keeps its time, a whole
+// frame after the one before it from the clip's start on, as in a save of one kind of footage.
+TEST(test_save_join_times)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_save_join_times", "no ffmpeg");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-jointimes-%u", temp, GetCurrentProcessId());
+    const i64 t0 = 1700000000000000ll;
+    // Three runs of 6 s back to back, 2 s segments: H.264 320x180, H.264 640x360, HEVC 640x360
+    struct RunDef { const wchar_t *name; const char *codec, *size; i64 start; };
+    static const RunDef runs[] = {{L"run1", "libx264", "320x180", t0},
+                                  {L"run2", "libx264", "640x360", t0 + 6000000},
+                                  {L"run3", "libx265", "640x360", t0 + 12000000}};
+    for (const RunDef &r : runs) {
+        Path run = path_join(path_join(root, L"video"), r.name);
+        SHCreateDirectoryExW(0, run.s, 0);
+        FILE *af = _wfopen(path_join(run, L"anchor.txt").s, L"wb");
+        if (af) fprintf(af, "%lld 60", r.start), fclose(af);
+        char src[128];
+        snprintf(src, sizeof src, "testsrc2=size=%s:rate=60:duration=6", r.size);
+        bool hevc = !strcmp(r.codec, "libx265");
+        wchar_t args[4096] = {};
+        // info=0: x265 writes its settings into the stream's header, more of it than a graphics card's has
+        const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", src,
+                                   "-c:v", r.codec, "-preset", "ultrafast", "-g", "120", "-bf", "0", "-pix_fmt",
+                                   "yuv420p", hevc ? "-x265-params" : "-x264-params",
+                                   hevc ? "log-level=error:info=0:open-gop=0:scenecut=0:keyint=120:min-keyint=120:bframes=0"
+                                        : "scenecut=0",
+                                   "-f", "segment", "-segment_time", "2", "-segment_format", "matroska",
+                                   "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list"};
+        arg_list(args, COUNT(args), vid, COUNT(vid));
+        cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
+        cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
+        T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+    }
+
+    struct Case { const char *what; i64 from, to; i32 frames; i32 w; };
+    static const Case cases[] = {
+        {"one kind of footage", 1000000, 4000000, 180, 320},
+        {"across the size change", 4500000, 7500000, 180, 640},
+        {"across the format change", 10500000, 13500000, 180, 640},
+        {"across both", 3000000, 15000000, 720, 640},
+    };
+    static MediaProbe p;
+    static f64 at[800];
+    char out[1024], err[256];
+    SaveWork *w = &g_save_work;
+    u32 id = 340;
+    for (const Case &k : cases) {
+        memset(w, 0, sizeof *w);
+        w->req.audio = CLIP_AUDIO_DEFAULT;
+        w->cfg.buffer_dir = root;
+        w->cfg.work_dir = path_join(root, L"work");
+        w->cfg.save_dir = path_join(root, L"saved");
+        CreateDirectoryW(w->cfg.work_dir.s, 0);
+        str_set(w->cfg.codec, "h264");
+        w->cfg.vendor = VENDOR_CPU;
+        w->req.id = id++;
+        w->req.kind = SAVE_CLIP;
+        w->req.from_us = t0 + k.from;
+        w->req.to_us = t0 + k.to;
+        w->req.exact = true;
+        i64 ev = save_run(w, out, sizeof out);
+        if (ev != SAVE_EV_DONE) printf("join times: %s: failed (%s)\n", k.what, out);
+        T(ev == SAVE_EV_DONE);
+        if (ev != SAVE_EV_DONE) continue;
+        Path made;
+        utf8_to_wide(out, made.s, MAX_PATH);
+        T(media_probe(made, &p, err, sizeof err) && p.stream_count >= 1 && p.streams[0].width == k.w);
+        i32 n = test_frame_times(made, 60, at, COUNT(at)), off = 0;
+        for (i32 i = 0; i < n; i++)
+            if (fabs(at[i] - i) > 0.1 && !off++) printf("join times: %s: frame %d is at %.2f\n", k.what, i, at[i]);
+        printf("join times: %s: %d frames, %d not at their time\n", k.what, n, off);
+        T(n == k.frames && !off);
+    }
+    T(remove_tree(root));
+}
+
 // AV1 saves at their edges: a smart cut whose ends land on a keyframe or one frame past it, a clip inside one segment,
 // a smart cut while the recorder records H.264 over AV1 footage, and saves across the switch from H.264 to AV1 footage
 // and across a size change, which are made one H.264 stream at the larger size first (save_join). Each case prints
