@@ -18,6 +18,12 @@ This goes into the replay buffer, on your PC unless you pick a folder elsewhere.
 
 Recording is off when you turn it off (the switch at the top of the window, or the tray's Stop recording), and in Games only (Options > Recording > What is recorded) while no game is in front. While it is off, Rekodr keeps and sends nothing about what you do. It writes nothing about which app or window is in front or what is running: no timeline lines, sessions, new apps in Options, markers or play time, and no log line that names an app. No games are looked up. It still notices the game in front, in memory only, to use that game's own settings. When recording comes back on, it starts fresh from that moment.
 
+## While the PC is locked or the monitor is off
+
+While the PC is locked, or another Windows account is on screen, Rekodr doesn't record the microphone, the webcam or the sound of apps. The lock screen isn't recorded either. Recording starts again by itself when you're back.
+
+While only the monitor is off and the PC isn't locked, there is no picture, but the microphone, the webcam (when it's on) and the sound of apps are still recorded.
+
 ## What is sent
 
 Four switches decide what Rekodr tells its service by itself about your games and how it runs. The setup asks whether to use our game detection, and about the next two. All four are in Options > General > Privacy, where they can be changed at any time. The checks Rekodr makes by itself, such as for updates, are under Automatic checks.
