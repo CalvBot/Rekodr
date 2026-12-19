@@ -7739,9 +7739,9 @@ TEST(test_edit_held_file)
     T(!path_exists(root.s));
 }
 
-// A list whose write fails partway, as on a full drive, stays as it was, with nothing left beside it, and the next write
-// that works has it all: the settings, markers, layers, a session's record, a clip's layers, the made shares, the known
-// buffer folders and a clip's probe.
+// A list whose write fails partway, as on a full drive, stays as it was with nothing left beside it, and the next
+// write that works has it all: the settings, markers, layers, a session's record, a clip's layers, the made shares,
+// the known buffer folders and a clip's probe.
 TEST(test_full_drive_lists)
 {
     wchar_t temp[MAX_PATH];
@@ -7755,7 +7755,7 @@ TEST(test_full_drive_lists)
     CreateDirectoryW(root.s, 0);
     g_app.paths.config_dir = g_app.paths.local_dir = g_app.config.save_dir = root;
     g_app.paths.settings = path_join(root, L"settings.txt");
-    bool keep_dirty = g_app.sessions.dirty, keep_loaded = g_markers.loaded;
+    bool keep_dirty = g_app.sessions.dirty, keep_loaded = g_markers.loaded, keep_unread = g_markers.unread;
     i32 keep_markers = g_markers.count, keep_made = g_made.count;
     static Marker keep_first;
     keep_first = g_markers.items[0];
@@ -7763,7 +7763,7 @@ TEST(test_full_drive_lists)
     keep_share = g_made.items[0];
     void (*tell)(const char *) = g_markers_tell;
     g_markers_tell = 0;
-    g_markers.loaded = true, g_markers.count = 1;
+    g_markers.loaded = true, g_markers.unread = false, g_markers.count = 1;
     g_made.count = 1;
     static Session s;
     memset(&s, 0, sizeof s);
@@ -7781,7 +7781,7 @@ TEST(test_full_drive_lists)
     memset(&m, 0, sizeof m);
 
     // Each list's write, different with every i
-    auto write = [&](i32 list, i32 i) {
+    auto put = [&](i32 list, i32 i) {
         switch (list) {
         case 0: config_defaults(&c, g_app.paths); c.fps = 30 + i; config_save(c, g_app.paths); break;
         case 1:
@@ -7801,14 +7801,14 @@ TEST(test_full_drive_lists)
                           path_join(root, L"Data\\Game 1.session.txt"), path_join(root, L"clip.layers.txt"),
                           share_made_path(), bm_known_file(), lib_cache_file(root, 7, L".txt")};
     for (i32 k = 0; k < COUNT(files); k++) {
-        write(k, 1);
+        put(k, 1);
         char *before = read_file(files[k].s, 0);
         g_write_fail = [](const Path &) { return true; };
-        write(k, 2);
+        put(k, 2);
         g_write_fail = 0;
         char *failed = read_file(files[k].s, 0);
         bool tmp = path_exists(file_new_tmp(files[k]).s);
-        write(k, 3);
+        put(k, 3);
         char *after = read_file(files[k].s, 0);
         bool kept = before && failed && !strcmp(before, failed), written = before && after && strcmp(before, after);
         if (!kept || tmp || !written) printf("  list %d: kept %d, .tmp left %d, written %d\n", k, kept, tmp, written);
@@ -7820,6 +7820,7 @@ TEST(test_full_drive_lists)
 
     g_markers_tell = tell;
     g_markers.items[0] = keep_first, g_markers.count = keep_markers, g_markers.loaded = keep_loaded;
+    g_markers.unread = keep_unread;
     g_made.items[0] = keep_share, g_made.count = keep_made;
     g_app.sessions.dirty = keep_dirty;
     g_app.paths = keep_paths, g_app.config = keep_config;
