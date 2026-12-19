@@ -1216,6 +1216,7 @@ TEST(test_lengths)
     T(parse_length_secs("1h") == 3600);
     T(parse_length_secs("90") == 90);
     T(parse_length_secs("1.5m") == 90);
+    T(parse_length_secs("30S") == 30 && parse_length_secs("2M") == 120 && parse_length_secs("1H") == 3600);
     T(parse_length_secs("") == 0);
     T(parse_length_secs("abc") == 0);
     T(parse_length_secs("-5s") == 0);
@@ -25491,6 +25492,37 @@ TEST(test_recorder_commands)
     T(!strcmp(heard(far_end[1], text, sizeof text), "out {\"type\":\"state\",\"paused\":false}\n"));
     pipe_send("{\"type\":\"saved\",\"ok\":true}\n");
     T(!strcmp(heard(far_end[1], text, sizeof text), "out {\"type\":\"saved\",\"ok\":true}\n"));
+    // A save that can't be made is answered at once, as a Stream Deck key waits for it: a length that isn't one, and
+    // no free slot
+    {
+        static Saving saving;
+        saving = g_app.saving;
+        bool setup = g_app.config.setup_done, paused = g_app.recorder.paused;
+        LONG off = InterlockedExchange(&g_keep.off, 0);
+        auto why = g_app.recorder.last_error;
+        g_app.config.setup_done = true;
+        g_app.recorder.paused = false;
+        g_app.recorder.last_error.s[0] = 0;
+        for (i32 i = 0; i < COUNT(g_app.saving.jobs); i++) {
+            g_app.saving.jobs[i] = {};
+            g_app.saving.jobs[i].id = i + 1;
+            g_app.saving.jobs[i].kind = SAVE_CLIP;
+            g_app.saving.jobs[i].state = SAVE_QUEUED;
+        }
+        char bad[] = "5x", good[] = "2M";
+        const char failed[] = "out {\"type\":\"saved\",\"ok\":false,\"kind\":\"clip\",\"error\":\"";
+        save_command(bad);
+        const char *h = heard(far_end[1], text, sizeof text);
+        T(starts_with(h, failed) && strstr(h, "that isn't a length"));
+        save_command(good);
+        h = heard(far_end[1], text, sizeof text);
+        T(starts_with(h, failed) && strstr(h, "the clip couldn't be queued"));
+        g_app.saving = saving;
+        g_app.config.setup_done = setup;
+        g_app.recorder.paused = paused;
+        g_app.recorder.last_error = why;
+        InterlockedExchange(&g_keep.off, off);
+    }
 
     // The watcher's events: kept while main is down (an app heard once per exe), told afresh when it connects,
     // then sent as they come, with Games only's waiting before them

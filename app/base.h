@@ -730,16 +730,16 @@ static const char *const MONTH_NAMES[] = {"January", "February", "March", "April
                                           "September", "October", "November", "December"};
 static const char *month_name(i32 month) { return MONTH_NAMES[(month + 11) % 12]; } // 1 = January; "%.3s" for Jan
 
-// Parses a length like "30s", "2m", "1h", "90" (seconds). Returns 0 if it isn't one.
+// Parses a length like "30s", "2m", "1h", "90" (seconds), capitals too. Returns 0 if it isn't one.
 static i64 parse_length_secs(const char *s)
 {
     char *end = 0;
     double v = strtod(s, &end);
     if (end == s || v <= 0) return 0;
     switch (*end) {
-    case 0: case 's': return (i64)v;
-    case 'm': return (i64)(v * 60);
-    case 'h': return (i64)(v * 3600);
+    case 0: case 's': case 'S': return (i64)v;
+    case 'm': case 'M': return (i64)(v * 60);
+    case 'h': case 'H': return (i64)(v * 3600);
     default: return 0;
     }
 }

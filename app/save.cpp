@@ -4716,7 +4716,10 @@ static void save_last(i64 secs)
     i64 to = now_us(), from = to - secs * 1000000;
     bool trimmed = save_trim_start(&from, to);
     u32 id = save_range(from, to, SAVE_CLIP, "");
-    if (!id) return;
+    if (!id) {
+        pipe_saved(SAVE_CLIP, false, "the clip couldn't be queued");
+        return;
+    }
     save_view(id)->trimmed = trimmed;
     save_view(id)->announce = true;
     log_line("save %u: last %lld s queued", id, secs);
@@ -4763,8 +4766,12 @@ static void save_command(char *arg)
         pipe_saved(SAVE_CLIP, false, "that isn't a range (try save <from> <to> in Unix seconds)");
     } else {
         i64 secs = parse_length_secs(*arg ? arg : "30s");
-        if (secs <= 0) log_line("save: \"%s\" isn't a length (try 30s, 2m, 1h)", arg);
-        else save_last(secs);
+        if (secs <= 0) {
+            log_line("save: \"%s\" isn't a length (try 30s, 2m, 1h)", arg);
+            pipe_saved(SAVE_CLIP, false, "that isn't a length (try 30s, 2m, 1h)");
+        } else {
+            save_last(secs);
+        }
     }
 }
 
