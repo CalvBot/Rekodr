@@ -2136,6 +2136,29 @@ TEST(test_erase)
     }
     // Again: nothing more to do
     T(!erase_pass(j, b, done, &done_n, &videos, &open, &left) && done_n == 1 && left == 0);
+    // 3 s to 4 s, silenced by a worker that never answers in time: it is stopped, segment 0 stays as it was and is
+    // counted as left, and after ERASE_STUCK_MAX of those no worker is started
+    {
+        EraseJob late = j;
+        late.from_us = t0 + 3000000;
+        late.to_us = t0 + 4000000;
+        u32 was = g_erase_silence_ms;
+        g_erase_silence_ms = 0;
+        g_erase_stuck = done_n = 0;
+        for (i32 k = 0; k < ERASE_STUCK_MAX; k++) {
+            erase_pass(late, b, done, &done_n, &videos, &open, &left);
+            T(left == 1 && done_n == 0 && g_erase_stuck == k + 1);
+        }
+        g_erase_silence_ms = was;
+        erase_pass(late, b, done, &done_n, &videos, &open, &left);
+        T(left == 1 && done_n == 0 && g_erase_stuck == ERASE_STUCK_MAX);
+        WIN32_FILE_ATTRIBUTE_DATA a = {};
+        T(GetFileAttributesExW(path_join(stream, L"a_00000.mka").s, GetFileExInfoStandard, &a) &&
+          a.nFileSizeLow == before0);
+        T(!path_exists(path_join(stream, L"erase-a_00000.mka.tmp").s));
+        g_erase_stuck = 0; // the next job
+        T(erase_pass(late, b, done, &done_n, &videos, &open, &left) && left == 0 && done_n == 1 && done[0].placed);
+    }
     buffer_idx_free(b);
     free(b);
     free(done);

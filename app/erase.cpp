@@ -9,14 +9,21 @@
 // - An unsaved session's poster made from a deleted segment is deleted too (thumbs\posters).
 // Footage still being written (the newest video segment, a stream's open sound segment) is done once ffmpeg has
 // finished it: the stretch is gone over every second until 15 s after its end. A file held open is tried again each
-// second for ERASE_HELD_US; each pass first has the scrub workers let go of the big files they keep open. The
-// Timeline's player is told to close before the job starts, and the job waits for its files first. Each pass that
-// changed something posts EV_ERASE (b = 0), and the end of the job posts it with b = 1 and a = how many files are
-// still there (0: all of the stretch is gone).
+// second for ERASE_HELD_US, and a sound segment whose silencing takes longer than g_erase_silence_ms is left as it
+// was; each pass first has the scrub workers let go of the big files they keep open. The Timeline's player is told to
+// close before the job starts, and the job waits for its files first. Each pass that changed something posts EV_ERASE
+// (b = 0), and the end of the job posts it with b = 1 and a = how many files are still there (0: all of the stretch
+// is gone).
 
 enum { ERASE_QUEUE = 8, ERASE_DONE_MAX = 4096 };
 static const i64 ERASE_LIVE_US = 15 * 1000000LL; // after a stretch's end, everything over it has been finished
 static const i64 ERASE_HELD_US = 10 * 1000000LL; // how long a file held open is tried again
+
+// How long the export worker gets to silence one segment, which takes it well under a second: past this it is
+// stopped. After ERASE_STUCK_MAX of those in a job, the job silences nothing more.
+static u32 g_erase_silence_ms = 30000; // the tests change it
+enum { ERASE_STUCK_MAX = 3 };
+static i32 g_erase_stuck; // how many in this job; the erase thread's
 
 static bool play_closing_wait(u32 ms); // play.cpp
 
@@ -62,10 +69,13 @@ static bool erase_place(const Path &in, const Path &tmp) { return MoveFileExW(tm
 
 enum EraseSilenced { ERASE_SILENCE_FAILED, ERASE_SILENCE_PLACED, ERASE_SILENCE_WAITING };
 
+static bool erase_silence_late(void *until) { return GetTickCount64() >= *(u64 *)until; }
+
 // Writes `file` again with [a, b] (seconds of its stream) silent, through a temp file in the same folder. The temp
 // file stays (ERASE_SILENCE_WAITING) when the segment is held open, for erase_place to try again.
 static EraseSilenced erase_silence(const EraseJob &j, const Path &dir, const char *name, f64 a, f64 b)
 {
+    if (g_erase_stuck >= ERASE_STUCK_MAX) return ERASE_SILENCE_FAILED;
     Path in, tmp;
     erase_paths(dir, name, &in, &tmp);
     static MediaJob mj;
@@ -80,9 +90,13 @@ static EraseSilenced erase_silence(const EraseJob &j, const Path &dir, const cha
     str_set(o->opts, "b=128k application=audio");
     mj.out_path = tmp;
     str_set(mj.out_format, "matroska");
+    u64 until = GetTickCount64() + g_erase_silence_ms;
+    mj.cancelled = erase_silence_late;
+    mj.ctx = &until;
     i32 code = export_media(&mj, 0);
     if (code != 0) {
-        log_line("erase: couldn't silence %s: %s", name, mj.error);
+        if (code == -2) g_erase_stuck++;
+        log_line("erase: couldn't silence %s: %s", name, code == -2 ? "it took too long" : mj.error);
         DeleteFileW(tmp.s);
         return ERASE_SILENCE_FAILED;
     }
@@ -206,6 +220,7 @@ static DWORD WINAPI erase_thread(void *)
         ReleaseSRWLockExclusive(&g_erase.lock);
 
         i32 done_n = 0, videos = 0, left = b && done ? 0 : 1;
+        g_erase_stuck = 0;
         if (b && done) {
             play_closing_wait(5000); // the Timeline's player reads this footage
             i64 held_until = now_us() + ERASE_HELD_US;
