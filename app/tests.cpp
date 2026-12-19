@@ -22074,6 +22074,29 @@ TEST(test_settings_reset)
     n = settings_items(paths, c, items, INSTALL_ITEMS, true);
     T(listed(links) && listed(skip));
 
+    // An unsaved session 3 hours old that fills the buffer: six segments that count as 40 GB each and take no space
+    Path full = path_join(c.buffer_dir, L"video\\full");
+    SHCreateDirectoryExW(0, full.s, 0);
+    char text[64];
+    const i64 session_us = now_us() - 3 * 3600ll * 1000000;
+    snprintf(text, sizeof text, "%lld 60", session_us);
+    put_file(path_join(full, L"anchor.txt"), text);
+    put_file(path_join(full, L"list.csv"), "v_00000.mkv,0,2\nv_00001.mkv,2,4\nv_00002.mkv,4,6\nv_00003.mkv,6,8\n"
+                                           "v_00004.mkv,8,10\nv_00005.mkv,10,12\n");
+    bool sparse = true;
+    for (i32 i = 0; i < 6; i++) {
+        wchar_t name[32];
+        swprintf(name, COUNT(name), L"v_%05d.mkv", i);
+        HANDLE h = CreateFileW(path_join(full, name).s, GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+        DWORD got;
+        LARGE_INTEGER size;
+        size.QuadPart = 40ll * 1000000000;
+        sparse &= DeviceIoControl(h, FSCTL_SET_SPARSE, 0, 0, 0, 0, &got, 0) &&
+                  SetFilePointerEx(h, size, 0, FILE_BEGIN) && SetEndOfFile(h);
+        CloseHandle(h);
+    }
+    T(sparse);
+
     c.send_stats = false, c.send_crashes = true;
     c.buffer_by_size = true, c.buffer_size_own = false, c.buffer_gb = 1230, c.buffer_hours = 31, c.min_free_gb = 7;
     c.backup_on = true, c.backup_dir = path_join(root, L"backup"), c.backup_cap_gb = 456;
@@ -22098,6 +22121,25 @@ TEST(test_settings_reset)
     T(!wcscmp(first.backup_dir.s, c.backup_dir.s) && first.backup_cap_gb == 456 && !first.backup_on);
     T(!first.send_stats && first.send_crashes && !here(kept));
     T(!wcscmp(setup_buffer_for(first.save_dir, first.save_dir, first.buffer_dir, fallback).s, c.buffer_dir.s));
+    // The pruning under those limits leaves the session whole; sized afresh, 200 GB at most, the buffer would lose some
+    if (sparse) {
+        AcquireSRWLockExclusive(&g_rec.lock);
+        static RecSettings was;
+        was = g_rec.settings;
+        g_rec.settings.buffer_dir = c.buffer_dir;
+        g_rec.settings.buffer_by_size = first.buffer_by_size;
+        g_rec.settings.buffer_hours = first.buffer_hours;
+        g_rec.settings.buffer_gb = first.buffer_gb;
+        g_rec.settings.min_free_gb = 0; // whatever this PC has free
+        ReleaseSRWLockExclusive(&g_rec.lock);
+        prune_pass();
+        AcquireSRWLockExclusive(&g_rec.lock);
+        g_rec.settings = was;
+        ReleaseSRWLockExclusive(&g_rec.lock);
+        static BufferIdx idx;
+        T(buffer_read(c.buffer_dir, &idx) && idx.seg_count == 6 && idx.segs[0].start_us == session_us);
+        buffer_idx_free(&idx);
+    }
     // A buffer in the save folder, as by default: it stays there, and goes along when the setup's folder changes
     static Config usual;
     usual = c;
