@@ -2,9 +2,9 @@
 // than one GPU, on a monitor that isn't on the first GPU, or after an encoder gave way. What it holds, and the same
 // in one log line: each GPU with its driver and monitors (sysinfo_gpus), the GPU the recorded monitor is on, the
 // encoder used and why (as set, or picked), whether one gave way and why, the capture method, the frame rate made
-// against the one set and the frames dropped over its first minute of play, and whether the first save after it
-// opens and holds video. Nothing of the screen. Sent as a "gpu" report (report_send) while gpu_report_allowed; logged
-// either way.
+// against the one set and the frames Rekodr lost over its first minute of play (QualityPace's late, quality.cpp),
+// and whether the first save after it opens and holds video. Nothing of the screen. Sent as a "gpu" report
+// (report_send) while gpu_report_allowed; logged either way.
 
 static const u64 GPU_REPORT_WAIT_MS = 60000;  // the first minute after recording started
 static const u64 GPU_REPORT_LATEST_MS = 300000; // sent then without a save, if none came
@@ -16,7 +16,7 @@ static struct {
     i32  gpu;                // the DXGI adapter of the recorded monitor, plus 1 when it isn't the first; 0 the first
     char encoder[64], setting[32], capture[8];
     char why[400];           // REC_CPU_FALLBACK's reason
-    i64  wall_ms, frames, drops; // REC_PACE windows over the first minute
+    i64  wall_ms, frames, lost;  // REC_PACE windows over the first minute
     volatile LONG save;      // the first save after it: 0 none yet, 1 opens with video, -1 doesn't, 2 being looked at
     bool have_gpus;          // `gpus` holds the run's one look at each GPU
     char gpus[sizeof g_sysinfo.gpus];
@@ -62,7 +62,7 @@ static void gpu_report_started(const char *encoder, const char *capture, i32 gpu
     g_gpur.gpu = gpu;
     g_gpur.gave_way |= gave_way;
     g_gpur.started = GetTickCount64();
-    g_gpur.wall_ms = g_gpur.frames = g_gpur.drops = 0;
+    g_gpur.wall_ms = g_gpur.frames = g_gpur.lost = 0;
     gpu_report_look();
     if (gpu > 0 || g_gpur.gave_way) g_gpur.armed = true;
 }
@@ -79,9 +79,9 @@ static void gpu_report_fallback(const char *why)
 static void gpu_report_pace(const char *text)
 {
     if (g_gpur.done || !g_gpur.started || GetTickCount64() - g_gpur.started > GPU_REPORT_WAIT_MS) return;
-    i64 wall, video, frames, drops;
-    if (sscanf(text, "%lld|%lld|%lld|%lld", &wall, &video, &frames, &drops) != 4) return;
-    g_gpur.wall_ms += wall, g_gpur.frames += frames, g_gpur.drops += drops;
+    i64 wall, video, frames, drops, late;
+    if (sscanf(text, "%lld|%lld|%lld|%lld|%lld", &wall, &video, &frames, &drops, &late) != 5) return;
+    g_gpur.wall_ms += wall, g_gpur.frames += frames, g_gpur.lost += late;
 }
 
 // Opens the saved file (a Path, freed here), on a pool thread
@@ -143,17 +143,17 @@ static void gpu_report_text(char *json, i32 json_cap, char *line, i32 line_cap)
     snprintf(json, json_cap,
              "\"tag\":\"multi-GPU\",\"gpus\":\"%s\",\"gpu_count\":%d,\"monitor_gpu\":%d,\"encoder\":\"%s\","
              "\"encoder_setting\":\"%s\",\"gave_way\":%s,\"gave_way_why\":\"%s\",\"capture\":\"%s\",\"fps\":%.1f,"
-             "\"fps_target\":%d,\"dropped\":%lld,\"play_s\":%lld,\"first_save\":\"%s\"",
+             "\"fps_target\":%d,\"lost\":%lld,\"play_s\":%lld,\"first_save\":\"%s\"",
              gpus_json, gpu_report_gpus(), g_gpur.gpu > 0 ? g_gpur.gpu - 1 : 0, g_gpur.encoder, g_gpur.setting,
-             g_gpur.gave_way ? "true" : "false", why, g_gpur.capture, fps, target, g_gpur.drops,
+             g_gpur.gave_way ? "true" : "false", why, g_gpur.capture, fps, target, g_gpur.lost,
              g_gpur.wall_ms / 1000, save);
     snprintf(line, line_cap,
              "gpu report: %d GPU%s, the recorded monitor on GPU %d, encoder %s (%s)%s%s, capture %s, %.1f of %d fps "
-             "and %lld dropped over %lld s of play, first save %s",
+             "and %lld lost over %lld s of play, first save %s",
              gpu_report_gpus(), gpu_report_gpus() == 1 ? "" : "s", g_gpur.gpu > 0 ? g_gpur.gpu - 1 : 0,
              g_gpur.encoder, g_gpur.setting[0] && strcmp(g_gpur.setting, "auto") ? "as set" : "picked",
              g_gpur.gave_way ? ", one gave way: " : "", g_gpur.gave_way ? (g_gpur.why[0] ? g_gpur.why : "?") : "",
-             g_gpur.capture, fps, target, g_gpur.drops, g_gpur.wall_ms / 1000, save);
+             g_gpur.capture, fps, target, g_gpur.lost, g_gpur.wall_ms / 1000, save);
 }
 
 // Whether the player allows it: "Send crash reports" on, and "Look up games online", which holds every report off

@@ -5343,15 +5343,17 @@ TEST(test_gpu_report)
     g_sysinfo.state = SYSINFO_IDLE; // Copy system info used the look and let it go
     gpu_report_tick();
     T(g_sysinfo.state == SYSINFO_IDLE && gpu_report_gpus() == 2);
-    gpu_report_pace("10000|10000|598|2");
-    gpu_report_pace("10000|10000|600|0");
+    gpu_report_pace("10000|10000|598|250|2"); // 250 frames shared a slot, which loses nothing; 2 came too late
+    gpu_report_pace("10000|10000|600|40|0");
+    gpu_report_pace("10000|10000|600|0"); // no late count: left out
     gpu_report_fallback("h264_amf failed 3 times (no device); recording with h264_nvenc");
-    T(g_gpur.gave_way && g_gpur.frames == 1198 && g_gpur.drops == 2);
+    T(g_gpur.gave_way && g_gpur.frames == 1198 && g_gpur.lost == 2);
     static char json[4096], line[1024];
     gpu_report_text(json, sizeof json, line, sizeof line);
     T(strstr(json, "\"tag\":\"multi-GPU\"") && strstr(json, "\"monitor_gpu\":1") && strstr(json, "\"gpu_count\":2"));
     T(strstr(json, "\"encoder\":\"h264_nvenc\"") && strstr(json, "\"gave_way\":true") && strstr(json, "\"fps\":59.9"));
-    T(strstr(json, "\"dropped\":2") && strstr(json, "\"first_save\":\"none yet\"") && !strchr(json, '\n'));
+    T(strstr(json, "\"lost\":2") && strstr(line, "and 2 lost over 20 s of play"));
+    T(strstr(json, "\"first_save\":\"none yet\"") && !strchr(json, '\n'));
     T(strstr(line, "2 GPUs, the recorded monitor on GPU 1, encoder h264_nvenc (picked), one gave way: h264_amf"));
     gpu_report_tick(); // not a minute yet: nothing sent
     T(!g_gpur.done);
