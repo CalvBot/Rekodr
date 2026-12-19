@@ -1553,6 +1553,9 @@ static i32 save_join(SaveWork *w, i32 first, i32 end, i64 head, i64 tail, i64 se
     j.graph = w->graph;
     MediaOut *o = media_add_output(&j, "v", false);
     edit_encoder(o, w->cfg.vendor, 0);
+    // No B-frames: Matroska keeps no decode times, so the copy into the clip would move the frames after the first ones
+    size_t had = strlen(o->opts);
+    snprintf(o->opts + had, sizeof o->opts - had, " bf=0");
     o->fps = jfps;
     o->is_default = true;
     Path made = path_join(work, L"join.mkv");
