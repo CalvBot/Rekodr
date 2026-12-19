@@ -776,8 +776,8 @@ static void setup_rekodr_line(ImDrawList *dl, ImVec2 a, u32 col, f32 max_x)
 }
 
 // One example clip, w wide at a: its picture, and under it the game's icon and name, or with no game known a plain
-// glyph and the exe's name. The picture is a frame built into the exe (assets/images/setup-example.jpg). Returns
-// its height.
+// glyph and the exe's name. On a first start nothing is fetched yet, so the game has its initials for an icon. The
+// picture is a frame built into the exe (assets/images/setup-example.jpg). Returns its height.
 static f32 setup_example_card(ImDrawList *dl, ImVec2 a, f32 w, bool known)
 {
     static ID3D11ShaderResourceView *pic;
@@ -793,9 +793,7 @@ static f32 setup_example_card(ImDrawList *dl, ImVec2 a, f32 w, bool known)
     else dl->AddRectFilled(t0, t1, col32(COL_PANEL2), r);
     play_badge(dl, t0, t1);
     f32 y = t1.y + dp(10);
-    ID3D11ShaderResourceView *icon = known ? game_icon(SETUP_EXAMPLE_GAME) : 0;
-    if (icon) dl->AddImageRounded((ImTextureID)icon, ImVec2(t0.x, y), ImVec2(t0.x + isz, y + isz), ImVec2(0, 0), ImVec2(1, 1),
-                                  IM_COL32_WHITE, kit_px(3));
+    if (known) game_icon_tile(dl, SETUP_EXAMPLE_GAME, ImVec2(t0.x, y), isz, kit_px(3));
     else {
         dl->AddRectFilled(ImVec2(t0.x, y), ImVec2(t0.x + isz, y + isz), col32(COL_PANEL2), kit_px(3));
         ImVec2 is = g_font_icon->CalcTextSizeA(g_font_icon->FontSize, FLT_MAX, 0, ICON_VIDEO);
@@ -1022,10 +1020,8 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
     f32 ix = tx + bar + pl, ir = ex1 - pr, iy = ey0 + pt;
     opt_text_at(dl, g_font_bold, ImVec2(ix, iy), COL_TEXT, "Scout flick shot on a teammate", ir);
     iy += bh + dp(8);
-    ID3D11ShaderResourceView *icon = game_icon(SETUP_EXAMPLE_GAME);
-    ImVec2 i0(ix, iy), i1(ix + isz, iy + isz);
-    if (icon) dl->AddImageRounded((ImTextureID)icon, i0, i1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, kit_px(3));
-    else dl->AddRectFilled(i0, i1, col32(COL_OFF), kit_px(3));
+    ImVec2 i1(ix + isz, iy + isz);
+    game_icon_tile(dl, SETUP_EXAMPLE_GAME, ImVec2(ix, iy), isz, kit_px(3));
     f32 gh = g_font->FontSize;
     opt_text_at(dl, g_font, ImVec2(i1.x + dp(6), floorf(iy + (isz - gh) / 2)), COL_TEXT, SETUP_EXAMPLE_GAME, ir);
     iy += isz;
