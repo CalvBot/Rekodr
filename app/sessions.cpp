@@ -1220,6 +1220,8 @@ static bool sessions_set_game(u32 id, const char *game)
     str_set(name, game);
     clean_name(name);
     if (!strcmp(name, s->name)) return false;
+    char was[128];
+    str_set(was, s->name);
     str_set(s->name, name);
     s->picked = true;
     if (s->record[0]) session_write_record(s);
