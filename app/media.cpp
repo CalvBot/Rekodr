@@ -828,7 +828,10 @@ static bool media_link_source(MediaGraph *g, MediaGIn *gi, AVFilterContext *to, 
 {
     MediaRun *r = g->r;
     AVStream *st = r->in[gi->in].fmt->streams[gi->stream];
+    // Its reader is still queueing, and gives a full queue a new array; the frame itself stays until it's fed
+    AcquireSRWLockExclusive(&g->lock);
     const AVFrame *f = gi->count ? gi->q[gi->head] : 0;
+    ReleaseSRWLockExclusive(&g->lock);
     char args[512], name[32];
     snprintf(name, sizeof name, "in%d_%d_%d", gi->in, gi->stream, n);
     bool video = st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
