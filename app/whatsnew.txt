@@ -32,6 +32,7 @@ Deleting several clips at once asks first when one would be gone for good
 Rekodr opens where you left it, on the same monitor
 The editor, Library player and Timeline share their play keys and one volume
 Options: General first, a Storage page, Start with Windows and Reset all settings
+Rekodr says when another program already uses a hotkey, and keeps trying to get it
 Stream Deck keys can start Rekodr when it's closed: press Update the keys in Options > Integrations to get this
 New clips and sessions have the month and day before the time in their names, and no year: change it in Options > Storage
 Getting help: copy a setup code or share your logs as a code, and the reports you send have an ID to quote
