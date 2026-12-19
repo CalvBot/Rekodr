@@ -1,6 +1,18 @@
 # Privacy policy
 
-Rekodr records and keeps your clips on your own PC. Your videos, the paths of your folders and your accounts never go to Rekodr's service. Your clips' names don't either, except those of files you send with Share raw file. Rekodr sends nothing by itself before the first-run setup is finished or skipped.
+Rekodr records on your own PC and keeps your clips there, or in the folders you pick. Your videos, the paths of your folders and your accounts never go to Rekodr's service. Your clips' names don't either, except those of files you send with Share raw file. Rekodr sends nothing by itself before the first-run setup is finished or skipped.
+
+## What is recorded
+
+While recording is on, Rekodr records:
+- the monitor you picked with everything on it, or a game's own window if you choose that;
+- the sound of your apps, so also the people you hear in a voice chat;
+- your microphone, until you turn it off, and your webcam, only if you turn it on;
+- which program is in front and which game you play, for the Timeline.
+
+While the monitor is off but the PC isn't locked there is no picture, but the sound, the microphone and the webcam are still recorded.
+
+This goes into the replay buffer, on your PC unless you pick a folder elsewhere. Its oldest footage is deleted once it reaches the limits in Options. A clip or session that is saved stays until you delete it.
 
 ## While recording is off
 

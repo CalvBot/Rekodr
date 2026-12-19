@@ -94,8 +94,8 @@ last hour. Rekodr empties only a cache folder it made itself.
 
 ## Privacy
 Reports about your games and how Rekodr runs go only as its Privacy switches allow, and the setup asks about the main
-ones. A few checks, such as for updates, have switches of their own. [PRIVACY.md](PRIVACY.md) says what is sent,
-where, how long it is kept and how to turn it off.
+ones. A few checks, such as for updates, have switches of their own. [PRIVACY.md](PRIVACY.md) says what is recorded
+and sent, where, how long it is kept and how to turn it off.
 
 ## Building
 You need Windows 10 or 11 (x64) and Visual Studio 2022 (Community or the Build Tools) with the C++ desktop
