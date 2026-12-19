@@ -1213,7 +1213,7 @@ static i32 tl_clip_saved_at(const Saving &sv, i64 a, i64 z)
     return -1;
 }
 
-static void edit_read(const Path &file, EditRecord *e); // editor.cpp
+static bool edit_read(const Path &file, EditRecord *e); // editor.cpp
 static bool edit_is_default(const EditRecord &e);
 
 // The edit of the clip saved as `path` (UTF-8), where the library keeps it (lib_edit_path). False for none.

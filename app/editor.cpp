@@ -178,7 +178,15 @@ static bool edit_parse(const Path &file, EditRecord *e, bool bare)
     return read;
 }
 
-static void edit_read(const Path &file, EditRecord *e) { edit_parse(file, e, false); }
+// The edit in `file`, an empty one when there is no file. False, with an empty one, when the file is there but couldn't
+// be read to its end: it must not be written over then.
+static bool edit_read(const Path &file, EditRecord *e)
+{
+    if (!(g_read_fail && g_read_fail(file.s, 0)) && edit_parse(file, e, false)) return true;
+    bool missing = clipfile_missing(file);
+    *e = {};
+    return missing;
+}
 
 // Writes the edit into the clip's file, its notes kept as they are (clipfile.cpp). A default edit leaves the notes
 // alone, and no file when there are none. False when it couldn't be written: the file is then as it was.
@@ -664,14 +672,26 @@ static void ed_save_record()
     if (!g_app.quitting) toast_notice("Edit not saved", "The save drive is full or can't be written to", true);
 }
 
+static void ed_update_link();
+static const u32 ED_READ_MS = 300; // how long ed_load_edit tries
+
 // The edit of `item`, about to be opened, into ed.edit: the one still unsaved when it's the clip that was open last,
-// else its file's
-static void ed_load_edit(const LibItem &item)
+// else its file's. False, with nothing changed, when that file is there but can't be read, after a few tries: an
+// empty edit would be saved over it at the first change. The clip being left has its link updated first.
+static bool ed_load_edit(const LibItem &item)
 {
     Editor &ed = g_app.editor;
-    if (ed.dirty && ed.item.key == item.key && !_wcsicmp(lib_edit_path(ed.item).s, lib_edit_path(item).s)) return;
-    edit_read(lib_edit_path(item), &ed.edit);
+    Path file = lib_edit_path(item);
+    bool unsaved = ed.dirty && ed.item.key == item.key && !_wcsicmp(lib_edit_path(ed.item).s, file.s);
+    static EditRecord e;
+    if (!unsaved)
+        for (u64 until = GetTickCount64() + ED_READ_MS; !edit_read(file, &e); Sleep(25))
+            if (GetTickCount64() >= until) return false;
+    ed_update_link();
+    if (unsaved) return true;
+    ed.edit = e;
     ed.dirty = ed.save_wait = ed.save_told = false;
+    return true;
 }
 
 // Recent shares: the cache's Share copies, last shared first. Copies not shared for share_keep_days are cleared;
@@ -904,14 +924,17 @@ static void editor_open(const LibItem &item)
 {
     Editor &ed = g_app.editor;
     ed_save_record();
-    ed_update_link();
+    ed.pending[0] = 0;
+    ed.pending_job = 0;
+    if (!ed_load_edit(item)) {
+        log_line("editor: a clip isn't opened, as its edit can't be read");
+        toast_notice("Clip not opened", "Its edit can't be read right now. Try again in a moment", true);
+        return;
+    }
     player_close(&ed.player);
     adv_cam_close();
     perf_count(PERF_EDITOR);
     ed.open = true;
-    ed.pending[0] = 0;
-    ed.pending_job = 0;
-    ed_load_edit(item);
     ed.item = item;
     ed.path = lib_item_path(item);
     g_ed_mark_n = clip_marks(ed.path, g_ed_marks, COUNT(g_ed_marks));

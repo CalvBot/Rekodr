@@ -320,8 +320,8 @@ static Path render_clip_edit(const SaveSettings &c, const Path &clip)
 
 // A clip made from the buffer, of `game_exe`, about to get its name `clip`: when its game's clips are kept at a lower
 // height (save_h_for), its edit says so, and the smaller file is rendered once no game is played. Its height isn't
-// known yet: a clip at or under it is left as it is. Called by the save's worker. An edit that can't be written leaves
-// the file as it was, and the clip is kept as recorded.
+// known yet: a clip at or under it is left as it is. Called by the save's worker. An edit that can't be read or written
+// leaves the file as it was, and the clip is kept as recorded.
 static SavedEdit render_saved_clip(const SaveSettings &c, const Path &clip, const char *game_exe)
 {
     i32 h = save_h_for(c.apps, c.app_count, c.save_h, game_exe);
@@ -329,7 +329,10 @@ static SavedEdit render_saved_clip(const SaveSettings &c, const Path &clip, cons
     Path edit = render_clip_edit(c, clip);
     SavedEdit e = {true, path_exists(edit.s), 0};
     static EditRecord rec; // one save of a clip at a time
-    edit_read(edit, &rec);
+    if (!edit_read(edit, &rec)) {
+        log_line("render: a clip stays as recorded, not %dp: its edit couldn't be read", h);
+        return {};
+    }
     e.height = rec.height;
     rec.height = h;
     e.wrote = edit_write(edit, rec);
@@ -348,7 +351,7 @@ static void render_saved_undo(const SaveSettings &c, const Path &clip, const Sav
         return;
     }
     static EditRecord rec;
-    edit_read(edit, &rec);
+    if (!edit_read(edit, &rec)) return; // it keeps the height it was given
     rec.height = e.height;
     edit_write(edit, rec);
 }
@@ -402,7 +405,7 @@ static i32 render_look(const LibItem *items, i32 n, bool all, RenderFound *found
         bool on = all, read = false;
         EditRecord rec;
         if (has_edit && !all) {
-            edit_read(lib_edit_path(it), &rec);
+            if (!edit_read(lib_edit_path(it), &rec)) continue; // not known now: the next look sees
             read = true;
             on = edit_shrinks(rec, it.info);
         }
@@ -412,7 +415,7 @@ static i32 render_look(const LibItem *items, i32 n, bool all, RenderFound *found
         u64 hash = 0;
         if (has_edit && on && !(noted && note.edit_mtime_us == mtime)) {
             // The edit's time moved: it may be the same edit written again, or reset to nothing
-            if (!read) edit_read(lib_edit_path(it), &rec);
+            if (!read && !edit_read(lib_edit_path(it), &rec)) continue;
             has_edit = edit_makes_copy(rec, it.info) && render_edit_stamp(it, &mtime, &hash);
             if (has_edit && noted && note.edit_hash == hash) {
                 note.edit_mtime_us = mtime;
@@ -502,8 +505,7 @@ static void render_look_act(bool game)
         if (render_failed_before(it->key, f.hash)) continue;
         if (!started && !busy && render_settled(render_editor_on(*it), it->rendered, f.mtime, now)) {
             static EditRecord rec;
-            edit_read(lib_edit_path(*it), &rec);
-            if (render_start(*it, rec, f.mtime, f.hash)) {
+            if (edit_read(lib_edit_path(*it), &rec) && render_start(*it, rec, f.mtime, f.hash)) {
                 started = true;
                 continue;
             }

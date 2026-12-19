@@ -7657,6 +7657,88 @@ TEST(test_edit_save_fails)
     CoUninitialize();
 }
 
+// A clip's file held by another program as the editor opens the clip: it isn't opened with an empty edit, which the
+// next change would save over the real one, and the clip that was open stays. Let go, it opens with its edit. A clip
+// saved under the name of such a file keeps the file as it is.
+TEST(test_edit_held_file)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Editor &ed = g_app.editor;
+    static EditRecord keep_edit, keep_open_edit, r;
+    static Config keep_config;
+    keep_edit = ed.edit, keep_open_edit = ed.at_open, keep_config = g_app.config;
+    static LibItem keep_item, a, b;
+    keep_item = ed.item;
+    bool keep_open = ed.open, keep_dirty = ed.dirty;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-heldedit-%u", temp, GetCurrentProcessId());
+    g_app.config.save_dir = root;
+    memset(&a, 0, sizeof a);
+    str_set(a.name, "Clip A"), str_set(a.ext, ".mp4");
+    a.key = 0xa, a.year = 2026;
+    b = a;
+    str_set(b.name, "Clip B");
+    b.key = 0xb;
+    Path file = lib_edit_path(a);
+    r = {};
+    r.fade_out = 2, r.height = 1080;
+    T(edit_write(file, r));
+    char *before = read_file(file.s, 0);
+    T(before != 0);
+    auto same = [&] {
+        char *now = read_file(file.s, 0);
+        bool is = now && before && !strcmp(now, before);
+        free(now);
+        return is;
+    };
+    auto hold = [&] {
+        HANDLE h = CreateFileW(file.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+        T(h != INVALID_HANDLE_VALUE);
+        return h;
+    };
+    ed.open = false, ed.dirty = false;
+    T(ed_load_edit(b) && ed.edit.height == 0); // no file: an empty edit
+    ed.item = b;
+    ed.edit.height = 480;
+    HANDLE held = hold();
+    T(!edit_read(file, &r) && r.height == 0);
+    T(!ed_load_edit(a));
+    T(ed.edit.height == 480 && !strcmp(ed.item.name, "Clip B")); // the clip that was there stays
+    CloseHandle(held);
+    T(ed_load_edit(a) && ed.edit.height == 1080 && ed.edit.fade_out == 2 && !ed.dirty);
+    ed.item = a;
+    ed.dirty = true;
+    held = hold();
+    T(ed_load_edit(a)); // its own unsaved edit needs no read
+    CloseHandle(held);
+
+    static SaveSettings ss;
+    ss.save_dir = root;
+    ss.save_h = 720;
+    Path clip = path_join(path_join(root, L"Clips"), L"Clip A.mp4");
+    T(!_wcsicmp(render_clip_edit(ss, clip).s, file.s));
+    static Path fail;
+    static i32 fail_times;
+    fail = file, fail_times = 1; // held for the first read only: free again as it would be written
+    g_read_fail = [](const wchar_t *path, i32) -> DWORD {
+        return fail_times > 0 && !_wcsicmp(path, fail.s) ? (fail_times--, ERROR_SHARING_VIOLATION) : 0;
+    };
+    T(!render_saved_clip(ss, clip, "").wrote && !fail_times);
+    SavedEdit made = {true, true, 480};
+    fail_times = 1;
+    render_saved_undo(ss, clip, made);
+    g_read_fail = 0;
+    T(!fail_times && same());
+
+    free(before);
+    ed.edit = keep_edit, ed.at_open = keep_open_edit, ed.item = keep_item, ed.open = keep_open, ed.dirty = keep_dirty;
+    ed.save_wait = ed.save_told = false;
+    g_app.config = keep_config;
+    install_delete_now(root.s);
+    T(!path_exists(root.s));
+}
+
 // Charge reports: the scrubber takes out the player's names, the account ID, links, paths, quotes, hosts, files,
 // addresses and anything like a key or token, and keeps counts, units and fixed words; the Worker's status keeps its
 // shape with "removed" as a count; the log keeps the r2: and share lines since the event, newest first to stay.

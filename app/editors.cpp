@@ -39,7 +39,7 @@ static bool g_open_with_found;
 static Path lib_item_path(const LibItem &it);  // library.cpp
 static Path lib_edit_path(const LibItem &it);
 static bool edit_export_xml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out);
-static void edit_read(const Path &file, EditRecord *e); // editor.cpp
+static bool edit_read(const Path &file, EditRecord *e); // editor.cpp
 static bool edit_is_default(const EditRecord &e);
 
 static bool name_fits(const wchar_t *name, const wchar_t *pat)

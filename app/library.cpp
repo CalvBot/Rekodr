@@ -4307,7 +4307,7 @@ static void share_host_label(const R2Share &s, char *out, i32 cap)
 }
 
 static void ed_share(ShareKind kind, const char *host = 0); // editor.cpp
-static void edit_read(const Path &file, EditRecord *e); // editor.cpp
+static bool edit_read(const Path &file, EditRecord *e); // editor.cpp
 static bool edit_is_default(const EditRecord &e);        // editor.cpp
 static void editor_refresh_shares(); // editor.cpp
 
