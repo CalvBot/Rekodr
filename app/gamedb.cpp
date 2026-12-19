@@ -2011,8 +2011,38 @@ static bool is_image_file(const Path &file)
            (n >= 6 && !memcmp(b, "\0\0\1\0", 4) && (b[4] || b[5]));
 }
 
+static u32 *wic_load(IWICImagingFactory *wic, const wchar_t *path, i32 *w, i32 *h); // library.cpp
+
+// Whether a picture can be read to its end, so one cut short, or of a kind this PC can't show, is known before it
+// takes another's place. True when WIC itself can't be had. Any thread.
+static bool image_file_reads(const Path &file)
+{
+    HRESULT com = CoInitializeEx(0, COINIT_MULTITHREADED);
+    IWICImagingFactory *wic = 0;
+    bool reads = true;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
+        i32 w = 0, h = 0;
+        u32 *px = wic_load(wic, file.s, &w, &h);
+        reads = px != 0;
+        if (px) HeapFree(GetProcessHeap(), 0, px);
+        wic->Release();
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    return reads;
+}
+
+// Puts the picture in `got` in `out`'s place: 200. One that isn't a picture (is_image_file) or can't be read is 415,
+// and `out` stays as it was; 0 when it couldn't be moved.
+static u32 picture_keep(const Path &got, const Path &out)
+{
+    u32 status = is_image_file(got) && image_file_reads(got) ? 200 : 415;
+    if (status == 200 && replace_file(got.s, out.s)) return 200;
+    DeleteFileW(got.s);
+    return status == 200 ? 0 : status;
+}
+
 // A picture fetched to a file, from an address image_url_ok allows. Returns the status (0 = not asked, or no
-// answer); a 200 that isn't a picture (is_image_file) is 415, and nothing is kept.
+// answer), 415 for a 200 that picture_keep turns away. `out` changes only with a 200.
 static u32 http_get_url(const char *url, const Path &out)
 {
     if (!image_url_ok(url)) return 0;
@@ -2025,13 +2055,11 @@ static u32 http_get_url(const char *url, const Path &out)
     Path got = out;
     wcsncat(got.s, L".new", MAX_PATH - wcslen(got.s) - 1);
     u32 status = http_get(whost, wpath, L"", &got);
-    if (status == 200 && !is_image_file(got)) status = 415;
-    if (status != 200 || !replace_file(got.s, out.s)) {
-        DeleteFileW(got.s);
-        return status == 200 ? 0 : status;
-    }
-    return 200;
+    if (status == 200) return picture_keep(got, out);
+    DeleteFileW(got.s);
+    return status;
 }
+static u32 (*g_picture_get)(const char *url, const Path &out) = http_get_url; // the tests put their own here
 
 static bool file_older_than(const WIN32_FILE_ATTRIBUTE_DATA &fa, i64 seconds)
 {
@@ -2728,8 +2756,10 @@ static bool art_json_fetch(const char *id, const char *key, const char *name, u3
 }
 
 // Makes a game's icon or cover the one where its pictures are says (art_json_fetch first): fetched when its
-// address changed, removed when there is none. Discord's own picture with the service off and no other. An icon a
-// search gave (search_icon) is used while where the game's pictures are hasn't been asked.
+// address changed, removed when there is none. One that is gone or can't be read leaves the picture there was, with
+// its address, so the new one is tried again the next time where the pictures are is asked about. Discord's own
+// picture with the service off and no other. An icon a search gave (search_icon) is used while where the game's
+// pictures are hasn't been asked.
 // *replaced: a picture that was there was swapped for another. False if it couldn't be settled now (offline, or
 // the picture didn't come); *paced when it waits its turn for the service.
 static bool art_settle(const char *id, const char *key, const char *name, const char *hash, u32 steam, GameArt kind,
@@ -2756,12 +2786,12 @@ static bool art_settle(const char *id, const char *key, const char *name, const 
     bool have = GetFileAttributesExW(pic.s, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0;
     const char *now = url[0] ? url : "none";
     if (strcmp(was, now) || (url[0] && !have)) {
-        u32 status = url[0] ? http_get_url(url, pic) : 200;
+        u32 status = url[0] ? g_picture_get(url, pic) : 200;
         if (status == 404 || status == 410 || status == 415) {
-            // Gone, or not a picture: the game has none until its pictures are asked about again
-            DeleteFileW(pic.s);
-            *replaced = have;
-            return write_whole(side, now, (i64)strlen(now));
+            log_line("gamedb: the %s for %s can't be used (%u)%s", kind == ART_ICON ? "icon" : "hero", id, status,
+                     have ? ": the one there stays" : "");
+            const char *of = have ? was : now;
+            return write_whole(side, of, (i64)strlen(of));
         }
         if (status != 200) return false;
         if (!url[0]) DeleteFileW(pic.s);

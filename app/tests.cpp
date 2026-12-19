@@ -15665,6 +15665,100 @@ TEST(test_wic_largest_frame)
     DeleteFileW(file.s);
 }
 
+// A game's picture is replaced only by one that reads to its end: an address that is gone or gives something else
+// leaves the old picture and its address, so the new one is tried again later. The service saying "none" removes it.
+static u32 g_test_pic_status;
+static i32 g_test_pic_asked;
+static const u8 *g_test_pic;
+static i32 g_test_pic_len;
+static u32 test_picture_get(const char *, const Path &out)
+{
+    g_test_pic_asked++;
+    if (g_test_pic_status != 200) return g_test_pic_status;
+    Path got = out;
+    wcscat(got.s, L".new");
+    write_whole(got, (const char *)g_test_pic, g_test_pic_len);
+    return picture_keep(got, out);
+}
+// A 16x16 icon file of one colour; returns its length
+static i32 test_icon_bytes(u8 *ico, u32 colour)
+{
+    i32 n = 0;
+    auto put = [&](u32 v, i32 bytes) { for (i32 i = 0; i < bytes; i++) ico[n++] = (u8)(v >> (8 * i)); };
+    put(0, 2); put(1, 2); put(1, 2);
+    put(16, 1); put(16, 1); put(0, 2); put(1, 2); put(32, 2); put(40 + 16 * 16 * 4 + 64, 4); put(22, 4);
+    put(40, 4); put(16, 4); put(32, 4); put(1, 2); put(32, 2); put(0, 4); put(16 * 16 * 4, 4); put(0, 4); put(0, 4);
+    put(0, 4); put(0, 4);
+    for (i32 i = 0; i < 16 * 16; i++) put(colour, 4);
+    for (i32 i = 0; i < 16; i++) put(0, 4);
+    return n;
+}
+TEST(test_art_keeps_picture)
+{
+    SHCreateDirectoryExW(0, gamedb_art_dir().s, 0);
+    static u8 red[2048], green[2048];
+    i32 red_len = test_icon_bytes(red, 0xffff0000), green_len = test_icon_bytes(green, 0xff00ff00);
+    const char *id = "s99911";
+    Path json = gamedb_art_json(id), pic = gamedb_art_file(id, ART_ICON), side = gamedb_art_file(id, ART_ICON, L".url");
+    auto service_says = [&](const char *url) {
+        char text[400];
+        i32 n = snprintf(text, sizeof text, "{\"key\":\"s99911\",\"art\":{\"icon\":%s%s%s}}",
+                         url ? "{\"url\":\"" : "null", url ? url : "", url ? "\"}" : "");
+        T(write_whole(json, text, n));
+    };
+    auto holds = [&](const Path &file, const void *want, i32 len) {
+        i64 n = 0;
+        char *got = read_file(file.s, &n);
+        bool same = got && n == len && !memcmp(got, want, (size_t)len);
+        free(got);
+        return same;
+    };
+    const char a[] = "https://cdn2.steamgriddb.com/icon/a.ico", b[] = "https://cdn2.steamgriddb.com/icon/b.ico";
+    bool replaced = false, paced = false;
+    auto settle = [&] { return art_settle(id, id, "Keeps Picture Test", "", 0, ART_ICON, &replaced, &paced); };
+    g_picture_get = test_picture_get;
+    g_test_pic_status = 200;
+    g_test_pic = red, g_test_pic_len = red_len;
+    service_says(a);
+    T(settle() && !replaced && holds(pic, red, red_len) && holds(side, a, sizeof a - 1));
+
+    // Another address that is gone, has something else, or ends half way: the red one stays, and is still settled
+    const u32 gone[] = {404, 410, 415};
+    for (u32 status : gone) {
+        g_test_pic_status = status;
+        service_says(b);
+        T(settle() && !replaced && holds(pic, red, red_len) && holds(side, a, sizeof a - 1));
+        T(art_settled(id, ART_ICON));
+    }
+    g_test_pic_status = 200;
+    const char html[] = "<html><body>not here</body></html>";
+    g_test_pic = (const u8 *)html, g_test_pic_len = sizeof html - 1;
+    T(settle() && !replaced && holds(pic, red, red_len) && holds(side, a, sizeof a - 1));
+    g_test_pic = green, g_test_pic_len = green_len / 2;
+    T(settle() && !replaced && holds(pic, red, red_len) && holds(side, a, sizeof a - 1));
+
+    // It is asked for again, and once it's whole it takes the old one's place
+    g_test_pic_len = green_len;
+    i32 asked = g_test_pic_asked;
+    T(settle() && replaced && g_test_pic_asked == asked + 1);
+    T(holds(pic, green, green_len) && holds(side, b, sizeof b - 1));
+    T(settle() && !replaced && g_test_pic_asked == asked + 1); // the same address isn't fetched twice
+
+    // None there and none to be had: no picture, and it isn't asked for on every look
+    DeleteFileW(pic.s);
+    g_test_pic_status = 404;
+    T(settle() && !path_exists(pic.s) && holds(side, b, sizeof b - 1) && art_settled(id, ART_ICON));
+
+    // The service says the game has none
+    g_test_pic_status = 200;
+    T(settle() && path_exists(pic.s));
+    service_says(0);
+    T(settle() && !path_exists(pic.s) && holds(side, "none", 4));
+    g_picture_get = http_get_url;
+    DeleteFileW(json.s);
+    DeleteFileW(side.s);
+}
+
 // Bands between paired markers: to the end, else to where the game stopped being played, the next start, the cap
 // A marker's icon: its event word, a kill as its weapon's class or a headshot, an achievement's medal.
 TEST(test_event_icons)
