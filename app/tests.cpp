@@ -6350,6 +6350,9 @@ TEST(test_sounds)
         T(sound_own_copy(want, SOUND_FAILED, &other) && !wcscmp(other.s, want.s) && path_exists(want.s));
         Path around = path_join(path_join(g_app.paths.local_dir, L"sounds\\..\\sounds/failed"), L"ok.wav");
         T(sound_own_copy(around, SOUND_FAILED, &other) && !wcscmp(other.s, want.s) && path_exists(want.s));
+        T(sound_own_copy(path_join(dir, L"OK.wav."), SOUND_FAILED, &other) && !wcscmp(other.s, want.s));
+        T(path_exists(want.s));
+        T(sound_own_copy(path_join(root, L"OK.wav."), SOUND_FAILED, &other) && path_exists(want.s));
         // A read-only file's copy can be replaced and deleted
         SetFileAttributesW(ok.s, FILE_ATTRIBUTE_READONLY);
         T(sound_own_copy(ok, SOUND_FAILED, &other) && sound_own_copy(ok, SOUND_FAILED, &other) && path_exists(want.s));
@@ -6377,6 +6380,8 @@ TEST(test_sounds)
             free(read_file(longer.s, &whole));
             T(left > 0 && left == whole);
             RemoveDirectoryW(link.s);
+        } else {
+            printf("  own sounds: the link part didn't run, a link can't be made here (%lu)\n", GetLastError());
         }
         g_app.paths.local_dir = was;
     }

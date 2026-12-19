@@ -233,9 +233,12 @@ static bool sound_own_copy(const Path &file, SoundEvent e, Path *out)
         SetLastError(ERROR_CANT_ACCESS_FILE);
         return false;
     }
-    const wchar_t *name = file.s;
-    for (const wchar_t *p = file.s; *p; p++)
-        if (*p == L'\\' || *p == L'/') name = p + 1;
+    // Its name as its folder lists it: `file` may be written another way (a short name, a dot at the end)
+    WIN32_FIND_DATAW fd, real;
+    HANDLE h = FindFirstFileW(file.s, &real);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FindClose(h);
+    const wchar_t *name = real.cFileName;
     *out = path_join(dir, name);
     if (!sound_own_is_ours(file, e)) {
         bool ok = CopyFileW(file.s, part.s, FALSE) != 0;
@@ -252,8 +255,7 @@ static bool sound_own_copy(const Path &file, SoundEvent e, Path *out)
             return false;
         }
     }
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(path_join(dir, L"*").s, &fd);
+    h = FindFirstFileW(path_join(dir, L"*").s, &fd);
     if (h == INVALID_HANDLE_VALUE) return true;
     do {
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && _wcsicmp(fd.cFileName, name))
