@@ -17695,8 +17695,36 @@ TEST(test_markers_recorder_writes)
     T(markers_in(T0 - 1, T0 + 9000000, got, 4) == 4);
     T(!strcmp(got[0].note, "kill") && marker_detail_get(got[0].detail, "killer", v, sizeof v) && !strcmp(v, "B"));
     T(!strcmp(got[1].note, "after") && !strcmp(got[2].note, "later") && !strcmp(got[3].note, "last"));
+    // With the file held, main's change is written once it's free, and a marker main made while it couldn't read the
+    // file, which the recorder has written, isn't there twice
+    put_file(file, "1765000000000000\tred\tfirst\n");
+    fresh();
+    g_markers_tell = sup_marker_tell;
+    auto hold = [&] { return CreateFileW(file.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0); };
+    HANDLE held = hold();
+    T(held != INVALID_HANDLE_VALUE && markers_add(T0 + 1000000, 1, "told") == T0 + 1000000);
+    T(g_markers.unread && g_sup_tell.count == 1);
+    g_markers.try_ms = GetTickCount64() + 60000; // not read again before the quit
+    g_sup_tell.count = 0, g_markers_unsent = 0;  // the recorder took it
+    CloseHandle(held);
+    put_file(file, "1765000000000000\tred\tfirst\n1765000001000000\tred\ttold\n");
+    T(markers_add(T0 + 2000000, 1, "quitting") == T0 + 2000000 && g_sup_tell.count == 1);
+    held = hold();
+    HANDLE lets_go = CreateThread(0, 0, [](void *h) -> DWORD {
+        Sleep(300);
+        return CloseHandle((HANDLE)h);
+    }, held, 0, 0);
+    T(held != INVALID_HANDLE_VALUE && lets_go);
+    sup_tell_rest();
+    WaitForSingleObject(lets_go, INFINITE);
+    CloseHandle(lets_go);
+    T(!g_sup_tell.count && !g_markers.unread);
+    fresh();
+    T(markers_in(T0 - 1, T0 + 9000000, got, 4) == 3 && !strcmp(got[0].note, "first"));
+    T(!strcmp(got[1].note, "told") && !strcmp(got[2].note, "quitting"));
     g_markers_tell = 0;
     fresh();
+    g_markers.unread = false, g_markers.later_count = 0;
     g_markers.loaded = true;
     DeleteFileW(file.s);
     RemoveDirectoryW(g_app.paths.local_dir.s);

@@ -1861,13 +1861,16 @@ static void recorder_stop_ask()
 }
 
 // The recorder has ended: the marker changes it didn't get (one a game's log gave while Rekodr quits) main writes
-// itself, into the file as the recorder left it. So are those made after.
+// itself, into the file as the recorder left it. So are those made after. A file another program holds is waited for.
 static void sup_tell_rest()
 {
     AcquireSRWLockExclusive(&g_markers.lock); // a change is told under it, so none comes after this
     bool told = g_markers_tell != 0;
     g_markers_tell = 0;
-    if (told) g_markers.loaded = false; // read again: it has what the recorder made
+    if (told) { // read again: it has what the recorder made, and main's own changes were all told
+        g_markers.loaded = g_markers.unread = false;
+        g_markers.count = g_markers.later_count = 0;
+    }
     ReleaseSRWLockExclusive(&g_markers.lock);
     i32 n = 0;
     for (; g_sup_tell.count > 0; n++) {
@@ -1876,7 +1879,8 @@ static void sup_tell_rest()
         g_sup_tell.count--;
         InterlockedDecrement(&g_markers_unsent);
     }
-    if (n) log_line("markers: %d changes the recorder didn't get, written by main", n);
+    markers_retry(MARKERS_QUIT_MS);
+    if (n && !g_markers.unread) log_line("markers: %d changes the recorder didn't get, written by main", n);
 }
 
 // Waits until the recorder has ended, asked to if it wasn't yet
