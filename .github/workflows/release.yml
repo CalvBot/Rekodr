@@ -70,6 +70,11 @@ jobs:
           if ($LASTEXITCODE) { throw "ffmpeg.exe doesn't run" }
           $bin >> $env:GITHUB_PATH
 
+      # The Stream Deck keys' check runs the plugin itself: the Node.js its manifest.json asks for
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
       - name: Tests
         shell: pwsh
         env:
