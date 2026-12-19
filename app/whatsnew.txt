@@ -9,17 +9,21 @@ Rekodr keeps recording on its own if its window closes or crashes, and Games onl
 A new Timeline: instant scrubbing, Play straight from the buffer, exact In and Out, and waveforms for every track
 Solo or mute each sound track, and Mic Steady keeps your voice at one loudness
 Mic Clean removes background noise with DeepFilterNet
+Choose what goes in a clip's main sound track
+New Rekodr sounds, or upload your own for each event
 Timeline colour themes, with each app shown in its own icon's colour
-AV1 recording, opt-in, and AMD graphics cards record H.264 on the GPU
+Minecraft modpacks from Prism or MultiMC show their launcher's icon, and a game with no art shows its initials
+AMD graphics cards record H.264 on the GPU, and AV1 is offered only where the graphics card can also play it back
 Monitors on any graphics card can be recorded, and an encoder that fails hands over to the next
 Clips can be kept at 1080p, 720p or 480p, and exact clips save faster
-Change the buffer folder while recording and the footage moves with it; old buffer folders can be saved or deleted
+Change the buffer folder while recording and the footage moves with it; old buffer folders can be used again or deleted
 Clip pages on your own free Cloudflare account: your own link name, links as long as you like
-Your PC keeps no Cloudflare key: uploads go through your own clip pages, and several PCs can share one account
+Uploads go through your own clip pages, each PC with its own key, and several PCs can share one account
+Editing or replacing a shared clip updates its link, and the link stays the same
 Sharing stays in Cloudflare's free tier, stops if Cloudflare ever bills you, and with usage stats on tells us why
 One Share button everywhere, its progress on the clip's own bar, and the page plays as soon as it's up
-Share raw file: a clip or session as it is, straight from your PC to another player, with a PIN
-Open with another editor: it gets the original file and your edit, with nothing to render
+Share raw file, off until you turn it on: a clip or session as it is, straight from your PC to another player, with a PIN
+Open with another editor: it gets the original file, unrendered, and your edit too where the editor can import it
 Export an edit as FCP7 XML (Premiere) or OTIO (Resolve), with its sound tracks and markers
 Saved clips carry their markers in a form Premiere reads
 Ctrl+Z in the Library brings back what you just deleted, with its name, notes and folders
@@ -28,6 +32,8 @@ The editor, Library player and Timeline share their play keys and one volume
 Options: General first, a Storage page, Start with Windows and Reset all settings
 Getting help: copy a setup code or share your logs as a code, and every report has an ID to quote
 Crash reports are sent only if you turn them on
+Remove Rekodr from Cloudflare takes its bucket, clip pages and links off your account
+The uninstaller lists anything it couldn't delete
 Safer by default: Rekodr deletes only its own buffer files, only your Windows account can control it, and upload links are checked
 Fixed saves of footage that changes size or format part way
 Fixed clips lost when Rekodr closed while saving them
@@ -37,10 +43,10 @@ Fixed leftovers after a crash or a full disk, and nothing is recorded before set
 Fixed recording restarting when the screen locks
 Fixed Rekodr freezing after the PC wakes from sleep
 Fixed games picked from a search losing their pictures after a restart
-Fixed an install or update failing when Rekodr started part way through
-Fixed Remove from Cloudflare not removing anything
+Fixed long sessions failing to save
+Fixed very large buffers growing past their size limit
+Fixed a slow quit
 Fixed a deleted clip's link that could still play, and deleting footage now says when a file couldn't be deleted
-Fixed the uninstaller leaving the recorder running, and it now lists anything it couldn't delete
 # 0.3.1
 Recording works when another ffmpeg is installed on the PC
 No recording gaps from mouse use on a still desktop
