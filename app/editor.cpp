@@ -683,6 +683,16 @@ static bool edit_read_wait(const Path &file, EditRecord *e, u32 ms)
     return true;
 }
 
+// The edit kept in `file` as it is now: the editor's, when it has changes of that clip not saved yet, else
+// edit_read_wait's
+static bool edit_now(const Path &file, EditRecord *e, u32 ms)
+{
+    const Editor &ed = g_app.editor;
+    if (!ed.dirty || !ed.item.name[0] || _wcsicmp(lib_edit_path(ed.item).s, file.s)) return edit_read_wait(file, e, ms);
+    *e = ed.edit;
+    return true;
+}
+
 // The edit of `item`, about to be opened, into ed.edit: the one still unsaved when it's the clip that was open last,
 // else its file's. False, with nothing changed, when that file is there but can't be read, after a few tries: an
 // empty edit would be saved over it at the first change. The clip being left has its link updated first.

@@ -1213,7 +1213,7 @@ static i32 tl_clip_saved_at(const Saving &sv, i64 a, i64 z)
     return -1;
 }
 
-static bool edit_read(const Path &file, EditRecord *e); // editor.cpp
+static bool edit_now(const Path &file, EditRecord *e, u32 ms); // editor.cpp
 static bool edit_is_default(const EditRecord &e);
 
 // The edit of the clip saved as `path` (UTF-8), where the library keeps it (lib_edit_path), an empty one for none.
@@ -1226,7 +1226,7 @@ static bool tl_clip_edit(const char *path, EditRecord *e)
     if (wchar_t *dot = wcsrchr(stem, L'.')) *dot = 0;
     Path ef = {};
     swprintf(ef.s, MAX_PATH, L"%s\\%s.rkdr", save_data_dir(g_app.config.save_dir).s, stem);
-    return edit_read(ef, e);
+    return edit_now(ef, e, 0);
 }
 
 // Whether the clip saved as `path` (UTF-8) has been edited: an edit of more than the height it's kept at, which a

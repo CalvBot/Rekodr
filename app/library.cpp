@@ -4307,17 +4307,18 @@ static void share_host_label(const R2Share &s, char *out, i32 cap)
 }
 
 static void ed_share(ShareKind kind, const char *host = 0); // editor.cpp
-static bool edit_read_wait(const Path &file, EditRecord *e, u32 ms); // editor.cpp
+static bool edit_now(const Path &file, EditRecord *e, u32 ms); // editor.cpp
 static bool edit_is_default(const EditRecord &e);        // editor.cpp
 static void editor_refresh_shares(); // editor.cpp
 
 enum LibEdit { LIB_EDIT_NONE, LIB_EDIT_HAS, LIB_EDIT_UNREAD };
 
-// A card's edit, in `rec`: none (the whole file is shared), one, or one that is there but can't be read, tried for up
-// to `wait_ms`. With that one nothing is shared: what the player cut out would go along.
+// A card's edit, in `rec`, the editor's unsaved changes included: none (the whole file is shared), one, or one that is
+// there but can't be read, tried for up to `wait_ms`. With that one nothing is shared: what the player cut out would go
+// along.
 static LibEdit lib_item_edit(const LibItem &it, EditRecord *rec, u32 wait_ms = 0)
 {
-    if (!edit_read_wait(lib_edit_path(it), rec, wait_ms)) return LIB_EDIT_UNREAD;
+    if (!edit_now(lib_edit_path(it), rec, wait_ms)) return LIB_EDIT_UNREAD;
     return edit_is_default(*rec) ? LIB_EDIT_NONE : LIB_EDIT_HAS;
 }
 
@@ -6201,6 +6202,57 @@ static u64 lib_card_key(const wchar_t *file)
     i32 i = lib_find_file(path);
     if (i >= 0) return g_app.library.items[i].key;
     return path_within(file, g_app.config.save_dir.s) ? lib_file_key_w(file) : 0;
+}
+
+// The file a Share of the clip at `file` is made from: the original its edit is of, for a clip that's rendered too
+// (render.cpp), listed yet or not; else the file itself.
+static Path lib_share_source(const wchar_t *file)
+{
+    Path p = {};
+    DWORD n = GetFullPathNameW(file, MAX_PATH, p.s, 0); // "/" and ".." too
+    if (!n || n >= MAX_PATH) wcsncpy(p.s, file, MAX_PATH - 1);
+    char path[MAX_PATH * 3];
+    wide_to_utf8(p.s, path, sizeof path);
+    i32 i = lib_find_file(path);
+    if (i >= 0) p = lib_item_path(g_app.library.items[i]);
+    const wchar_t *slash = wcsrchr(p.s, L'\\');
+    if (!slash || !path_within(p.s, g_app.config.save_dir.s)) return p;
+    Path dir = p;
+    dir.s[slash - p.s] = 0;
+    Path source = path_join(path_join(dir, L"Source"), slash + 1);
+    return path_is_file(source.s) ? source : p;
+}
+
+// Shares a clip known by its file, read as `m` from lib_share_source, as its card's Share does: with its edit, also
+// when it's in the save folder and not listed yet. Another file has none. The job's id, 0 when Share is busy, or with
+// *unread when the edit can't be read, which a notice says. `over`: share_clip_over's line for it.
+static u32 lib_share_file(const wchar_t *file, const MediaInfo &m, const char *game, const char *from, bool *unread,
+                          char *over, i32 over_cap)
+{
+    Path src = lib_share_source(file);
+    char path[MAX_PATH * 3];
+    wide_to_utf8(src.s, path, sizeof path);
+    i32 i = lib_find_file(path);
+    static LibItem it;
+    static EditRecord rec;
+    it = {};
+    LibEdit has = LIB_EDIT_NONE;
+    if (i >= 0) it = g_app.library.items[i];
+    else {
+        const char *slash = strrchr(path, '\\');
+        str_set(it.name, slash ? slash + 1 : path);
+        if (char *dot = strrchr(it.name, '.')) *dot = 0;
+    }
+    if (i >= 0 || path_within(src.s, g_app.config.save_dir.s)) has = lib_item_edit(it, &rec, LIB_SHARE_READ_MS);
+    *unread = has == LIB_EDIT_UNREAD;
+    if (*unread) {
+        lib_share_unread();
+        return 0;
+    }
+    const EditRecord *e = has == LIB_EDIT_HAS ? &rec : 0;
+    if (over) share_clip_over(m, e, over, over_cap);
+    const char *name = it.display_name[0] ? it.display_name : it.name;
+    return share_start(share_clip_kind(m, 0, e, SHARE_AS_IS), src.s, m, e, name, game, it.key, 0, false, from);
 }
 
 // The selection's Delete dialog: "Delete 3 clips?" over the first names.

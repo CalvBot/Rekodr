@@ -1304,21 +1304,21 @@ static i32 share_probe_done(ShareProbe *p)
 // rule), made `height` tall at most when it's lower than the clip's (0: as it is); `want` SHARE_LINK or SHARE_FILE as
 // picked, else Share's rule. The job's id, 0 if Share is busy.
 // How share_clip shares `m`: a link to `host`, `want` when it's SHARE_LINK or SHARE_FILE, else Share's rule for it
-// made `height` tall. Too big for a file with no host for a link (the share hotkey in a game, the pipe's "share"),
+// with `edit` (0: as it is). Too big for a file with no host for a link (the Clip saved popup, the pipe's "share"),
 // its file anyway, over the max: there's no menu of ways out there (share_too_big).
-static ShareKind share_clip_kind(const MediaInfo &m, const char *host, i32 height, ShareKind want)
+static ShareKind share_clip_kind(const MediaInfo &m, const char *host, const EditRecord *edit, ShareKind want)
 {
     if (host && host[0]) return SHARE_LINK;
     if (want == SHARE_LINK || want == SHARE_FILE) return want;
-    ShareDecision d = share_decide(m, share_sized(m, height));
+    ShareDecision d = share_decide(m, edit);
     return d.too_big ? SHARE_FILE : d.kind;
 }
 
-// The line a share_clip of `m` made `height` tall ends with when share_clip_kind copies its file over the max:
+// The line a Share of `m` with `edit` ends with when share_clip_kind copies its file over the max:
 // "Copied, over the 20 MB limit"; "" when it doesn't.
-static void share_clip_over(const MediaInfo &m, i32 height, char *out, i32 cap)
+static void share_clip_over(const MediaInfo &m, const EditRecord *edit, char *out, i32 cap)
 {
-    ShareDecision d = share_decide(m, share_sized(m, height));
+    ShareDecision d = share_decide(m, edit);
     out[0] = 0;
     if (!d.too_big) return;
     char max[24];
@@ -1329,17 +1329,14 @@ static void share_clip_over(const MediaInfo &m, i32 height, char *out, i32 cap)
 static u32 share_clip(const wchar_t *file, const MediaInfo &m, const char *game, u64 lib_key, const char *host,
                       i32 height = 0, ShareKind want = SHARE_AS_IS, const char *from = "")
 {
-    static EditRecord sized;
-    sized = {};
-    sized.height = height;
-    ShareKind kind = share_clip_kind(m, host, height, want);
+    const EditRecord *sized = share_sized(m, height);
+    ShareKind kind = share_clip_kind(m, host, sized, want);
     char name[MAX_PATH * 3];
     wide_to_utf8(file, name, sizeof name);
     const char *slash = strrchr(name, '\\');
     if (slash) memmove(name, slash + 1, strlen(slash));
     if (char *dot = strrchr(name, '.')) *dot = 0;
-    return share_start(kind, file, m, height > 0 && height < m.height ? &sized : 0, name, game, lib_key, host, false,
-                       from);
+    return share_start(kind, file, m, sized, name, game, lib_key, host, false, from);
 }
 
 // The line for a clip's Share that's done: a link given out early (its sound came then) says its clip is up. A

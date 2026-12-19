@@ -39,7 +39,7 @@ static bool g_open_with_found;
 static Path lib_item_path(const LibItem &it);  // library.cpp
 static Path lib_edit_path(const LibItem &it);
 static bool edit_export_xml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out);
-static bool edit_read_wait(const Path &file, EditRecord *e, u32 ms); // editor.cpp
+static bool edit_now(const Path &file, EditRecord *e, u32 ms); // editor.cpp
 static bool edit_is_default(const EditRecord &e);
 
 static bool name_fits(const wchar_t *name, const wchar_t *pat)
@@ -322,7 +322,7 @@ static bool open_with(i32 i, const LibItem &item, char *msg, i32 cap)
         if (g_app.library.items[k].key == item.key) { it = &g_app.library.items[k]; break; }
     Path file = lib_item_path(*it);
     EditRecord rec;
-    if (!edit_read_wait(lib_edit_path(*it), &rec, 300)) {
+    if (!edit_now(lib_edit_path(*it), &rec, 300)) {
         log_line("open with: %s isn't started, as the clip's edit can't be read", o.name);
         snprintf(msg, cap, "Not opened: its edit can't be read right now. Try again in a moment");
         return false;

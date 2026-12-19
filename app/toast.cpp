@@ -673,13 +673,14 @@ static void toast_share_end(Toast &t, bool ok, const char *text)
     toast_countdown(t, ok ? TOAST_LIFE_CLIP : TOAST_LIFE_FAILED);
 }
 
-// Starts the Share once the clip is known
-static void toast_share_start(Toast &t, const MediaInfo &m, const char *game, u64 lib_key)
+// Starts the Share once the clip is known, with its edit. When that can't be read, the notice saying so takes the
+// popup's place.
+static void toast_share_start(Toast &t, const wchar_t *file, const MediaInfo &m, const char *game)
 {
-    wchar_t w[MAX_PATH];
-    utf8_to_wide(t.path, w, MAX_PATH);
-    share_clip_over(m, 0, t.share_over, sizeof t.share_over);
-    t.share = share_clip(w, m, game, lib_key, 0, 0, SHARE_AS_IS, "the Clip saved popup");
+    bool unread;
+    t.sharing = TSH_NONE;
+    t.share = lib_share_file(file, m, game, "the Clip saved popup", &unread, t.share_over, sizeof t.share_over);
+    if (unread) return;
     if (!t.share) {
         toast_share_end(t, false, "Share is busy: try again in a moment");
         return;
@@ -695,20 +696,21 @@ static void toast_share(Toast &t)
     t.share_pct = 0;
     t.sharing = TSH_PROBING;
     Library &lib = g_app.library;
-    wchar_t want[MAX_PATH];
-    utf8_to_wide(t.path, want, MAX_PATH);
+    wchar_t saved[MAX_PATH];
+    utf8_to_wide(t.path, saved, MAX_PATH);
+    Path want = lib_share_source(saved);
     for (i32 i = 0; i < lib.item_count; i++) {
         const LibItem &it = lib.items[i];
-        if (!it.probed || _wcsicmp(lib_item_path(it).s, want)) continue;
+        if (!it.probed || _wcsicmp(lib_item_path(it).s, want.s)) continue;
         toast_line(t, "Getting it ready");
-        toast_share_start(t, it.info, it.info.game, it.key);
+        toast_share_start(t, want.s, it.info, it.info.game);
         return;
     }
     if (g_toast_probe.state == 1) {
         toast_share_end(t, false, "Busy: try again in a moment");
         return;
     }
-    if (!share_probe_start(&g_toast_probe, want)) {
+    if (!share_probe_start(&g_toast_probe, want.s)) {
         toast_share_end(t, false, "Couldn't read the clip");
         return;
     }
@@ -721,7 +723,7 @@ static void toast_share_poll(Toast &t)
     if (t.sharing == TSH_PROBING) {
         i32 read = share_probe_done(&g_toast_probe);
         if (read < 0) toast_share_end(t, false, "Couldn't read the clip");
-        else if (read > 0) toast_share_start(t, g_toast_probe.m, g_toast_probe.game, 0);
+        else if (read > 0) toast_share_start(t, g_toast_probe.file.s, g_toast_probe.m, g_toast_probe.game);
         return;
     }
     ShareJobView j = share_job(t.share);

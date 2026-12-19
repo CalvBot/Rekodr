@@ -7716,7 +7716,7 @@ TEST(test_edit_held_file)
     held = hold();
     T(ed_load_edit(a)); // its own unsaved edit needs no read
     // Share, and a clip saved from the buffer already: an edit that can't be read isn't none
-    a.info.height = 1440;
+    a.info.height = 1440, ed.dirty = false;
     bool unread = false;
     T(!lib_share_edit(a, 720, &r, &unread) && unread);
     T(lib_item_edit(a, &r) == LIB_EDIT_UNREAD);
@@ -14265,8 +14265,8 @@ TEST(test_share)
     T(fa.squeezed && fa.limit == (i64)(20 * SHARE_MIB) && fa.aim == fa.limit);
     // A saved clip's Share at a lower Share size is decided at that size: squeezed at Source, as is at 480p
     T(share_clip_kind(m1080, 0, 0, SHARE_AS_IS) == SHARE_SQUEEZED);
-    T(share_clip_kind(m1080, 0, 480, SHARE_AS_IS) == SHARE_AS_IS);
-    T(share_clip_kind(m1080, "bucket", 480, SHARE_FILE) == SHARE_LINK);
+    T(share_clip_kind(m1080, 0, share_sized(m1080, 480), SHARE_AS_IS) == SHARE_AS_IS);
+    T(share_clip_kind(m1080, "bucket", share_sized(m1080, 480), SHARE_FILE) == SHARE_LINK);
     T(share_clip_kind(m1080, 0, 0, SHARE_FILE) == SHARE_FILE);
     // Too big even squeezed with no host for a link (the share hotkey in a game): the file anyway, over the max, and
     // a line that says so

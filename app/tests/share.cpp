@@ -1553,6 +1553,98 @@ TEST(test_share_clip_card)
     T(j && j->v.state < SHARE_DONE && !j->lib_key);
 }
 
+// The Clip saved popup and the pipe's "share" know a clip by its file, and share it as its card's Share does: with its
+// edit, the editor's unsaved changes included, from the original of one that's rendered, and not at all while the edit
+// can't be read. A file that's no clip of the library has no edit.
+TEST(test_share_clip_by_file)
+{
+    char had_mon[16] = {};
+    bool set_mon = GetEnvironmentVariableA("REKODR_MONITOR", had_mon, sizeof had_mon) != 0;
+    bool set_test = GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) != 0;
+    SetEnvironmentVariableA("REKODR_MONITOR", "off"); // the notice's window
+    if (!set_test) SetEnvironmentVariableW(L"REKODR_TEST", L"1");
+    HeldShares h(L"byfile");
+    g_app.config.share_max_mb = 0.01; // links, which the held worker keeps
+    Path save = g_app.config.save_dir = path_join(g_app.paths.config_dir, L"save");
+    Path source = save_source_dir(save, 2026), clips = save_clips_dir(save, 2026);
+    SHCreateDirectoryExW(0, source.s, 0);
+    h.file(L"save\\Clips\\2026\\One.mp4", "one");
+    h.file(L"save\\Clips\\2026\\Two.mp4", "two, rendered");
+    h.file(L"save\\Clips\\2026\\Source\\Two.mp4", "two, as it was saved");
+    Path one = path_join(clips, L"One.mp4"), two = path_join(clips, L"Two.mp4"), orig = path_join(source, L"Two.mp4");
+    Path other = h.file(L"One.mp4", "no clip of Rekodr's");
+
+    Library &lib = g_app.library;
+    Editor &ed = g_app.editor;
+    static LibItem had_item, had_ed_item, card;
+    static EditRecord had_edit, cut;
+    had_item = lib.items[0], had_ed_item = ed.item, had_edit = ed.edit;
+    i32 had_items = lib.item_count;
+    bool had_dirty = ed.dirty;
+    ed.dirty = false;
+    lib.item_count = 0;
+    memset(&card, 0, sizeof card);
+    str_set(card.name, "One"), str_set(card.ext, ".mp4");
+    card.year = 2026, card.key = 77, card.probed = true, card.info = h.m;
+    cut = {};
+    cut.piece_count = 1, cut.pieces[0].from = 1, cut.pieces[0].to = 4;
+    Path edit = lib_edit_path(card);
+    T(edit_write(edit, cut));
+    T(edit_write(path_join(save_data_dir(save), L"Two.rkdr"), cut));
+    static EditRecord kept; // as it reads back
+    T(edit_read(edit, &kept) && kept.piece_count == 1);
+
+    auto share = [&](const Path &file, bool *unread) {
+        for (ShareJob &j : g_share.jobs) j = {};
+        return h.job(lib_share_file(file.s, h.m, "", "test", unread, 0, 0));
+    };
+    auto made_of = [&](const Path &file, const Path &from, const EditRecord *e) {
+        bool unread = true;
+        ShareJob *j = share(file, &unread);
+        return !unread && j && j->source == share_source_hash(from.s, e);
+    };
+    T(made_of(one, one, &kept)); // in the save folder, not listed yet
+    T(!wcscmp(lib_share_source(two.s).s, orig.s) && made_of(two, orig, &kept)); // rendered
+    T(made_of(other, other, 0));
+    lib.items[0] = card;
+    lib.item_count = 1;
+    bool unread = true;
+    ShareJob *j = share(one, &unread);
+    T(!unread && j && j->lib_key == 77 && j->source == share_source_hash(one.s, &kept));
+
+    ed.item = card, ed.edit = kept, ed.dirty = true;
+    ed.edit.pieces[0].to = 3;
+    T(made_of(one, one, &ed.edit)); // not saved yet
+    ed.dirty = false;
+
+    // The popup's button, then with the edit held
+    Toast &t = g_toast_saved;
+    auto press = [&] {
+        for (ShareJob &x : g_share.jobs) x = {};
+        toast_notice("Clip saved", "", false);
+        t.failed = false;
+        wide_to_utf8(one.s, t.path, sizeof t.path);
+        toast_share(t);
+        return h.job(t.share);
+    };
+    j = press();
+    T(t.sharing == TSH_RUNNING && j && j->source == share_source_hash(one.s, &kept));
+    HANDLE held = CreateFileW(edit.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    T(held != INVALID_HANDLE_VALUE);
+    j = press();
+    T(!j && t.sharing == TSH_NONE && t.failed && !wcscmp(t.title, L"Clip not shared"));
+    unread = false;
+    T(!share(one, &unread) && unread);
+    CloseHandle(held);
+
+    toast_hide(t);
+    t.path[0] = 0, t.share = 0;
+    ed.item = had_ed_item, ed.edit = had_edit, ed.dirty = had_dirty;
+    lib.items[0] = had_item, lib.item_count = had_items;
+    SetEnvironmentVariableA("REKODR_MONITOR", set_mon ? had_mon : 0);
+    if (!set_test) SetEnvironmentVariableW(L"REKODR_TEST", 0);
+}
+
 // A link length picked in the Share menu counts for a link that was there already, from now: one made from the clip as
 // it is, with and without its host picked, one whose clip still uploads, one an update is under way for, and one still
 // being made when Share is pressed again. With none picked a link keeps its end.

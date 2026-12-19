@@ -500,15 +500,18 @@ static const Command COMMANDS[] = {
          utf8_to_wide(path, w, MAX_PATH);
          if (!r2_share_file(w, "", "", 0, 0, 0, host[0] ? host : 0)) log_line("link: every link job is busy");
      }},
-    // share <path>: shares a file as Share's rule picks; while Rekodr's window isn't in front the share toast shows it
+    // share <path>: shares a file as Share's rule picks, a clip with its edit; while Rekodr's
+    // window isn't in front the share toast shows it
     {"share", true,
      [](const char *, char *arg) {
-         Path file = {};
-         utf8_to_wide(arg, file.s, MAX_PATH);
+         wchar_t w[MAX_PATH];
+         utf8_to_wide(arg, w, MAX_PATH);
+         Path file = lib_share_source(w);
          MediaInfo m = {};
          char game[64] = "";
+         bool unread = false;
          if (!lib_probe(file, &m, game, sizeof game)) log_line("share: couldn't read %s", log_tag(arg).s);
-         else if (!share_clip(file.s, m, game, 0, 0, 0, SHARE_AS_IS, "the pipe"))
+         else if (!lib_share_file(file.s, m, game, "the pipe", &unread, 0, 0) && !unread)
              log_line("share: every share job is busy");
      }},
     // open-in <name>: the editor's clip in the video editor whose name starts so, while the editor is open
