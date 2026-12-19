@@ -40,6 +40,7 @@ The uninstaller lists anything it couldn't delete
 Safer by default: Rekodr deletes only its own buffer files, only your Windows account can control it, and links from upload servers must be https
 Fixed saves of footage that changes size or format part way
 Fixed clips lost when Rekodr closed while saving them
+Fixed clips that a power cut just after saving could break
 Fixed clips without sound after the buffer folder changed or its drive came back
 Fixed new clips reading as a variable frame rate in video editors
 Fixed a click at the start of shared clips
