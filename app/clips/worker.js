@@ -20,7 +20,8 @@
 // Every WATCH_EVERY minutes a Cron Trigger (watch) reads the account's R2 and Workers numbers and its billing with
 // CF_READ, a read-only token kept as a secret, and hands them to the Gate. The Gate stops uploads and views at the
 // first new charge (until the app resumes it), near the month's free reads or past today's share of them, and
-// /_status tells the app all of it, with the Gate's last decisions.
+// /_status tells the app all of it, with the Gate's last decisions. While views are stopped, nothing of a clip is
+// read: its page, its state and setup's test file answer with a short 503 (closed), its files with 404.
 
 import PLAYER from './player.txt';
 
@@ -73,10 +74,13 @@ export default {
       return reply(request, new Response(PLAYER, { headers: {
         'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=300',
         'X-Content-Type-Options': 'nosniff' } }));
-    const test = TEST.exec(url.pathname);
+    const test = TEST.exec(url.pathname), m = PAGE.exec(url.pathname);
+    if (!test && !m) return new Response(null, { status: 404 });
+    // Asked before anything below reads the bucket
+    if (await stopped(env))
+      return m && m[2] && m[2] !== 'state'
+        ? new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } }) : closed(request);
     if (test) return reply(request, await file(env, `rekodr/${test[1]}`, 'text/plain; charset=utf-8'));
-    const m = PAGE.exec(url.pathname);
-    if (!m) return new Response(null, { status: 404 });
     const [, id, name] = m;
     const base = `${url.origin}/${id}`;
     const discord = /Discordbot/i.test(request.headers.get('User-Agent') || '');
@@ -88,7 +92,7 @@ export default {
     }
     if (name === 'state') return reply(request, await state(env, id));
     if (discord) ctx.waitUntil(noteDiscord(env, id, name, '', asked).catch(() => {}));
-    if ((await paused(env, id)) || (await stopped(env)))
+    if (await paused(env, id))
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     return media(request, env, `rekodr/${id}/${name}`, url.searchParams.has('dl') && name !== 'thumb.jpg');
   },
@@ -135,6 +139,12 @@ function rest(request) {
   return reply(request, new Response('Clip pages are resting until 00:00 UTC.\n', { status: 503, headers: {
     'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': String(Math.ceil((next - now) / 1000)),
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } }));
+}
+
+// The reply while views are stopped (stopped): 503, so a clip isn't taken as gone.
+function closed(request) {
+  return reply(request, new Response("Clip pages are stopped for now.\n", { status: 503, headers: {
+    'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } }));
 }
 
 // The day's request count, one object for the Worker: each request to https://count/<UTC day> adds one and answers
@@ -650,13 +660,18 @@ async function status(request, env, url) {
   return g.ok ? jsonReply(g.status) : keyRefused(g);
 }
 
-// Whether views are stopped (the Gate's stop): each copy of the Worker keeps the answer PAUSED_HOLD seconds. A Gate
-// that can't be asked doesn't stop them.
+// Whether views are stopped (the Gate's stop). Each copy of the Worker keeps the answer PAUSED_HOLD seconds and then
+// asks once, while other requests go by the last answer, so visits don't each cost a request to the Gate. A Gate that
+// can't be asked leaves the last answer; with none yet, views go on.
 let stopSeen = { on: false, at: 0, gate: null };
 async function stopped(env) {
   if (!env.GATE) return false;
   if (stopSeen.gate === env.GATE && Date.now() - stopSeen.at < PAUSED_HOLD * 1000) return stopSeen.on;
   let on = false;
+  if (stopSeen.gate === env.GATE) {
+    on = stopSeen.on;
+    stopSeen.at = Date.now();
+  }
   try {
     on = !!(await gate(env, 'state', {}, {})).stop;
   } catch {}
@@ -938,7 +953,9 @@ export class Gate {
     return Number.isFinite(c) && c > 0 ? Math.min(c, HARD_CAP) : 0;
   }
 
-  async load() {
+  // The kept state, brought to this month and day. With `bucket`, uploads left unfinished are dropped and the bucket is
+  // listed once a day.
+  async load(bucket) {
     if (!this.s) this.s = { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0, dayStart: 0, mine: {},
                             keys: {}, seen: null, readsDay: '', readsStart: -1, readCap: READS_DEFAULT, bill: null,
                             billAt: 0, paid: null, planAt: 0, stop: null, log: [],
@@ -950,6 +967,7 @@ export class Gate {
       for (const [kh, k] of Object.entries(this.s.keys))
         if (Date.parse(this.s.day) - Date.parse(k.used) > KEY_IDLE * 86400000) delete this.s.keys[kh];
     }
+    if (!bucket) return;
     for (const [id, u] of Object.entries(this.s.open))
       if (Date.now() - u.at > STALE) {
         delete this.s.open[id];
@@ -1114,7 +1132,7 @@ export class Gate {
   }
 
   async step(a) {
-    await this.load();
+    await this.load(a.op !== 'state'); // a visitor can cause 'state', so it never uses the bucket
     const s = this.s, B = this.env.BUCKET;
     let out = { ok: true };
     if (!INNER.has(a.op)) {

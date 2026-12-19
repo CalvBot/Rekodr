@@ -278,7 +278,8 @@ let wn = 0;
 const wtimes = new Map(); // when each file went in
 let wclock = Date.UTC(2026, 11, 1);
 const wobj = (k, b) => ({ key: k, size: b.length, etag: `e${b.length}`, httpEtag: `"e${b.length}"`,
-                          uploaded: new Date(wtimes.get(k) ?? 0), body: new Blob([b]).stream() });
+                          uploaded: new Date(wtimes.get(k) ?? 0), body: new Blob([b]).stream(),
+                          text: async () => new TextDecoder().decode(b) });
 const wbytes = async v => (typeof v === 'string' ? enc(v) : new Uint8Array(await new Response(v).arrayBuffer()));
 const wbucket = {
   async head(k) { return wfiles.has(k) ? wobj(k, wfiles.get(k)) : null; },
@@ -652,6 +653,84 @@ T(!(await status()).stop && gate.s.log.length <= +/const LOG_MAX = (\d+);/.exec(
   'the reads fall back: the stop lifts');
 globalThis.fetch = realFetch;
 delete wenv.CF_READ;
+
+// While sharing is stopped, a visit makes no bucket call at all, whatever it asks for; and the Gate is asked once for
+// many visits. Each request here comes to a copy of the Worker that hasn't asked yet, and a Gate just started on a day
+// it hasn't listed the bucket, with an unfinished upload that's due to be dropped.
+const calls = { bucket: 0, gate: 0 };
+const countCalls = o => new Proxy(o, { get: (t, k) => typeof t[k] !== 'function' ? t[k] : (...a) => {
+  calls.bucket++;
+  return t[k](...a);
+} });
+const visit = { ...wenv, BUCKET: countCalls(wbucket) };
+const V = 'Visited000000000';
+await wbucket.put(`rekodr/${V}/page.json`, files[`rekodr/${id}/page.json`]);
+for (const f of ['clip.mp4', 'social.mp4', 'thumb.jpg']) await wbucket.put(`rekodr/${V}/${f}`, 'x');
+await wbucket.put('rekodr/test-visit.txt', 'x');
+const gateWith = stop => {
+  gstore.set('s', { ...structuredClone(gstore.get('s')), day: '2020-01-01', listed: '2020-01-01', stored: 0,
+                    stop: stop ? { why: 'charged', at: 1, amount: 1, items: [] } : null,
+                    open: { old: { key: 'rekodr/x.mp4', size: 1, old: 0, at: 0, parts: {} } } });
+  const g = new Gate(gstate, visit);
+  visit.GATE = { idFromName: () => 'gate', get: () => ({ fetch: (u, i) => {
+    calls.gate++;
+    return g.fetch(new Request(u, i));
+  } }) };
+  calls.bucket = calls.gate = 0;
+};
+const later = [];
+const go = (path, o = {}) => worker.fetch(new Request(host + path, o), visit, { waitUntil: p => later.push(p) });
+for (const [what, path, open, off] of [['a page', `/${V}`, 200, 503], ['its state', `/${V}/state`, 200, 503],
+                                       ['a clip', `/${V}/clip.mp4`, 200, 404],
+                                       ['a picture', `/${V}/thumb.jpg`, 200, 404],
+                                       ['a test file', '/test-visit.txt', 200, 503],
+                                       ['an unknown id', '/Unknown000000000', 404, 503],
+                                       ["an unknown id's clip", '/Unknown000000001/clip.mp4', 404, 404]])
+  for (const o of [{}, { method: 'HEAD' }, { headers: bot }]) {
+    const how = `${what}${o.method ? ' (HEAD)' : o.headers ? ' (Discord)' : ''}`;
+    gateWith(false);
+    let r = await go(path, o);
+    await Promise.all(later.splice(0));
+    T(r.status === open && calls.bucket > 0, `not stopped: ${how} reads the bucket (${r.status}, ${calls.bucket})`);
+    gateWith(true);
+    r = await go(path, o);
+    await Promise.all(later.splice(0));
+    T(r.status === off && r.headers.get('Cache-Control') === 'no-store', `stopped: ${how} answers ${r.status}`);
+    T(calls.bucket === 0, `stopped: ${how} makes no bucket call (${calls.bucket})`);
+  }
+for (const stop of [false, true]) {
+  gateWith(stop);
+  for (let i = 0; i < 50; i++) await go(`/${V}${['', '/state', '/clip.mp4'][i % 3]}`);
+  T(calls.gate === 1 && (calls.bucket === 0) === stop, `50 visits ask the Gate once (${calls.gate})`);
+}
+// A minute later one visit asks again while others go by the last answer, and a Gate that fails keeps it
+const realNow = Date.now;
+try {
+  Date.now = () => realNow() + 61000;
+  calls.gate = 0;
+  const many = await Promise.all(Array.from({ length: 20 }, () => go(`/${V}`)));
+  T(calls.gate === 1 && calls.bucket === 0 && many.every(r => r.status === 503), 'the answer renewed by one visit');
+  const fine = visit.GATE.get;
+  visit.GATE.get = () => { throw new Error('busy'); };
+  Date.now = () => realNow() + 122000;
+  T((await go(`/${V}`)).status === 503 && calls.bucket === 0, "a Gate that can't be asked leaves it stopped");
+  visit.GATE.get = fine;
+  // The app sees the stop and lifts it, and the pages are back within PAUSED_HOLD
+  const app = (method, body) => go('/_status', { method, body, headers: { Authorization: `Bearer ${KEY}`,
+                                                                           'Rekodr-Api': '1' } });
+  // A stop on charges, as billing left it
+  gateWith(true);
+  const kept = gstore.get('s');
+  kept.bill = { amount: 1, base: 0, items: [], at: 1 };
+  kept.seen = null;
+  T((await go(`/${V}`)).status === 503, 'stopped before the app asks');
+  T((await (await app('GET')).json()).stop?.why === 'charged', 'the app sees the stop');
+  T(!(await (await app('POST', '{"resume":true}')).json()).stop, 'the app lifts the stop');
+  Date.now = () => realNow() + 183000;
+  T((await go(`/${V}`)).status === 200, 'then the page is back');
+} finally {
+  Date.now = realNow;
+}
 gstore.clear();
 gate = new Gate(gstate, wenv);
 
