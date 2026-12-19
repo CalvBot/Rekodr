@@ -810,7 +810,7 @@ static void sessions_load()
                 alive_until = strtoll(fl[1], 0, 10);
             } else if (n == 2 && !strcmp(fl[0], "next_id")) {
                 ss.next_id = (u32)strtoul(fl[1], 0, 10);
-            } else if (n == 14 && !strcmp(fl[0], "session")) {
+            } else if ((n == 14 || n == 12) && !strcmp(fl[0], "session")) { // 12: 0.3.1's, with no picked or buffer
                 SessionState st = SES_FREE;
                 for (i32 i = 1; i < COUNT(STATE_NAMES); i++)
                     if (!strcmp(fl[2], STATE_NAMES[i])) st = (SessionState)i;
@@ -828,8 +828,10 @@ static void sessions_load()
                 str_set(s->record, fl[9]);
                 str_set(s->display_name, fl[10]);
                 s->seen = atoi(fl[11]) != 0;
-                s->picked = atoi(fl[12]) != 0;
-                utf8_to_wide(fl[13], s->buffer.s, MAX_PATH);
+                if (n == 14) {
+                    s->picked = atoi(fl[12]) != 0;
+                    utf8_to_wide(fl[13], s->buffer.s, MAX_PATH);
+                } else s->buffer = g_app.config.buffer_dir; // 0.3.1 had the one buffer
                 if (s->id > ss.next_id) ss.next_id = s->id;
                 loaded++;
             }

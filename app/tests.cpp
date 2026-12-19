@@ -6795,6 +6795,74 @@ TEST(test_sessions_seen)
     g_app.config.buffer_dir = buffer;
 }
 
+// sessions.txt as 0.3.1 wrote it: every session comes back with its name, game and `seen`, its footage in the buffer.
+// activity.tsv has the games of the saved one and the one not saved: neither comes back twice.
+TEST(test_sessions_from_031)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    static Config keep_config;
+    keep_config = g_app.config;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-ses031-%lu", temp, GetCurrentProcessId());
+    Config &c = g_app.config;
+    c.buffer_dir = path_join(g_app.paths.local_dir, L"buffer");
+    SHCreateDirectoryExW(0, c.buffer_dir.s, 0);
+    c.app_count = 1;
+    c.apps[0] = {};
+    str_set(c.apps[0].exe.s, "valorant.exe");
+    c.apps[0].category = CAT_GAME;
+    c.apps[0].session_mode = SESSION_ASK;
+    c.session_gap_min = 5, c.session_min_length_min = 1;
+    g_ses_rec_since_us = 0;
+    const i64 M = 60000000;
+    const long long t = now_us() - 240 * M;
+    Path sessions = path_join(g_app.paths.local_dir, L"sessions.txt");
+    char text[2048];
+    snprintf(text, sizeof text,
+             "# Rekodr's open sessions and the ones still in the buffer. Rewritten by Rekodr.\n"
+             "written_us\t%lld\nnext_id\t9\n"
+             "# session  id  state  custom  start_us  end_us  exe  name  video  record  display_name  seen\n"
+             "session\t3\tsaved\t0\t%lld\t%lld\tvalorant.exe\tValorant\tValorant 1.mp4\tData\\Valorant 1.session.txt\t\t1\n"
+             "session\t5\tnot_saved\t0\t%lld\t%lld\tvalorant.exe\tValorant\t\t\tRanked with Sam\t1\n"
+             "session\t7\tnot_saved\t1\t%lld\t%lld\t\tStream night\t\tData\\Stream night.session.txt\t\t0\n",
+             t + 200 * M, t, t + 30 * M, t + 60 * M, t + 90 * M, t + 100 * M, t + 110 * M);
+    T(write_whole_file(sessions.s, text));
+    snprintf(text, sizeof text, "%lld\tvalorant.exe\n%lld\t\n%lld\tvalorant.exe\n%lld\t\n", t, t + 30 * M, t + 60 * M,
+             t + 90 * M);
+    T(write_whole_file(path_join(c.buffer_dir, L"activity.tsv").s, text));
+    Sessions &ss = g_app.sessions;
+    auto count = [&] {
+        i32 n = 0;
+        for (const Session &s : ss.items) n += s.state != SES_FREE;
+        return n;
+    };
+    for (i32 pass = 0; pass < 2; pass++) { // 0.3.1's file, then the file as it is written now
+        memset(&ss, 0, sizeof ss);
+        sessions_load();
+        T(count() == 3 && ss.next_id == 9);
+        const Session *saved = session_find(3), *waiting = session_find(5), *by_hand = session_find(7);
+        T(saved && saved->state == SES_SAVED && saved->seen && !strcmp(saved->video, "Valorant 1.mp4"));
+        T(waiting && waiting->state == SES_NOT_SAVED && waiting->seen && !waiting->custom &&
+          !strcmp(waiting->exe, "valorant.exe") && !strcmp(waiting->display_name, "Ranked with Sam") &&
+          waiting->start_us == t + 60 * M && waiting->end_us == t + 90 * M);
+        T(by_hand && by_hand->state == SES_NOT_SAVED && by_hand->custom && !by_hand->seen && !by_hand->exe[0] &&
+          !strcmp(by_hand->name, "Stream night") && !strcmp(by_hand->record, "Data\\Stream night.session.txt"));
+        const Session *all[] = {saved, waiting, by_hand};
+        for (const Session *s : all) T(s && !s->picked && !_wcsicmp(s->buffer.s, c.buffer_dir.s));
+        sessions_stop();
+    }
+    // Without the file, activity.tsv alone would bring the two games' sessions back
+    memset(&ss, 0, sizeof ss);
+    DeleteFileW(sessions.s);
+    sessions_load();
+    T(count() == 2);
+    memset(&ss, 0, sizeof ss);
+    install_delete_now(g_app.paths.local_dir.s);
+    g_app.paths = keep;
+    g_app.config = keep_config;
+}
+
 // Each session keeps the buffer folder its footage is in. Only those in the recorder's folder expire with it; one
 // in another folder goes only when its footage there is gone, and waits while that folder's drive isn't there. A
 // buffer move takes along only the sessions in the folder it moved.
