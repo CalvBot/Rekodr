@@ -3898,6 +3898,171 @@ static PlayTestRun play_test_play(const PlayList &l, i64 from, f32 *keep = 0, i3
     return r;
 }
 
+// The list replaced while its sound plays (play_set_list), as the Timeline does near live: files gone from the lanes'
+// fronts, new ones at their ends. Three lanes of 10 s files, joined as the buffer's are, each file with a tone of its
+// own, so the mix says which file of which lane is heard and when. On the tests' clock: no sound device.
+static const i32 PLS_LANES = 3, PLS_FILES = 10;
+static const i64 PLS_T0 = 100000000, PLS_FILE_US = 10000000;
+static i32 pls_hz(i32 lane, i32 file) { return 500 + 40 * (lane * PLS_FILES + file); } // whole turns in 0.1 s
+static i64 pls_at(i32 lane, i32 file) { return PLS_T0 + lane * 3000000 + file * PLS_FILE_US; }
+
+// Lane `lane`'s files from `from` up to `live` in `l`, the newest still open, as the buffer's is
+static void pls_lane(PlayList *l, i32 dir, i32 lane, i64 from, i64 live)
+{
+    play_list_lane(l);
+    l->lanes[l->lane_n - 1].joined = true;
+    for (i32 k = 0; k < PLS_FILES; k++) {
+        i64 at = pls_at(lane, k), end = at + PLS_FILE_US;
+        char name[32];
+        snprintf(name, sizeof name, "l%d_%d.wav", lane, k);
+        if (end > from && at < live) play_list_audio(l, dir, name, at, end > live ? INT64_MAX / 4 : end);
+    }
+}
+
+// `s` seconds of the mix from p, 0.1 s at a time: how many of them have a lane that isn't playing its own file for
+// that time, and that alone. A tenth with a file's start or end in it isn't counted.
+static i32 pls_wrong(Play *p, i64 from, i64 *pulled, f64 s, const char *what)
+{
+    static f32 pcm[4800 * 2];
+    i32 wrong = 0;
+    for (i32 b = 0; b < (i32)(s * 10 + 0.5); b++) {
+        i64 S = *pulled - PLAY_LOOK; // the limiter's lookahead holds the mix back
+        play_test_pull(p, pcm, 4800);
+        *pulled += 4800;
+        i64 a = from + S * 1000000 / PLAY_RATE, z = a + 100000;
+        bool skip = S < 0;
+        for (i32 li = 0; li < PLS_LANES; li++)
+            for (i32 k = 0; k <= PLS_FILES; k++) skip = skip || (pls_at(li, k) > a - 2000 && pls_at(li, k) < z + 2000);
+        if (skip) continue;
+        bool ok = true;
+        for (i32 li = 0; li < PLS_LANES; li++)
+            for (i32 k = 0; k < PLS_FILES; k++) {
+                // The tone's level (Goertzel); a file's is 0.2, or 3 dB less where mono goes to stereo at equal power
+                f64 c = 2 * cos(2 * 3.14159265358979 * pls_hz(li, k) / PLAY_RATE), s1 = 0, s2 = 0;
+                for (i32 i = 0; i < 4800; i++) {
+                    f64 s0 = pcm[i * 2] + c * s1 - s2;
+                    s2 = s1, s1 = s0;
+                }
+                f64 amp = 2 * sqrt(fabs(s1 * s1 + s2 * s2 - c * s1 * s2)) / 4800;
+                bool due = a >= pls_at(li, k) && a < pls_at(li, k) + PLS_FILE_US;
+                if (due ? amp > 0.1 && amp < 0.25 : amp < 0.02) continue;
+                if (ok && !wrong)
+                    printf("%s: at %.1f s lane %d's file %d is %s\n", what, (a - PLS_T0) / 1e6, li, k,
+                           due ? "not heard" : "heard");
+                ok = false;
+            }
+        wrong += !ok;
+    }
+    return wrong;
+}
+
+TEST(test_play_set_list_sound)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-play-swap-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    const i32 n = 10 * PLAY_RATE;
+    i16 *pcm = (i16 *)malloc(n * sizeof(i16));
+    bool made = pcm != 0;
+    for (i32 li = 0; made && li < PLS_LANES; li++)
+        for (i32 k = 0; made && k < PLS_FILES; k++) {
+            for (i32 i = 0; i < n; i++)
+                pcm[i] = i < 4800 ? (i16)(0.2 * 32767 * sin(2 * 3.14159265358979 * pls_hz(li, k) * i / PLAY_RATE))
+                                  : pcm[i - 4800];
+            struct { // a WAV's head: one channel, 16 bits
+                char riff[4]; u32 size; char wave[8]; u32 fmt_size; u16 format, channels; u32 rate, bytes_s;
+                u16 align, bits; char data[4]; u32 data_size;
+            } h = {{'R', 'I', 'F', 'F'}, 36 + n * 2u, {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}, 16, 1, 1,
+                   (u32)PLAY_RATE, PLAY_RATE * 2u, 2, 16, {'d', 'a', 't', 'a'}, n * 2u};
+            wchar_t name[32];
+            swprintf(name, COUNT(name), L"l%d_%d.wav", li, k);
+            FILE *f = _wfopen(path_join(root, name).s, L"wb");
+            made = f && fwrite(&h, 1, sizeof h, f) == sizeof h && fwrite(pcm, sizeof(i16), n, f) == (size_t)n;
+            if (f) made = fclose(f) == 0 && made;
+        }
+    free(pcm);
+    T(made);
+
+    static PlayList l;
+    i32 dir = 0;
+    auto fresh = [&] { play_list_free(&l), dir = play_list_dir(&l, root); };
+    // Plays from `from`; after `before` seconds the list is `to` in place of `l`, and plays on for `after` more
+    auto swap = [&](i64 from, f64 before, f64 after, auto to, const char *what) {
+        Play *p = play_open(l, 0, true);
+        if (!p) return -1;
+        i64 pulled = 0;
+        play_seek(p, from);
+        i32 wrong = pls_wrong(p, from, &pulled, before, what);
+        fresh();
+        to();
+        play_set_list(p, l);
+        wrong += pls_wrong(p, from, &pulled, after, what);
+        play_free(p);
+        return wrong;
+    };
+    i32 failed = g_failed;
+    if (made) {
+        const i64 S = 1000000;
+        // The first lane's oldest file falls off: every lane goes on into its own next file. Lane 1 and 2's places in
+        // the list move by that one file as lane 0's do
+        fresh();
+        for (i32 li = 0; li < PLS_LANES; li++) pls_lane(&l, dir, li, PLS_T0, PLS_T0 + 65 * S);
+        i32 wrong = swap(PLS_T0 + 27 * S, 1, 18, [&] {
+            pls_lane(&l, dir, 0, PLS_T0 + 11 * S, PLS_T0 + 65 * S);
+            for (i32 li = 1; li < PLS_LANES; li++) pls_lane(&l, dir, li, PLS_T0, PLS_T0 + 65 * S);
+        }, "a file off the front");
+        T(wrong == 0);
+        // The first lane gains a file at its end: the lanes after it move on by one
+        fresh();
+        for (i32 li = 0; li < PLS_LANES; li++) pls_lane(&l, dir, li, PLS_T0, PLS_T0 + 55 * S);
+        wrong = swap(PLS_T0 + 27 * S, 1, 18, [&] {
+            pls_lane(&l, dir, 0, PLS_T0, PLS_T0 + 65 * S);
+            for (i32 li = 1; li < PLS_LANES; li++) pls_lane(&l, dir, li, PLS_T0, PLS_T0 + 55 * S);
+        }, "a file at the first lane's end");
+        T(wrong == 0);
+    }
+    // From here a place kept across a swap can be past the list's end, so only where the lanes above were right
+    if (made && g_failed == failed) {
+        const i64 S = 1000000;
+        // The last lane on its second-last file as the first lane's oldest falls off, and on through its last
+        fresh();
+        for (i32 li = 0; li < PLS_LANES; li++) pls_lane(&l, dir, li, PLS_T0, PLS_T0 + (li == 2 ? 45 : 65) * S);
+        T(l.lanes[2].n == 4 && l.lanes[2].first + 4 == l.an);
+        i32 wrong = swap(PLS_T0 + 27 * S, 1, 15, [&] {
+            pls_lane(&l, dir, 0, PLS_T0 + 11 * S, PLS_T0 + 65 * S);
+            pls_lane(&l, dir, 1, PLS_T0, PLS_T0 + 65 * S);
+            pls_lane(&l, dir, 2, PLS_T0, PLS_T0 + 45 * S);
+        }, "the last lane near its end");
+        T(wrong == 0);
+        // As at live: 25 s behind it, the list made again each second from 12 s back to live
+        fresh();
+        const i64 from = PLS_T0 + 13 * S;
+        auto now = [&](i64 at) {
+            fresh();
+            for (i32 li = 0; li < PLS_LANES; li++) pls_lane(&l, dir, li, at - 12 * S, at + 25 * S);
+        };
+        now(from);
+        Play *p = play_open(l, 0, true);
+        T(p != 0);
+        if (p) {
+            i64 pulled = 0;
+            wrong = 0;
+            play_seek(p, from);
+            for (i32 s = 0; s < 50; s++) {
+                wrong += pls_wrong(p, from, &pulled, 1, "at live");
+                now(from + (s + 1) * S);
+                play_set_list(p, l);
+            }
+            T(wrong == 0);
+            play_free(p);
+        }
+    }
+    play_list_free(&l);
+    remove_tree(root);
+}
+
 TEST(test_play_engine)
 {
     Path ffmpeg;

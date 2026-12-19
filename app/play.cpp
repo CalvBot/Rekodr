@@ -261,7 +261,7 @@ struct PlayLane {
     AVFrame         *fr;
     i32              as;
     bool             eof;
-    i32              clip;      // in PlayList::aclips; -1: none open
+    bool             open;      // a clip is open: the list's from clip_at to clip_end
     i64              clip_at, clip_end;
     bool             joins;     // the clip runs on into the next: one decoder reads both files, end to end
     f64              next_t;    // the list time of the clip's next sample
@@ -784,7 +784,7 @@ static void play_lane_close(PlayLane *L)
     avformat_close_input(&L->f);
     avcodec_free_context(&L->dec);
     swr_free(&L->swr);
-    L->clip = -1;
+    L->open = false;
     L->pcm_n = L->pcm_at = 0;
     L->eof = false;
 }
@@ -892,12 +892,13 @@ static bool play_lane_next_file(PlayLane *L, const Path &path)
     return true;
 }
 
-// Whether lane clip k runs on into the one after it: that one starts where it ends (to 20 ms; a segment's listed
-// end and the next one's first sample differ by the encoder's priming)
+// Whether lane clip k runs on into the one after it: that one starts where it ends, to PLAY_JOIN_US (a segment's
+// listed end and the next one's first sample differ by the encoder's priming)
+static const i64 PLAY_JOIN_US = 20000;
 static bool play_clip_joins(const PlayList &l, const PlayLaneDef &d, i32 k)
 {
     return k + 1 < d.first + d.n && l.aclips[k].end_us < INT64_MAX / 8 &&
-           llabs(l.aclips[k + 1].at_us - l.aclips[k].end_us) < 20000;
+           llabs(l.aclips[k + 1].at_us - l.aclips[k].end_us) < PLAY_JOIN_US;
 }
 
 // The lane's next decoded samples into L->pcm. False at the end of the file (or where it can't be read on).
@@ -968,15 +969,15 @@ static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
     i32 done = 0;
     while (done < n) {
         f64 at_t = t + done * PLAY_US;
-        if (L->clip >= 0 && fabs(L->next_t - at_t) > PLAY_US) play_lane_close(L);
-        if (L->clip < 0) {
+        if (L->open && fabs(L->next_t - at_t) > PLAY_US) play_lane_close(L);
+        if (!L->open) {
             AcquireSRWLockShared(&p->lock);
             const PlayLaneDef &d = p->list.lanes[li];
             i32 k = play_clip_at(p->list.aclips + d.first, d.n, (i64)(at_t + PLAY_US));
             PlayClip c = k < d.n ? p->list.aclips[d.first + k] : PlayClip{};
             Path path = k < d.n ? play_clip_path(p->list, c) : Path{};
             i32 stream = d.stream;
-            bool joined = d.joined;
+            bool joined = d.joined, joins = k < d.n && play_clip_joins(p->list, d, d.first + k);
             ReleaseSRWLockShared(&p->lock);
             // Silent up to the next clip, or to the end of one that can't be read (an open one is tried again)
             i32 gap = n - done;
@@ -994,10 +995,7 @@ static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
                 done += gap;
                 continue;
             }
-            L->clip = d.first + k, L->clip_at = c.at_us, L->clip_end = c.end_us;
-            AcquireSRWLockShared(&p->lock);
-            L->joins = play_clip_joins(p->list, p->list.lanes[li], L->clip);
-            ReleaseSRWLockShared(&p->lock);
+            L->open = true, L->clip_at = c.at_us, L->clip_end = c.end_us, L->joins = joins;
             L->next_t = at_t;
             i64 skip = (i64)llround((at_t - c.at_us) / PLAY_US + c.from_s * PLAY_RATE);
             // Far into a file that isn't joined to others: found by a seek in it, not decoded from its start
@@ -1031,10 +1029,14 @@ static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
         if (over) { // on into the next clip where it starts here
             AcquireSRWLockShared(&p->lock);
             const PlayLaneDef &d = p->list.lanes[li];
-            i32 k = L->clip + 1;
-            bool on = L->joins; // the same decoder goes on into the next file
+            // The next clip is found by this one's end, not its place: the list may have been replaced since this one
+            // was opened (play_set_list), with clips gone from the lanes' fronts and new ones at their ends
+            i32 k = d.first + play_clip_at(p->list.aclips + d.first, d.n, L->clip_end);
+            bool in = k < d.first + d.n;
+            // The same decoder goes on into the next file
+            bool on = L->joins && in && llabs(p->list.aclips[k].at_us - L->clip_end) < PLAY_JOIN_US;
             // A clip from further into its file is found from the top, by the time
-            bool join = on || (k < d.first + d.n && fabs(p->list.aclips[k].at_us - L->next_t) < 2000 &&
+            bool join = on || (in && fabs(p->list.aclips[k].at_us - L->next_t) < 2000 &&
                                p->list.aclips[k].from_s == 0);
             PlayClip c = join ? p->list.aclips[k] : PlayClip{};
             Path path = join ? play_clip_path(p->list, c) : Path{};
@@ -1043,7 +1045,7 @@ static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
             ReleaseSRWLockShared(&p->lock);
             f64 nt = L->next_t;
             if (join && ((on && play_lane_next_file(L, path)) || play_lane_open(L, path, stream, L->joined))) {
-                L->clip = k, L->clip_at = c.at_us, L->clip_end = c.end_us, L->joins = joins;
+                L->clip_at = c.at_us, L->clip_end = c.end_us, L->joins = joins;
                 L->next_t = nt;
             } else {
                 // This clip is done: the next found by the time, the time left before it silent
@@ -1464,7 +1466,6 @@ static Play *play_create(const PlayList &l, ID3D11Device *ui, bool manual = fals
     p->lane_n = l.lane_n;
     for (i32 i = 0; i < p->lane_n; i++) {
         PlayLane *L = &p->lanes[i];
-        L->clip = -1;
         L->gain = L->mix_gain = L->ramp_to = l.lanes[i].gain;
         L->ring = (f32 *)calloc((size_t)PLAY_RING * 2, sizeof(f32));
     }
