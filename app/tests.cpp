@@ -2866,6 +2866,126 @@ TEST(test_save_av1_edges)
     T(SHFileOperationW(&op) == 0);
 }
 
+// The codec tag of a file's first video stream ("hvc1"), or "".
+static void test_video_tag(const Path &file, char (&tag)[5])
+{
+    tag[0] = 0;
+    char p8[MAX_PATH * 3];
+    wide_to_utf8(file.s, p8, sizeof p8);
+    AVFormatContext *f = 0;
+    if (avformat_open_input(&f, p8, 0, 0) < 0) return;
+    for (u32 i = 0; i < f->nb_streams && !tag[0]; i++) {
+        const AVCodecParameters *c = f->streams[i]->codecpar;
+        if (c->codec_type != AVMEDIA_TYPE_VIDEO) continue;
+        memcpy(tag, &c->codec_tag, 4);
+        tag[4] = 0;
+    }
+    avformat_close_input(&f);
+}
+
+// Clips as recorded while the codec setting isn't the footage's: HEVC footage is tagged hvc1 (the only tag Apple and
+// browser players take) and H.264 footage avc1, whatever the setting, and a stretch across a codec or a size change is
+// made one H.264 stream. A copy of a saved HEVC clip keeps its tag.
+TEST(test_save_hevc_tag)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_save_hevc_tag", "no ffmpeg");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-hevctag-%u", temp, GetCurrentProcessId());
+    const i64 t0 = 1700000000000000ll;
+    // Three runs of 10 s back to back, 2 s segments: H.264 320x180, HEVC 320x180, HEVC 640x360
+    struct RunDef { const wchar_t *name; const char *codec, *size; i64 start; };
+    static const RunDef runs[] = {{L"run1", "libx264", "320x180", t0},
+                                  {L"run2", "libx265", "320x180", t0 + 10000000},
+                                  {L"run3", "libx265", "640x360", t0 + 20000000}};
+    bool made_runs = true;
+    for (const RunDef &r : runs) {
+        Path run = path_join(path_join(root, L"video"), r.name);
+        SHCreateDirectoryExW(0, run.s, 0);
+        FILE *af = _wfopen(path_join(run, L"anchor.txt").s, L"wb");
+        if (af) fprintf(af, "%lld 30", r.start), fclose(af);
+        char src[128];
+        snprintf(src, sizeof src, "testsrc2=size=%s:rate=30:duration=10", r.size);
+        bool hevc = !strcmp(r.codec, "libx265");
+        wchar_t args[4096] = {};
+        const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", src,
+                                   "-c:v", r.codec, "-preset", "ultrafast", "-g", "60", "-bf", "0", "-pix_fmt",
+                                   "yuv420p", hevc ? "-x265-params" : "-x264-params",
+                                   // info=0: without its settings as text, which make a header longer than any
+                                   // graphics card's and than the save reads
+                                   hevc ? "log-level=error:info=0:open-gop=0:scenecut=0:keyint=60:min-keyint=60:bframes=0"
+                                        : "scenecut=0",
+                                   "-f", "segment", "-segment_time", "2", "-segment_format", "matroska",
+                                   "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list"};
+        arg_list(args, COUNT(args), vid, COUNT(vid));
+        cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
+        cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
+        made_runs &= proc_run(ffmpeg.s, args, 60000, 0, 0) == 0;
+    }
+    T(made_runs);
+
+    struct Case { const char *what; i64 from, to; const char *set, *codec, *tag; i32 w; f64 secs; };
+    static const Case cases[] = {
+        {"HEVC footage, set to HEVC", 12500000, 15500000, "hevc", "hevc", "hvc1", 320, 4},
+        {"H.264 footage, set to HEVC", 2500000, 5500000, "hevc", "h264", "avc1", 320, 4},
+        {"HEVC footage, set to H.264", 12500000, 15500000, "h264", "hevc", "hvc1", 320, 4},
+        {"across the codec's change", 8500000, 11500000, "hevc", "h264", "avc1", 320, 4},
+        {"across the size's change", 18500000, 21500000, "hevc", "h264", "avc1", 640, 4},
+    };
+    static MediaProbe p;
+    char out[1024], err[256], tag[5];
+    SaveWork *w = &g_save_work;
+    Path hevc_clip = {};
+    u32 id = 320;
+    for (const Case &k : cases) {
+        memset(w, 0, sizeof *w);
+        w->req.audio = CLIP_AUDIO_DEFAULT;
+        w->cfg.buffer_dir = root;
+        w->cfg.work_dir = path_join(root, L"work");
+        w->cfg.save_dir = path_join(root, L"saved");
+        CreateDirectoryW(w->cfg.work_dir.s, 0);
+        str_set(w->cfg.codec, k.set);
+        w->cfg.vendor = VENDOR_CPU;
+        w->req.id = id++;
+        w->req.kind = SAVE_CLIP;
+        w->req.from_us = t0 + k.from;
+        w->req.to_us = t0 + k.to;
+        i64 ev = save_run(w, out, sizeof out);
+        if (ev != SAVE_EV_DONE) printf("hevc tag: %s: failed (%s)\n", k.what, out);
+        T(ev == SAVE_EV_DONE);
+        if (ev != SAVE_EV_DONE) continue;
+        Path made;
+        utf8_to_wide(out, made.s, MAX_PATH);
+        bool probed = media_probe(made, &p, err, sizeof err) && p.stream_count >= 1;
+        test_video_tag(made, tag);
+        printf("hevc tag: %s: %s, tag %s, %d wide, %.2f s\n", k.what, probed ? p.streams[0].codec : "?", tag,
+               probed ? p.streams[0].width : 0, probed ? p.duration : 0);
+        T(probed && !strcmp(p.streams[0].codec, k.codec) && p.streams[0].width == k.w);
+        T(probed && fabs(p.duration - k.secs) < 0.2);
+        T(!strcmp(tag, k.tag));
+        if (!hevc_clip.s[0] && !strcmp(k.codec, "hevc")) hevc_clip = made;
+    }
+
+    // A clip's picture copied into another MP4, as an edit that leaves the picture alone does
+    if (hevc_clip.s[0]) {
+        static MediaJob j;
+        media_job_reset(&j);
+        media_add_input(&j, hevc_clip, false);
+        media_add_output(&j, "0:v:0", true);
+        str_set(j.out_format, "mp4");
+        j.out_path = path_join(root, L"copy.mp4");
+        T(media_run(&j) == 0);
+        test_video_tag(j.out_path, tag);
+        T(!strcmp(tag, "hvc1"));
+    }
+    T(remove_tree(root));
+}
+
 // A save over the recorder's 10 s Opus segments: the sound runs on across each join, sample for sample, and stays
 // where it was recorded to the end of the clip. An exact save starts and ends on its frames, the sound with it. A
 // Share's copy of the buffer is made from it too.
