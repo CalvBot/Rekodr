@@ -1,56 +1,74 @@
-# Builds a release on a v* tag pushed here or by hand for an existing tag, and never on a push or PR. Repo secrets:
-# REKODR_SERVICE_KEY (the service's signing key, a build define) and REKODR_RELEASE_KEY (the PEM text of the release
-# key, which signs the update). The release has one file, rekodr-setup.exe (the exe with FFmpeg's DLLs, rekodr_df.dll
-# with deps\deepfilter's licences, the licences of what is built into the exe and the Stream Deck plugin appended,
-# app\pack.ps1), and its notes end with the update signature (release-notes.ps1); the .pdb is kept as a workflow
-# artifact for 90 days.
+# Two ways to run, and never on a push to a branch or on a PR:
+#   a v* tag pushed here   builds that tag, then makes its release as a draft, which a person publishes:
+#                            gh release edit v<version> --draft=false --latest
+#   by hand                a trial on the branch picked, with no secret and a read-only token, so it can't sign, tag or
+#                          make a release. It keeps only a list of the files' sizes and sha256, not the setup.
+# A tag's build job keeps rekodr-setup.exe for 7 days, for the release job and a rerun of it, and its .pdb (for crash
+# dumps) for 90. Anyone signed in to GitHub can download them. Only the release job has the release key and may write to
+# the repo. "Re-run failed jobs" keeps the setup; "Re-run all jobs" builds another one, which has to be tested again.
+# Repo secrets: REKODR_SERVICE_KEY (the service's signing key, a build define) and REKODR_RELEASE_KEY (the PEM text of
+# the release key, which signs the update). The release has one file, rekodr-setup.exe (the exe with FFmpeg's DLLs,
+# rekodr_df.dll with deps\deepfilter's licences, the licences of what is built into the exe and the Stream Deck plugin
+# appended, app\pack.ps1), and its notes end with the update signature (release-notes.ps1).
 name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Existing tag to build, e.g. v0.3.0"
-        required: true
 
 permissions:
-  contents: write   # creating the release and uploading its files
+  contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.event_name }}   # a waiting tag is never dropped for a trial
   cancel-in-progress: false
 
 jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 90
-    env:
-      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    outputs:
+      sha256: ${{ steps.setup.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          persist-credentials: false
 
       - name: Tag matches version.h
+        if: github.event_name == 'push'
         shell: pwsh
         run: |
           $v = [regex]::Match((Get-Content app\version.h -Raw), 'REKODR_VERSION "([^"]+)"').Groups[1].Value
-          if ("v$v" -ne $env:TAG) { throw "tag $env:TAG but version.h says $v" }
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "tag $env:GITHUB_REF_NAME but version.h says $v" }
 
       - name: Build
         shell: pwsh
         env:
-          REKODR_SERVICE_KEY: ${{ secrets.REKODR_SERVICE_KEY }}
+          REKODR_SERVICE_KEY: ${{ github.event_name == 'push' && secrets.REKODR_SERVICE_KEY || '' }}
           REKODR_RELEASE: "1"
-        run: app\build.ps1
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") { $env:REKODR_SERVICE_KEY = "trial" }
+          app\build.ps1
 
       # The fixtures run ffmpeg.exe, a test tool the FFmpeg bundle (DLLs only) doesn't have; a skipped test
       # fails here, except one that needs a local file or hardware this machine lacks (tests.cpp test_skip_env)
       - name: ffmpeg.exe for the tests
         shell: pwsh
-        run: choco install ffmpeg -y --no-progress
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $dir = Join-Path $env:RUNNER_TEMP "ffmpeg-exe"
+          $zip = "$dir.zip"
+          $url = "https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-full_build.zip"
+          $want = "49b28c5f16addd40239a66949973458769b7056fb7752c30ac0d53389d09a552"
+          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 10
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($sha -ne $want) { throw "ffmpeg's sha256 is $sha" }
+          Expand-Archive $zip $dir
+          $bin = Join-Path $dir "ffmpeg-8.1.1-full_build\bin"
+          & "$bin\ffmpeg.exe" -version | Select-Object -First 1
+          if ($LASTEXITCODE) { throw "ffmpeg.exe doesn't run" }
+          $bin >> $env:GITHUB_PATH
 
       - name: Tests
         shell: pwsh
@@ -64,15 +82,6 @@ jobs:
           pwsh -NoProfile -File app\pack.ps1
           if ($LASTEXITCODE) { throw "pack.ps1 failed" }
 
-      - name: Sign the update
-        shell: pwsh
-        env:
-          REKODR_RELEASE_KEY: ${{ secrets.REKODR_RELEASE_KEY }}
-        run: |
-          $key = Join-Path $env:RUNNER_TEMP "release-key.pem"
-          [IO.File]::WriteAllText($key, $env:REKODR_RELEASE_KEY)
-          try { pwsh -NoProfile -File app\release.ps1 -Key $key } finally { Remove-Item $key -Force }
-
       - name: No runner paths in the exe
         shell: pwsh
         run: |
@@ -82,20 +91,122 @@ jobs:
             if ($text.IndexOf($p, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$($exe.Name) contains '$p'" }
           }
 
-      - name: Release
+      - name: The files' sizes and sha256
+        id: setup
+        shell: pwsh
+        run: |
+          $list = foreach ($f in Get-Item dist\rekodr-setup.exe, app\build\rekodr.pdb) {
+            "$($f.Name) $($f.Length) $((Get-FileHash $f -Algorithm SHA256).Hash.ToLower())"
+          }
+          $list | Set-Content dist\files.txt
+          $list | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "sha256=$(($list[0] -split ' ')[2])" >> $env:GITHUB_OUTPUT
+
+      - name: Keep the .pdb for crash dumps
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rekodr-pdb-${{ github.ref_name }}
+          path: app/build/rekodr.pdb
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Keep the setup for the release job
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rekodr-setup-${{ github.ref_name }}
+          path: dist/rekodr-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep the trial's list
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rekodr-trial-files
+          path: dist/files.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  # The way from one job to the next, as the release job takes its files, without the setup
+  trial:
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: rekodr-trial-files
+          path: dist
+
+      - name: The list is the one the build job made
+        shell: pwsh
+        env:
+          BUILT: ${{ needs.build.outputs.sha256 }}
+        run: |
+          $sha = (@(Get-Content dist\files.txt)[0] -split ' ')[2]
+          if (-not $sha -or $sha -ne $env:BUILT) { throw "the list says $sha, the build job said $env:BUILT" }
+
+  release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      contents: write   # creating the draft and uploading its file
+    steps:
+      # With --draft, gh neither looks for an earlier release of the tag nor removes the draft when its upload fails
+      - name: No release or draft of this tag yet
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $v = $env:TAG.Substring(1)
+          $tag = $env:GITHUB_REF_NAME
+          $have = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases" --jq ".[].tag_name")
+          if ($LASTEXITCODE) { throw "gh couldn't list the releases" }
+          if ($have -contains $tag) { throw "$tag has a release or a draft already; delete a leftover draft first" }
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: rekodr-setup-${{ github.ref_name }}
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: rekodr-pdb-${{ github.ref_name }}
+          path: app/build
+
+      - name: The setup is the one that was built
+        shell: pwsh
+        env:
+          BUILT: ${{ needs.build.outputs.sha256 }}
+        run: |
+          $sha = (Get-FileHash dist\rekodr-setup.exe -Algorithm SHA256).Hash
+          if ($sha -ne $env:BUILT) { throw "the setup's sha256 is $sha, the build job's was $env:BUILT" }
+
+      - name: Sign the update
+        shell: pwsh
+        env:
+          REKODR_RELEASE_KEY: ${{ secrets.REKODR_RELEASE_KEY }}
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP "release-key.pem"
+          [IO.File]::WriteAllText($key, $env:REKODR_RELEASE_KEY)
+          try { pwsh -NoProfile -File app\release.ps1 -Key $key } finally { Remove-Item $key -Force }
+
+      - name: Draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $v = $tag.Substring(1)
           $notes = Join-Path $env:RUNNER_TEMP "notes.md"
           pwsh -NoProfile -File app\release-notes.ps1 -Version $v -Out $notes
           if ($LASTEXITCODE) { throw "release-notes.ps1 failed" }
-          gh release create $env:TAG dist\rekodr-setup.exe --title "Rekodr $v" --notes-file $notes --verify-tag
-
-      - name: Keep the .pdb for crash dumps
-        uses: actions/upload-artifact@v7
-        with:
-          name: rekodr-pdb-${{ env.TAG }}
-          path: dist/rekodr-*.pdb
-          retention-days: 90
+          gh release create $tag dist\rekodr-setup.exe --title "Rekodr $v" --notes-file $notes --verify-tag --draft
