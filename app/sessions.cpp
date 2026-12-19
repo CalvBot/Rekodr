@@ -4,7 +4,9 @@
 // Detection runs on the main thread, from the game being played (audio.cpp's watcher calls sessions_on_game when
 // it changes) and the 1 s tick. A session starts when a game whose session mode isn't Never becomes the game being
 // played. It ends once that game has been gone longer than the session gap, so a crash and relaunch stay one
-// session. One shorter than the minimum length is dropped.
+// session. One shorter than the minimum length is dropped. The player turning recording off doesn't end it at once: on
+// again within the gap, it carries on with a hole, which its length leaves out, as its video does (a save has only what
+// was recorded).
 //
 // On disk:
 //   <local_dir>\sessions.txt                     open sessions and ones still in the buffer, rewritten whole, so a
@@ -94,6 +96,13 @@ static Session *session_new(const char *exe, const char *name, i64 start_us, i64
     s->buffer = g_app.config.buffer_dir;
     g_app.sessions.dirty = true;
     return s;
+}
+
+// How long it was recorded, or would have been: without the time the player had recording off.
+static i64 session_length(const Session &s)
+{
+    i64 us = s.end_us - s.start_us - s.off_us;
+    return us > 0 ? us : 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -336,9 +345,9 @@ static i64 sessions_file_layers_from(i64 oldest)
         while (f && fgets(line, sizeof line, f)) {
             size_t len = strlen(line);
             while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
-            char *fl[14];
-            if (split_tabs(line, fl, COUNT(fl)) != 14 || strcmp(fl[0], "session") || !_stricmp(fl[13], buffer))
-                continue;
+            char *fl[16];
+            i32 n = split_tabs(line, fl, COUNT(fl));
+            if ((n != 14 && n != 16) || strcmp(fl[0], "session") || !_stricmp(fl[13], buffer)) continue;
             i64 start = strtoll(fl[4], 0, 10);
             if (start > 0 && start < from_file) from_file = start;
         }
@@ -550,9 +559,10 @@ static void session_end(Session *s)
 {
     Sessions &ss = g_app.sessions;
     char len[32];
-    fmt_length(s->end_us - s->start_us, len, sizeof len);
+    fmt_length(session_length(*s), len, sizeof len);
     ss.dirty = true;
-    if (s->end_us - s->start_us < sessions_min_us()) {
+    s->stopped_us = s->hole_us = 0;
+    if (session_length(*s) < sessions_min_us()) {
         log_line("session %u (%s): ended after %s, shorter than the minimum; dropped", s->id, s->name, len);
         *s = {};
         return;
@@ -587,6 +597,8 @@ static void sessions_observe(i64 now, const char *game, u32 pid = 0)
             continue;
         }
         if (shared && pid) s->pid = pid;
+        s->off_us += s->hole_us;
+        s->hole_us = 0;
         s->end_us = now;
         found = true;
     }
@@ -653,7 +665,8 @@ static void sessions_write()
     len += snprintf(text + len, cap - len, "# Rekodr's open sessions and the ones still in the buffer. Rewritten by Rekodr.\n");
     len += snprintf(text + len, cap - len, "written_us\t%lld\nnext_id\t%u\n", (long long)now, ss.next_id);
     len += snprintf(text + len, cap - len, "# session  id  state  custom  start_us  end_us  exe  name  video  record  "
-                                           "display_name  seen  picked  buffer\n");
+                                           "display_name  seen  picked  buffer, and once recording was off in it: "
+                                           "off_us  stopped_us\n");
     for (i32 i = 0; i < COUNT(ss.items); i++) {
         const Session &s = ss.items[i];
         if (s.state == SES_FREE) continue;
@@ -661,9 +674,12 @@ static void sessions_write()
         SessionState st = s.state == SES_SAVING ? SES_NOT_SAVED : s.state;
         char buffer[MAX_PATH * 3];
         wide_to_utf8(s.buffer.s, buffer, sizeof buffer);
-        len += snprintf(text + len, cap - len, "session\t%u\t%s\t%d\t%lld\t%lld\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
+        len += snprintf(text + len, cap - len, "session\t%u\t%s\t%d\t%lld\t%lld\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s",
                         s.id, STATE_NAMES[st], s.custom ? 1 : 0, (long long)s.start_us, (long long)s.end_us, s.exe,
                         s.name, s.video, s.record, s.display_name, s.seen ? 1 : 0, s.picked ? 1 : 0, buffer);
+        if (s.off_us || s.stopped_us)
+            len += snprintf(text + len, cap - len, "\t%lld\t%lld", (long long)s.off_us, (long long)s.stopped_us);
+        len += snprintf(text + len, cap - len, "\n");
     }
     CHECK(len < cap, "sessions.txt fits its buffer; %d of %d", len, cap);
 
@@ -779,7 +795,8 @@ static void sessions_replay(i64 alive_until)
         }
         if (known) {
             // An open session carries on to when its game was last seen; ended ones are already settled.
-            if (known->state == SES_OPEN && g.end_us > known->end_us) {
+            // One recording was turned off in was last seen before that.
+            if (known->state == SES_OPEN && !known->stopped_us && g.end_us > known->end_us) {
                 known->end_us = g.end_us;
                 if (g.start_us < known->start_us) known->start_us = g.start_us;
             }
@@ -802,6 +819,22 @@ static void sessions_replay(i64 alive_until)
     if (added) log_line("sessions: %d found in activity.tsv, %d of them ended while main was down", added, asked);
 }
 
+// The open sessions the player turned recording off in, at `now`: one whose game was last seen longer ago than the gap
+// ends there. With `on` recording is on again, and the others carry on.
+static void sessions_stopped(i64 now, bool on)
+{
+    for (Session &s : g_app.sessions.items) {
+        if (s.state != SES_OPEN || !s.stopped_us) continue;
+        if (now - s.end_us > sessions_gap_us()) {
+            session_end(&s);
+        } else if (on) {
+            s.hole_us += now - s.stopped_us;
+            s.stopped_us = 0;
+            g_app.sessions.dirty = true;
+        }
+    }
+}
+
 static void sessions_load()
 {
     Sessions &ss = g_app.sessions;
@@ -814,13 +847,14 @@ static void sessions_load()
         while (fgets(line, sizeof line, f)) {
             size_t len = strlen(line);
             while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
-            char *fl[14];
+            char *fl[16];
             i32 n = split_tabs(line, fl, COUNT(fl));
             if (n == 2 && !strcmp(fl[0], "written_us")) {
                 alive_until = strtoll(fl[1], 0, 10);
             } else if (n == 2 && !strcmp(fl[0], "next_id")) {
                 ss.next_id = (u32)strtoul(fl[1], 0, 10);
-            } else if ((n == 14 || n == 12) && !strcmp(fl[0], "session")) { // 12: 0.3.1's, with no picked or buffer
+            } else if ((n == 16 || n == 14 || n == 12) && !strcmp(fl[0], "session")) {
+                // 12: 0.3.1's, with no picked or buffer
                 SessionState st = SES_FREE;
                 for (i32 i = 1; i < COUNT(STATE_NAMES); i++)
                     if (!strcmp(fl[2], STATE_NAMES[i])) st = (SessionState)i;
@@ -838,9 +872,10 @@ static void sessions_load()
                 str_set(s->record, fl[9]);
                 str_set(s->display_name, fl[10]);
                 s->seen = atoi(fl[11]) != 0;
-                if (n == 14) {
+                if (n >= 14) {
                     s->picked = atoi(fl[12]) != 0;
                     utf8_to_wide(fl[13], s->buffer.s, MAX_PATH);
+                    if (n == 16) s->off_us = strtoll(fl[14], 0, 10), s->stopped_us = strtoll(fl[15], 0, 10);
                 } else s->buffer = g_app.config.buffer_dir; // 0.3.1 had the one buffer
                 if (s->id > ss.next_id) ss.next_id = s->id;
                 loaded++;
@@ -851,6 +886,10 @@ static void sessions_load()
     if (loaded) log_line("sessions: %d carried over from the last run", loaded);
     sessions_away_start();
     sessions_replay(alive_until);
+    // Recording off since the last run, or on again by this start
+    for (Session &s : ss.items)
+        if (keep_paused() && s.state == SES_OPEN && !s.custom && !s.stopped_us) s.stopped_us = s.end_us;
+    sessions_stopped(now_us(), !keep_paused());
     // Neither the process nor the name of a shared exe survives a restart: its open session waits for the exe to
     // be named again, and ends where it was if that is another game.
     for (i32 i = 0; i < COUNT(ss.items); i++) {
@@ -971,10 +1010,11 @@ static void sessions_tick()
         return;
     if (!ss.loaded) sessions_load();
     i64 now = now_us();
-    // While recording is off nothing is played (keep.cpp): turned off by the player, the open sessions have ended
-    // (sessions_pause); in Games only they end once the gap has passed with no game.
+    // While recording is off nothing is played (keep.cpp): turned off by the player or in Games only, the open sessions
+    // end once the gap has passed with no game.
     // Until the watcher has spoken (2 s after start) every game looks gone, and a carried-over session would end.
-    if (ss.game_known && !keep_paused()) sessions_observe(now, keep_on() ? g_app.audio.game.s : "", g_app.audio.game_pid);
+    if (keep_paused()) sessions_stopped(now, false);
+    else if (ss.game_known) sessions_observe(now, keep_on() ? g_app.audio.game.s : "", g_app.audio.game_pid);
     sessions_check_saves();
     sessions_away_take();
     sessions_expire();
@@ -1028,14 +1068,24 @@ static void sessions_game_renamed(const char *exe, bool other_game)
     }
 }
 
-// The player is turning recording off: the open sessions (not ones made by hand) end where they were, while
-// their lines may still be logged.
-static void sessions_pause()
+// The player is turning recording off: the open sessions (not ones made by hand) stop there. They end there too, unless
+// recording is on again within the gap.
+static void sessions_pause(i64 now)
 {
     Sessions &ss = g_app.sessions;
     if (!ss.loaded) sessions_load();
-    for (i32 i = 0; i < COUNT(ss.items); i++)
-        if (ss.items[i].state == SES_OPEN && !ss.items[i].custom) session_end(&ss.items[i]);
+    for (Session &s : ss.items) {
+        if (s.state != SES_OPEN || s.custom || s.stopped_us) continue;
+        s.stopped_us = now;
+        ss.dirty = true;
+    }
+}
+
+// The player is turning recording on again.
+static void sessions_resume(i64 now)
+{
+    if (!g_app.sessions.loaded) sessions_load();
+    sessions_stopped(now, true);
 }
 
 static void sessions_on_game(const char *exe)

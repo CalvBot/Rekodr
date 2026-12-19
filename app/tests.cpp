@@ -11299,6 +11299,129 @@ TEST(test_sessions_other_game)
     g_app.config = keep;
 }
 
+// Recording turned off and on again within the session gap: the session carries on, one for both parts, and the time
+// off isn't in its length. Off for longer ends it where recording stopped. Both hold over a restart of Rekodr.
+TEST(test_sessions_short_stop)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static Config keep_config;
+    keep_config = g_app.config;
+    Paths keep_paths = g_app.paths;
+    LONG keep_off = g_keep.off;
+    i64 keep_since = g_ses_rec_since_us;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-sesstop-%lu", temp, GetCurrentProcessId());
+    remove_tree(g_app.paths.local_dir);
+    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    keep_set(KEEP_PAUSED, false);
+    g_ses_rec_since_us = 0;
+    Config &c = g_app.config;
+    c.buffer_dir = g_app.paths.local_dir;
+    c.session_gap_min = 5, c.session_min_length_min = 15;
+    c.app_count = 1;
+    c.apps[0] = {};
+    str_set(c.apps[0].exe.s, "game.exe");
+    c.apps[0].category = CAT_GAME;
+    c.apps[0].session_mode = SESSION_ASK;
+    const i64 M = 60000000, t = now_us() - 60 * M;
+    Sessions &ss = g_app.sessions;
+    auto fresh = [&](i64 played) { // its game played from t for so long, then recording is turned off
+        memset(&ss, 0, sizeof ss);
+        ss.loaded = true;
+        sessions_observe(t, "game.exe");
+        sessions_observe(t + played, "game.exe");
+        sessions_pause(t + played);
+    };
+    auto only = [&]() -> Session * { // the one session, 0 when there are more or none
+        Session *one = 0;
+        for (Session &s : ss.items) {
+            if (s.state == SES_FREE) continue;
+            if (one) return 0;
+            one = &s;
+        }
+        return one;
+    };
+
+    // Off for 3 minutes after 10, then 20 more: one session of 30
+    fresh(10 * M);
+    sessions_stopped(t + 12 * M, false);
+    Session *s = only();
+    T(s && s->state == SES_OPEN && s->stopped_us == t + 10 * M && s->end_us == t + 10 * M);
+    sessions_resume(t + 13 * M);
+    sessions_observe(t + 13 * M, "game.exe");
+    sessions_observe(t + 33 * M, "game.exe");
+    sessions_observe(t + 39 * M, "");
+    s = only();
+    T(s && s->state == SES_ASKING && s->start_us == t && s->end_us == t + 33 * M && s->off_us == 3 * M &&
+      session_length(*s) == 30 * M);
+
+    // Its game is gone when recording is on again: it ends where it was last seen, and nothing after that counts
+    fresh(16 * M);
+    sessions_resume(t + 18 * M);
+    sessions_observe(t + 20 * M, "");
+    T(only() && only()->state == SES_OPEN);
+    sessions_observe(t + 22 * M, "");
+    s = only();
+    T(s && s->state == SES_ASKING && s->end_us == t + 16 * M && !s->off_us && session_length(*s) == 16 * M);
+
+    // The minimum length is of what was recorded: 14 minutes in 18
+    fresh(10 * M);
+    sessions_resume(t + 14 * M);
+    sessions_observe(t + 18 * M, "game.exe");
+    sessions_observe(t + 24 * M, "");
+    T(!only());
+
+    // Off for longer than the gap: it ends while recording is off, and the game played on is a new one
+    fresh(20 * M);
+    sessions_stopped(t + 26 * M, false);
+    s = only();
+    T(s && s->state == SES_ASKING && s->end_us == t + 20 * M && session_length(*s) == 20 * M);
+    sessions_resume(t + 30 * M);
+    sessions_observe(t + 30 * M, "game.exe");
+    i32 open = 0, asking = 0;
+    for (const Session &o : ss.items) {
+        if (o.state == SES_OPEN) open += o.start_us == t + 30 * M;
+        asking += o.state == SES_ASKING;
+    }
+    T(open == 1 && asking == 1);
+
+    // sessions.txt keeps both times, so Rekodr starting again with recording off, or on, goes by the same rule
+    auto restart = [&](i64 stopped, bool off) {
+        memset(&ss, 0, sizeof ss);
+        ss.loaded = true;
+        Session *made = session_new("game.exe", "Game", t, stopped);
+        made->off_us = 3 * M, made->stopped_us = stopped;
+        sessions_stop();
+        memset(&ss, 0, sizeof ss);
+        keep_set(KEEP_PAUSED, off);
+        sessions_load();
+        return only();
+    };
+    i64 now = now_us(), late = now - 2 * M;
+    s = restart(late, true);
+    T(s && s->state == SES_OPEN && s->stopped_us == late && s->off_us == 3 * M);
+    T(sessions_file_layers_from(now) == now); // in the buffer
+    s = restart(late, false);
+    T(s && s->state == SES_OPEN && !s->stopped_us && s->hole_us >= 2 * M && s->hole_us < 3 * M);
+    sessions_observe(now_us(), "game.exe");
+    T(s && s->off_us >= 5 * M && s->off_us < 6 * M && !s->hole_us);
+    s = restart(now - 20 * M, false);
+    T(s && s->state == SES_ASKING && s->end_us == now - 20 * M && session_length(*s) == 37 * M);
+    // In another folder than the buffer, its line is read for how far back the layers go
+    s->buffer = path_join(g_app.paths.local_dir, L"other");
+    ss.dirty = true;
+    sessions_stop();
+    T(s->off_us && sessions_file_layers_from(now) == t);
+
+    sessions_away_reset();
+    memset(&ss, 0, sizeof ss);
+    keep_set(KEEP_PAUSED, (keep_off & KEEP_PAUSED) != 0);
+    g_ses_rec_since_us = keep_since;
+    remove_tree(g_app.paths.local_dir);
+    g_app.paths = keep_paths;
+    g_app.config = keep_config;
+}
+
 // Waiting for a hotkey's new keys turns every hotkey off, the clip key too. However the wait is left, with no frame
 // drawn after it, the hotkeys are on again, a hotkey just added goes and one that was there keeps its keys.
 TEST(test_hotkey_capture_left)

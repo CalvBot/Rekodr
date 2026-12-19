@@ -7683,7 +7683,8 @@ static void lib_poster_disk_add(u64 key)
 }
 
 // The poster's key for a session: from its folder's index once it's read, else the file nearest before its middle
-// (segments are a few seconds long).
+// (segments are a few seconds long). One that recording was off for in part may have none near its middle: the last
+// one before that.
 static u64 lib_poster_key(const Session &s)
 {
     i64 mid = s.start_us + (s.end_us - s.start_us) / 2;
@@ -7696,7 +7697,8 @@ static u64 lib_poster_key(const Session &s)
     lib_poster_disk_list();
     for (i32 i = g_poster_disk_n - 1; i >= 0; i--) {
         if (g_poster_disk[i] > (u64)mid) continue;
-        return (u64)mid - g_poster_disk[i] < 10000000ull ? g_poster_disk[i] : 0;
+        bool in_session = s.off_us && g_poster_disk[i] >= (u64)s.start_us;
+        return in_session || (u64)mid - g_poster_disk[i] < 10000000ull ? g_poster_disk[i] : 0;
     }
     return 0;
 }
@@ -7894,7 +7896,7 @@ static void lib_unsaved_tile(u32 id, ImVec2 a, f32 w, f32 thumb_h, bool ask)
         if (sessions_set_game(s->id, r->name)) lib_message(false, "The session is filed under %s", s->name);
     }
     char text[64], len_s[32];
-    fmt_length(len, len_s, sizeof len_s);
+    fmt_length(session_length(*s), len_s, sizeof len_s);
     f32 in = kit_px(10);
     if (hover) { // where it is: a bar along the bottom edge and the clock time
         f32 bh = kit_px(4), by = t1.y - bh;

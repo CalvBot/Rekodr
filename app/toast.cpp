@@ -1314,7 +1314,7 @@ static bool toast_session(const Session &s, i32 more)
     t.tile_px = toast_game_pixels(s, &t.tile_w, &t.tile_h);
     toast_set_art(t, s.name);
     char len[32], line[192];
-    fmt_length(s.end_us - s.start_us, len, sizeof len);
+    fmt_length(session_length(s), len, sizeof len);
     if (more) snprintf(line, sizeof line, "%s - %s, +%d more", s.name, len, more);
     else snprintf(line, sizeof line, "%s - %s", s.name, len);
     utf8_to_wide("Session ended", t.title, COUNT(t.title));

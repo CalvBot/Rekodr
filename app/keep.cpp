@@ -3,7 +3,8 @@
 // is in front or what runs is written anywhere that lasts or sent anywhere: no timeline lines (layers.cpp,
 // activity.tsv, focus.tsv), no sessions, no new apps in Options, no lookups, no play time, no markers and no log line
 // that names an app or a window. What switches modes (a game's own settings and hotkeys) still runs, in memory. When
-// recording comes on again, all of it starts afresh from that moment.
+// recording comes on again, all of it starts afresh from that moment, but for a session: one open when the player
+// turned recording off carries on if that was for less than the session gap (sessions_pause), without the time off.
 
 enum KeepWhy : LONG {
     KEEP_PAUSED = 1,  // the player turned recording off

@@ -14,7 +14,8 @@ Keep a whole session from start to finish.
   - **Automatically, for games only.** A game session starts when the game becomes the game being played (see
     "Which game"). It ends when the game has been gone for longer than the **session gap** (setting, default
     5 min). If the same game comes back within the gap, for example after a crash or restart, it is still the
-    same session.
+    same session. So is turning recording off and on again within the gap: the time off isn't in the session's length
+    or its video. Off for longer than the gap ends the session where recording stopped.
   - **By hand,** from the timeline or the library: pick in and out points, then pick a game or type a name.
     A session's start, end and name can be changed later the same way, including an automatic one.
 - When an automatic session ends and lasted at least the **minimum session length** (setting, default 15 min), a
@@ -210,7 +211,8 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
 - **What is recorded:** Games and desktop (default), or Games only: only while a recognised or player-marked game is
   in front or its window is recorded; otherwise there is no video, audio or mic, and the status says *Waiting for
   a game*. While recording is off, by the player or waiting in Games only, nothing about what runs or is in front
-  is kept, sent or logged (`app/keep.cpp`). When it comes on again, everything starts fresh.
+  is kept, sent or logged (`app/keep.cpp`). When it comes on again, everything starts fresh, but for a session that
+  was open and less than the session gap off.
 - **Video:** Windows Graphics Capture (FFmpeg's `gfxcapture`), or Desktop Duplication (`ddagrab`) when that
   fails -> the GPU's encoder, no B-frames, a keyframe every 2 s -> 2 s `.mkv` segments in `buffer\video\<run>\`, with
   clusters of up to 1 s written out as they're made. All of it runs through FFmpeg's libraries on a thread of the

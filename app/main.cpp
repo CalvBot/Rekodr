@@ -452,7 +452,8 @@ static void command_pause(const char *cmd, char *)
 {
     bool pause = !strcmp(cmd, "pause") ? true : !strcmp(cmd, "resume") ? false : !g_app.recorder.paused;
     if (pause != g_app.recorder.paused) sound_event(pause ? SOUND_RECORDING_OFF : SOUND_RECORDING_ON);
-    if (pause && !g_app.recorder.paused) sessions_pause();
+    if (pause && !g_app.recorder.paused) sessions_pause(now_us());
+    if (!pause && g_app.recorder.paused) sessions_resume(now_us());
     recorder_set_paused(pause);
     tray_update(g_app.msg_hwnd, false);
     ui_wake();

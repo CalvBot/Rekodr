@@ -1385,6 +1385,11 @@ struct Session {
                                    // named again (0 = not carried); in memory only
     char         name[128];        // shown, and names the file: "Overwatch", "Stream with Sam"
     i64          start_us, end_us; // the real start and end; while open, end is when the game was last seen
+    i64          off_us;           // how long the player had recording off between the two: no footage, so not counted
+                                   // in its length (session_length)
+    i64          stopped_us;       // open, and the player has recording off: since when; 0 = it is on
+    i64          hole_us;          // open: off since its game was last seen, counted once it is seen again; in memory
+                                   // only
     u32          job;              // the save job while SAVING
     char         video[256];       // the saved file's name once SAVED
     char         record[256];      // its record under save_dir, "Data\<name>.session.txt"; empty = none
