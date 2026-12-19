@@ -467,6 +467,10 @@ struct Command {
     void (*run)(const char *cmd, char *arg);
 };
 
+#ifndef REKODR_RELEASE
+static char g_quit_crash[16]; // the part whose stop crashes (quit-crash), empty = none
+#endif
+
 static const Command COMMANDS[] = {
     {"", false, [](const char *, char *) { ui_show(SCREEN_LIBRARY); }},
     {"open", false, [](const char *, char *) { ui_show(SCREEN_LIBRARY); }},
@@ -646,6 +650,20 @@ static const Command COMMANDS[] = {
          if (s <= 0 || s > 600) return;
          log_line("main: test hang for %lld s", s);
          for (u64 end = GetTickCount64() + (u64)s * 1000; GetTickCount64() < end;) Sleep(100);
+     }},
+    // The same: quit-crash <part> quits and crashes at the stop of that part (wWinMain's list); gpu-lost takes the
+    // window's graphics device as lost (main_gpu_lost)
+    {"quit-crash", true,
+     [](const char *, char *arg) {
+         if (!is_test_copy()) return;
+         str_set(g_quit_crash, arg);
+         log_line("main: told to quit and crash at %s", arg);
+         g_app.quitting = true;
+         PostQuitMessage(0);
+     }},
+    {"gpu-lost", false,
+     [](const char *, char *) {
+         if (is_test_copy()) g_gpu.lost = true;
      }},
 #endif
     {"quit", false,
@@ -975,7 +993,13 @@ static void main_hang_restart()
 }
 
 // Quitting stops the recorder, except for a restart for a new graphics device (main_gpu_lost): the new copy takes it
-// over as it runs.
+// over as it runs. It's asked to before anything else stops, so that a main that crashes while it quits, which isn't
+// started again, doesn't leave it recording with no tray icon to end it by; main_recorder_stop waits for it.
+static void main_recorder_ask()
+{
+    if (!g_gpu_restart) recorder_stop_ask();
+}
+
 static void main_recorder_stop()
 {
     if (!g_gpu_restart) recorder_stop();
@@ -1325,6 +1349,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     g_main_running = false;
+    main_recorder_ask();
     live_save(true);
     state_save(true);
     play_volume_flush(true);
@@ -1341,6 +1366,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     u64 quit_t0 = GetTickCount64();
     for (auto &part : parts) {
         u64 t0 = GetTickCount64();
+#ifndef REKODR_RELEASE
+        if (!strcmp(part.name, g_quit_crash)) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, 0);
+#endif
         part.stop();
         u64 took = GetTickCount64() - t0;
         if (took >= 200) log_line("main: %s took %llu ms to stop", part.name, took);

@@ -1753,6 +1753,7 @@ static DWORD WINAPI sup_thread(void *)
         }
         InterlockedExchange(&g_sup.captures, 0);
         if (sup_stopping()) {
+            if (!why) sup_push(false); // what main changed just before: its markers, the video a save waits for
             sup_end(true);
             break;
         }
@@ -1801,11 +1802,18 @@ static void recording_begin()
     webcam_start();
 }
 
-// Quitting: the recorder finishes its segment and ends.
+// Quitting: the supervisor tells the recorder to quit, on its own thread and without a wait here. It finishes its
+// segment and ends, also when main crashes after this.
+static void recorder_stop_ask()
+{
+    if (g_sup.thread) SetEvent(g_sup.stop);
+}
+
+// Waits until the recorder has ended, asked to if it wasn't yet
 static void recorder_stop()
 {
     if (!g_sup.thread) return;
-    SetEvent(g_sup.stop);
+    recorder_stop_ask();
     if (WaitForSingleObject(g_sup.thread, 20000) != WAIT_OBJECT_0) log_line("recorder: didn't stop in time");
 }
 

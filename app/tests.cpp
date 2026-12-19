@@ -23751,6 +23751,111 @@ TEST(test_recorder_crash)
     SHFileOperationW(&op);
 }
 
+// Quitting asks the recorder to end before anything else stops, and main may not get as far as waiting for it (it
+// crashed): it ends all the same. A clip asked for just before is whole, picture and sound, to the moment of the press.
+// The restart for a lost graphics device asks nothing: the recorder goes on.
+TEST(test_quit_asks_recorder)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_quit_asks_recorder", "no ffmpeg");
+        return;
+    }
+    wchar_t temp[MAX_PATH], home[MAX_PATH], old_home[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(home, MAX_PATH, L"%srekodr-test-quit-%u", temp, GetCurrentProcessId());
+    bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", old_home, MAX_PATH) > 0;
+    SetEnvironmentVariableW(L"REKODR_HOME", home);
+    static Paths saved_paths;
+    static Config saved_config;
+    saved_paths = g_app.paths;
+    saved_config = g_app.config;
+    Recorder saved_rec = g_app.recorder;
+    paths_init(&g_app.paths);
+    config_defaults(&g_app.config, g_app.paths);
+    g_app.config.fps = 30;
+    str_set(g_app.config.codec.s, "h264");
+    str_set(g_app.config.encoder.s, "cpu");
+    swprintf(g_app.config.save_dir.s, MAX_PATH, L"%s\\save", home);
+    SHCreateDirectoryExW(0, g_app.config.buffer_dir.s, 0);
+    g_app.recorder.recording = false;
+    g_rec.detected = true;
+    for (i32 c = 0; c < CODEC_COUNT; c++) g_rec.works[c] = (u8)(1 << VENDOR_CPU);
+    g_sup = {};
+    g_sup.test_source = true;
+    recorder_start();
+    auto pump = [](u32 ms, auto done) {
+        u64 until = GetTickCount64() + ms;
+        while (GetTickCount64() < until) {
+            Event e;
+            while (event_take(&e)) {
+                if (e.kind == EV_RECORDER) recorder_on_event(e);
+                else if (e.kind == EV_SAVE) save_on_event(e);
+            }
+            if (done()) return true;
+            Sleep(50);
+        }
+        return false;
+    };
+    T(pump(30000, [] { return g_app.recorder.recording; }));
+    i64 end = 0, written = 0;
+    T(pump(15000, [&] { return buffer_video_newest_end(g_app.config.buffer_dir, &end, &written); }));
+
+    g_gpu_restart = true;
+    main_recorder_ask();
+    g_gpu_restart = false;
+    i64 before = end;
+    T(WaitForSingleObject(g_sup.stop, 0) == WAIT_TIMEOUT);
+    T(pump(15000, [&] {
+        return buffer_video_newest_end(g_app.config.buffer_dir, &end, &written) && end > before;
+    }));
+    T(g_sup.process && WaitForSingleObject(g_sup.process, 0) == WAIT_TIMEOUT);
+
+    i64 press = now_us(), from = press - 3000000;
+    u32 id = save_range(from, press, SAVE_CLIP, "quit clip");
+    T(id != 0);
+    if (id) save_view(id)->quiet = true;
+    main_recorder_ask(); // and nothing after it waits for the recorder
+    T(g_sup.process && WaitForSingleObject(g_sup.process, 20000) == WAIT_OBJECT_0);
+    DWORD code = 1;
+    T(GetExitCodeProcess(g_sup.process, &code) && code == 0); // it quit, rather than being ended
+    T(buffer_video_newest_end(g_app.config.buffer_dir, &end, &written) && end >= press - 100000);
+    T(pump(60000, [&] { SaveJobView *v = save_view(id); return v && v->state >= SAVE_DONE; }));
+    SaveJobView *v = save_view(id);
+    T(v && v->state == SAVE_DONE);
+    if (v && v->state != SAVE_DONE) printf("test_quit_asks_recorder: the save failed: %s\n", v->error);
+    if (v && v->state == SAVE_DONE) {
+        f64 vs[2] = {}, as[8][2] = {};
+        i32 na = 0;
+        T(test_stream_spans(v->path, vs, as, 8, &na) && na >= 1);
+        f64 frame = 1.0 / g_app.config.fps;
+        T(vs[1] - vs[0] >= (press - from) / 1e6 - 0.1 - frame);
+        for (i32 i = 0; i < na; i++) T(fabs(as[i][0] - vs[0]) <= frame && fabs(as[i][1] - vs[1]) <= frame);
+        if (na) printf("test_quit_asks_recorder: 3 s asked, video %.3f s, sound %.3f s\n", vs[1] - vs[0],
+                       as[0][1] - as[0][0]);
+    }
+
+    T(pump(120000, [] { return !after_save_busy(); }));
+    recorder_stop();
+    save_stop();
+    Event e;
+    while (event_take(&e)) {}
+    g_sup = {};
+    g_rec.detected = false;
+    g_app.recorder = saved_rec;
+    g_app.paths = saved_paths;
+    g_app.config = saved_config;
+    test_home_creds_end(home);
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
+    SHFILEOPSTRUCTW op = {};
+    wchar_t dbl[MAX_PATH + 1] = {};
+    wcscpy_s(dbl, home);
+    op.wFunc = FO_DELETE;
+    op.pFrom = dbl;
+    op.fFlags = FOF_NO_UI;
+    SHFileOperationW(&op);
+}
+
 // Quitting just as a recorder is started (the stop comes right after the spawn) ends that recorder too, and one left
 // running without a main is asked to quit over its pipe by rec_end_left, as the uninstaller does. One serving the
 // pipe from another install's exe is neither written to nor ended.
