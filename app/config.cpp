@@ -150,6 +150,7 @@ static bool pid_listed(const u32 *pids, i32 n, u32 pid)
 //   nvenc-run, amf-run, qsv-run   that encoder passes its test encode, then fails each recording a second in
 //   gpudecode             nothing decodes on the GPU: every decoder gives frames in memory
 //   av1decode             no GPU decodes AV1
+//   window                Windows gives the window no graphics device
 //   adapter=N             FFmpeg's D3D11 work (test encodes, recording, decoding) runs on DXGI adapter N
 // With it set, the test picture goes to a GPU encoder as the screen does, as a texture. Nothing else turns it on.
 // `what` "" asks whether it's set at all; a `value` takes the number after "=".

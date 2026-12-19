@@ -307,6 +307,16 @@ static void gpu_create_target()
     }
 }
 
+// Lets go of a device made only in part, so that gpu_init can start afresh
+static void gpu_drop()
+{
+    if (g_gpu.target) g_gpu.target->Release();
+    if (g_gpu.swapchain) g_gpu.swapchain->Release();
+    if (g_gpu.context) g_gpu.context->Release();
+    if (g_gpu.device) g_gpu.device->Release();
+    g_gpu = {};
+}
+
 static bool gpu_init(HWND hwnd)
 {
     D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
@@ -315,6 +325,10 @@ static bool gpu_init(HWND hwnd)
     if (FAILED(hr))
         hr = D3D11CreateDevice(0, D3D_DRIVER_TYPE_HARDWARE, 0, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 1,
                                D3D11_SDK_VERSION, &g_gpu.device, 0, &g_gpu.context);
+    if (SUCCEEDED(hr) && test_gpu("window")) {
+        gpu_drop();
+        hr = DXGI_ERROR_UNSUPPORTED;
+    }
     if (FAILED(hr)) {
         log_line("D3D11 device failed (0x%08x)", (u32)hr);
         return false;
@@ -346,6 +360,7 @@ static bool gpu_init(HWND hwnd)
     dxgi_device->Release();
     if (FAILED(hr)) {
         log_line("swap chain failed (0x%08x)", (u32)hr);
+        gpu_drop();
         return false;
     }
     gpu_create_target();
@@ -839,6 +854,18 @@ static void state_place(i32 *x, i32 *y, i32 *w, i32 *h); // state.cpp
 static bool state_open_max();                           // state.cpp
 static void clipboard_text(const char *text);           // toast.cpp
 
+// Whether the window can be drawn: it has its graphics device and ImGui draws with it. Windows may have none to give
+// (the driver still resetting or being updated, a remote session), so a window without one tries again here, each
+// time it's opened.
+static bool ui_gpu_ready()
+{
+    if (!g_app.ui.hwnd || !ImGui::GetCurrentContext()) return false;
+    if (ImGui::GetIO().BackendRendererUserData) return true;
+    if (!gpu_init(g_app.ui.hwnd)) return false;
+    return ImGui_ImplDX11_Init(g_gpu.device, g_gpu.context);
+}
+
+// Makes the window, hidden. One that gets no graphics device is there all the same, for ui_show to try again.
 static bool ui_init()
 {
     HINSTANCE inst = GetModuleHandleW(0);
@@ -880,8 +907,6 @@ static bool ui_init()
     ui_caption_colors(hwnd);
     g_app.ui.hwnd = hwnd;
 
-    if (!gpu_init(hwnd)) return false;
-
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
@@ -891,12 +916,16 @@ static bool ui_init()
     if (is_test_copy()) // ImGui::SetClipboardText and Ctrl+C in a text field: a test copy never touches the clipboard
         ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext *, const char *text) { clipboard_text(text); };
     ImGui_ImplWin32_Init(hwnd);
-    ImGui_ImplDX11_Init(g_gpu.device, g_gpu.context);
+    if (!ui_gpu_ready()) log_line("ui: no graphics device for the window: opening it tries again");
     ui_apply_accent(g_app.config.accent);
     ui_set_scale(GetDpiForWindow(hwnd) / 96.f);
     return true;
 }
 
+static void toast_notice(const char *title, const char *text, bool failed); // toast.cpp
+
+// Opens the window on `screen`. Without a graphics device (ui_gpu_ready) it stays closed and a toast says why: nothing
+// may draw then, and a restart with the window open would only meet the same again.
 static void ui_show(Screen screen)
 {
     Ui &ui = g_app.ui;
@@ -905,6 +934,11 @@ static void ui_show(Screen screen)
     g_app.timeline.quick = false;
     // A test copy (REKODR_HOME) shows itself without taking the foreground, so tests leave the user's work alone
     bool test = is_test_copy();
+    if (!ui.shown && !ui_gpu_ready()) {
+        log_line("ui: the window stays closed: there is no graphics device to draw it with");
+        toast_notice("Rekodr can't open its window", "Windows has no graphics for it now: try again in a moment", true);
+        return;
+    }
     if (!ui.shown) {
         bool max = IsZoomed(ui.hwnd) || (state_open_max() && !ui.shown_once);
         ShowWindow(ui.hwnd, max ? SW_SHOWMAXIMIZED : test ? SW_SHOWNOACTIVATE : SW_SHOW);

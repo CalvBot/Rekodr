@@ -692,6 +692,67 @@ TEST(test_off_screen_windows)
     SetEnvironmentVariableA("REKODR_MONITOR", set ? had : 0);
 }
 
+// Windows has no graphics device for the window (REKODR_TEST_GPU's "window"): Rekodr starts all the same, and opening
+// the window leaves it closed, so nothing draws and a restart doesn't ask for it open, and says why in a toast. Each
+// opening tries again, and the device that comes is taken.
+TEST(test_window_without_device)
+{
+    CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+    char had_mon[16] = {}, had_gpu[256] = {};
+    bool set_mon = GetEnvironmentVariableA("REKODR_MONITOR", had_mon, sizeof had_mon) != 0;
+    bool set_gpu = GetEnvironmentVariableA("REKODR_TEST_GPU", had_gpu, sizeof had_gpu) != 0;
+    bool set_test = GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) != 0;
+    SetEnvironmentVariableA("REKODR_MONITOR", "off");
+    SetEnvironmentVariableA("REKODR_TEST_GPU", "window");
+    if (!set_test) SetEnvironmentVariableW(L"REKODR_TEST", L"1");
+    Ui was = g_app.ui;
+    f32 was_scale = g_dpi_scale;
+    g_app.ui.hwnd = 0, g_app.ui.shown = false, g_app.ui.frames_left = 0;
+
+    ImGuiContext *was_ctx = ImGui::GetCurrentContext();
+    bool made = ui_init();
+    HWND hwnd = g_app.ui.hwnd;
+    T(made && hwnd && ImGui::GetCurrentContext() != was_ctx);
+    T(!g_gpu.device && !g_gpu.context && !g_gpu.swapchain);
+    for (i32 i = 0; made && i < 2; i++) { // each opening says it again
+        toast_hide(g_toast_saved);
+        ui_show(i ? SCREEN_TIMELINE : SCREEN_LIBRARY);
+        T(!g_app.ui.shown && !IsWindowVisible(hwnd));
+        T(g_toast_saved.open && g_toast_saved.failed && wcsstr(g_toast_saved.title, L"can't open its window"));
+        T(wcsstr(g_toast_saved.line, L"try again"));
+    }
+    if (made) SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(900, 600)); // a size, and no device to take it
+    T(!g_gpu.device);
+
+    // The device is there: the next try takes it, and the window can open. A machine with none stays as it was.
+    SetEnvironmentVariableA("REKODR_TEST_GPU", 0);
+    D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    ID3D11Device *any = 0;
+    bool has = SUCCEEDED(D3D11CreateDevice(0, D3D_DRIVER_TYPE_HARDWARE, 0, D3D11_CREATE_DEVICE_BGRA_SUPPORT, &level, 1,
+                                           D3D11_SDK_VERSION, &any, 0, 0));
+    if (any) any->Release();
+    if (made) {
+        T(ui_gpu_ready() == has && (g_gpu.device != 0) == has && (g_gpu.swapchain != 0) == has);
+        ID3D11Device *first = g_gpu.device;
+        T(ui_gpu_ready() == has && g_gpu.device == first); // one device, not one for each opening
+    }
+
+    toast_hide(g_toast_saved);
+    if (ImGui::GetCurrentContext() != was_ctx) {
+        if (ImGui::GetIO().BackendRendererUserData) ImGui_ImplDX11_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        ImGui::SetCurrentContext(was_ctx);
+    }
+    gpu_drop();
+    if (hwnd) DestroyWindow(hwnd);
+    g_app.ui = was;
+    g_dpi_scale = was_scale;
+    SetEnvironmentVariableA("REKODR_MONITOR", set_mon ? had_mon : 0);
+    SetEnvironmentVariableA("REKODR_TEST_GPU", set_gpu ? had_gpu : 0);
+    if (!set_test) SetEnvironmentVariableW(L"REKODR_TEST", 0);
+}
+
 // The PNG toast-png writes: w x h, and how many of its pixels are opaque and how many aren't black
 static bool png_look(const wchar_t *file, UINT *w, UINT *h, i32 *opaque, i32 *lit)
 {
