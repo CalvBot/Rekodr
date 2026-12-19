@@ -4000,9 +4000,19 @@ TEST(test_edit_run_muted)
     w->cfg.save_dir = path_join(root, L"none");
     w->cfg.vendor = VENDOR_CPU;
     static SaveRequest req;
+    // What each case is there for, counted apart: the silence's length, the whole mix muted, loudnorm's output made of
+    // numbers (SHARE_NUMBERS, the quiet clip), and a clip without sound
+    enum { LENGTH, MASTER, NUMBERS, NO_SOUND, REASONS };
+    static const char *const reasons[] = {"the silence's length", "the whole mix muted", "loudness of a quiet clip",
+                                          "a clip without sound"};
+    i32 ran[REASONS] = {}, failed[REASONS] = {};
+    bool stopped[REASONS] = {};
     Path out_dir = path_join(root, L"out");
     for (i32 i = 0; i < COUNT(cases); i++) {
         auto &c = cases[i];
+        i32 why = c.clip == 2 ? NO_SOUND : c.edit == NOT_MUTED ? NUMBERS : c.master ? MASTER : LENGTH;
+        if (stopped[why]) continue;
+        ran[why]++;
         req = {};
         req.id = 930 + i;
         req.kind = c.kind;
@@ -4037,11 +4047,15 @@ TEST(test_edit_run_muted)
         }
         T(r == SAVE_EV_DONE && !hit);
         if (hit) {
-            printf("  %ls: still going after 30 s or 20 MB, so it was stopped; the rest are skipped\n", c.name);
-            break;
+            printf("  %ls: still going after 30 s or 20 MB, so it was stopped; others like it are skipped\n", c.name);
+            failed[why]++;
+            stopped[why] = true;
+            DeleteFileW(part.s);
+            continue;
         }
         if (r != SAVE_EV_DONE) {
             printf("  %ls: %s\n", c.name, out);
+            failed[why]++;
             continue;
         }
         static MediaProbe p;
@@ -4052,8 +4066,10 @@ TEST(test_edit_run_muted)
                   (!n || (lo > c.len - 0.1 && hi < c.len + 0.1));
         T(ok);
         if (!ok) printf("  %ls: %.3f s with %d sound streams, %.3f to %.3f s\n", c.name, p.duration, n, lo, hi);
+        failed[why] += !ok;
         DeleteFileW(made.s);
     }
+    for (i32 i = 0; i < REASONS; i++) printf("muted export: %s: %d of %d failed\n", reasons[i], failed[i], ran[i]);
     RemoveDirectoryW(out_dir.s);
     for (const Path &c : clips) DeleteFileW(c.s);
     RemoveDirectoryW(root.s);
