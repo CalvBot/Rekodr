@@ -15,7 +15,7 @@ New Rekodr sounds, or upload your own for each event
 Timeline colour themes, with each app shown in its own icon's colour
 Minecraft modpacks from Prism or MultiMC show their launcher's icon, and a game with no art shows its initials
 AMD graphics cards record H.264 on the GPU, and AV1 is offered only where the graphics card can also play it back
-Monitors on a second graphics card can be recorded, and an encoder that fails hands over to the next
+If the encoder fails while recording, Rekodr goes on with the next one
 Clips can be kept at 1080p, 720p or 480p, and exact clips save faster
 Change the buffer folder while recording: the footage moves too, unless the new folder already has its own. Old buffer folders can be used again or deleted
 Clip pages on your own free Cloudflare account: your own link name, links as long as you like
