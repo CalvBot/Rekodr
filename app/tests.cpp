@@ -6895,7 +6895,7 @@ struct BackupTest {
                     o.e[i].gone_since = backup_now_100ns() - BACKUP_KEEP_GONE_100NS - 10000000;
                     n++;
                 }
-            backup_owns_write(list(), l, o);
+            backup_owns_write(list(), l, o, false);
         }
         free(o.e);
         return n;
@@ -7137,6 +7137,145 @@ TEST(test_backup_edit_undone)
     T(b.run() == BACKUP_DONE && g_backup.done == 1 && b.holds(b.to, L"Clips\\2026\\a.mp4", "the original"));
     T(b.age() == 1 && b.run() == BACKUP_DONE && g_backup.dropped == 1);
     T(b.holds(b.to, L"Clips\\2026\\a.mp4", "the original") && !b.holds(b.to, L"Clips\\2026\\Source\\a.mp4", "the original"));
+}
+
+// A clip the player put in the backup, with the clip's own size and time: it isn't the backup's, whether the clip is past
+// the cap or deleted later, and nothing says it isn't copied.
+TEST(test_backup_put_by_hand)
+{
+    BackupTest b(L"backup-hand");
+    const wchar_t *big = L"Clips\\2026\\big.mp4", *small = L"Clips\\2026\\small.mp4";
+    b.put(b.from, small, "ours", 3600);
+    b.put(b.from, big, "too big", 7200);
+    g_backup.cap_gb = 5e-9f;
+    T(b.run() == BACKUP_DONE && g_backup.done == 1 && !path_exists(path_join(b.to, big).s));
+    T(CopyFileW(path_join(b.from, big).s, path_join(b.to, big).s, TRUE) != 0); // as Explorer does, it keeps the time
+    for (i32 i = 0; i < 4; i++) {
+        if (i == 2) b.gone(b.from, big);
+        T(b.run() == BACKUP_DONE && !g_backup.dropped && !g_backup.done && !g_backup.blocked && b.age() == 0);
+        T(b.holds(b.to, big, "too big") && b.holds(b.to, small, "ours") && g_backup.others == 7 &&
+          g_backup.used[BK_CLIP] == 4);
+    }
+}
+
+// A run cut off between a copy and the list's next writing: the list names the copies it was about to make, so each is
+// known whether it was made or not, also one that goes over an older copy. Nothing else is taken for ours.
+TEST(test_backup_cut_off)
+{
+    BackupTest b(L"backup-cut");
+    const wchar_t *name = L"Clips\\2026\\a.mp4", *hand = L"Clips\\2026\\hand.mp4";
+    b.put(b.from, name, "first", 7200);
+    T(b.run() == BACKUP_DONE && g_backup.done == 1);
+    auto stamp = [](const Path &dir, const wchar_t *rel, u64 *size, i64 *written) {
+        WIN32_FILE_ATTRIBUTE_DATA a = {};
+        GetFileAttributesExW(path_join(dir, rel).s, GetFileExInfoStandard, &a);
+        *size = a.nFileSizeLow;
+        *written = backup_ft(a.ftLastWriteTime);
+    };
+    for (i32 made = 0; made < 2; made++) {
+        BackupFile e = {};
+        wcscpy_s(e.rel, name);
+        e.kind = BK_CLIP;
+        e.act = BK_COPY;
+        e.at_src = e.at_bk = e.ours = e.changed = true;
+        stamp(b.from, name, &e.was_size, &e.was_written);
+        stamp(b.to, name, &e.bk_size, &e.bk_written);
+        b.put(b.from, name, made ? "the third" : "second", made ? 600 : 3600);
+        stamp(b.from, name, &e.size, &e.written);
+        BackupList l = {};
+        l.f = &e;
+        l.n = 1;
+        T(backup_owns_write(b.list(), l, {}, true));
+        if (made) T(CopyFileW(path_join(b.from, name).s, path_join(b.to, name).s, FALSE) != 0);
+        b.put(b.from, hand, "by hand", 7200);
+        T(CopyFileW(path_join(b.from, hand).s, path_join(b.to, hand).s, FALSE) != 0);
+        T(b.run() == BACKUP_DONE && g_backup.done == !made && !g_backup.blocked && g_backup.others == 7);
+        T(b.holds(b.to, name, made ? "the third" : "second") && g_backup.used[BK_CLIP] == (made ? 9u : 6u));
+    }
+    // An ended run leaves one line for each copy
+    BackupOwns o;
+    DWORD err;
+    T(backup_owns_read(b.list(), &o, &err) == 1 && o.n == 1);
+    free(o.e);
+}
+
+// The last look before a copy is deleted: never the save folder's own file through a link, also with sessions off, when
+// the save folder's aren't listed, nor the copy of a clip that came back.
+TEST(test_backup_last_look)
+{
+    BackupTest b(L"backup-look");
+    const wchar_t *ses = L"Sessions\\2026\\s.mp4", *clip = L"Clips\\2026\\c.mp4";
+    b.put(b.from, ses, "session", 3600);
+    b.put(b.from, clip, "clip", 3600);
+    g_backup.sessions = true;
+    T(b.run() == BACKUP_DONE && g_backup.done == 2);
+    b.gone(b.to, ses);
+    T(CreateHardLinkW(path_join(b.to, ses).s, path_join(b.from, ses).s, 0) != 0); // one file at both, as through a link
+    g_backup.sessions = false;
+    g_backup.cap_gb = 5e-9f; // the session is past it
+    for (i32 i = 0; i < 2; i++) {
+        b.run();
+        T(!g_backup.dropped && b.holds(b.to, ses, "session") && b.holds(b.from, ses, "session"));
+    }
+    auto look = [&](const wchar_t *rel, u8 kind, bool at_src) {
+        BackupFile e = {};
+        wcscpy_s(e.rel, rel);
+        e.kind = kind;
+        e.at_bk = e.ours = true;
+        e.at_src = at_src;
+        WIN32_FILE_ATTRIBUTE_DATA a = {};
+        GetFileAttributesExW(path_join(b.to, rel).s, GetFileExInfoStandard, &a);
+        e.bk_size = a.nFileSizeLow;
+        e.bk_written = backup_ft(a.ftLastWriteTime);
+        return backup_as_left(e);
+    };
+    T(look(clip, BK_CLIP, true) && !look(clip, BK_CLIP, false));
+    b.gone(b.from, clip);
+    T(look(clip, BK_CLIP, false) && !look(clip, BK_CLIP, true));
+    // Two files: the session at the backup goes
+    b.gone(b.to, ses);
+    T(CopyFileW(path_join(b.from, ses).s, path_join(b.to, ses).s, TRUE) != 0);
+    b.run();
+    T(g_backup.dropped == 1 && !path_exists(path_join(b.to, ses).s) && b.holds(b.from, ses, "session"));
+}
+
+// Folders that fail to be read: the look whether the two are one, and the backup's year folders.
+TEST(test_backup_unread_folders)
+{
+    BackupTest b(L"backup-unread");
+    static Path years;
+    b.put(b.from, L"Clips\\2025\\x.mp4", "old", 7200);
+    b.put(b.from, L"Clips\\2026\\a.mp4", "aaaa", 3600);
+    g_read_fail = [](const wchar_t *p, i32) -> DWORD { return wcsstr(p, L"\\.rekodr-") ? ERROR_NETNAME_DELETED : 0; };
+    T(b.run() == BACKUP_FAILED && strstr(g_backup.error, "it can't be told") && !g_backup.done &&
+      !path_exists(path_join(b.to, L"Clips").s));
+    g_read_fail = 0;
+    T(b.run() == BACKUP_DONE && g_backup.done == 2);
+    b.gone(b.from, L"Clips\\2025\\x.mp4");
+    T(RemoveDirectoryW(path_join(b.from, L"Clips\\2025").s) != 0);
+    years = path_join(b.to, L"Clips");
+    g_read_fail = [](const wchar_t *p, i32) -> DWORD { return _wcsicmp(p, years.s) ? 0 : ERROR_ACCESS_DENIED; };
+    T(b.run() == BACKUP_FAILED && !g_backup.dropped);
+    g_read_fail = 0;
+    T(b.run() == BACKUP_DONE && g_backup.used[BK_CLIP] == 7 && !g_backup.others); // still known as ours
+
+    // A drive under another letter keeps its list; another share, folder or drive has its own
+    BackupFolder f = {}, t = {};
+    f.volume = t.volume = 1;
+    f.id = t.id = 2;
+    wcscpy_s(f.path.s, L"\\\\?\\C:\\Clips");
+    wcscpy_s(t.path.s, L"\\\\?\\E:\\Rekodr");
+    Path was = backup_list_path(f, t);
+    auto same = [&] { return !wcscmp(was.s, backup_list_path(f, t).s); };
+    wcscpy_s(t.path.s, L"\\\\?\\F:\\Rekodr");
+    T(same());
+    wcscpy_s(t.path.s, L"\\\\?\\F:\\Other");
+    T(!same());
+    wcscpy_s(t.path.s, L"\\\\?\\UNC\\nas\\Rekodr");
+    T(!same());
+    wcscpy_s(t.path.s, L"\\\\?\\F:\\Rekodr");
+    t.volume = 3;
+    T(!same());
 }
 
 // The list of the backup's copies missing, damaged or unreadable: nothing is deleted. Files with a clip's own size and

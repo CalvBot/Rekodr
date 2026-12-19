@@ -5,10 +5,10 @@
 //
 // Only the backup's own copies are ever deleted or written over: files it put there from this save folder, still with
 // the size and time it left them. <local>\backup-<hash>.txt lists them, one list for each save folder and backup folder
-// (backup_list_path). A file there with a clip's own size and time counts as its copy too. Any other file stays, takes
-// no part in the cap, and a clip whose name it has isn't copied. With the list missing or damaged a run deletes
-// nothing; with one that can't be read there is no run. Nor is there when the two folders are one, one is inside the
-// other, or that can't be found out.
+// (backup_list_path). Any other file stays, takes no part in the cap, and a clip whose name it has isn't copied. With the
+// list missing or damaged a run deletes nothing, and takes a file there with a clip's own size and time for its copy;
+// with one that can't be read there is no run. Nor is there when the two folders are one, one is inside the other, or
+// that can't be found out.
 //
 // 0.3.1 kept no list. The first run with no list on this PC, over a backup with 0.3.1's Deleted.txt in it, renames a
 // file there that differs from the save folder's by that name to "<name> (older)" and copies the new one beside it.
@@ -170,6 +170,12 @@ static bool backup_skip_name(const wchar_t *name)
     return name[0] == L'.' || (n > 5 && !_wcsicmp(name + n - 5, L".part")) || (n > 4 && !_wcsicmp(name + n - 4, L".tmp"));
 }
 
+static bool backup_dir_exists(const wchar_t *p)
+{
+    DWORD a = GetFileAttributesW(p);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 static bool backup_is_year(const wchar_t *name)
 {
     return wcslen(name) == 4 && iswdigit(name[0]) && iswdigit(name[1]) && iswdigit(name[2]) && iswdigit(name[3]);
@@ -256,21 +262,29 @@ static void backup_list_dir(BackupList *l, const wchar_t *rel_dir, u8 kind, bool
 }
 
 // The year folders under <side>\<top> on either side, ascending
-static i32 backup_years(const wchar_t *top, i32 *out, i32 cap)
+static i32 backup_years(BackupList *l, const wchar_t *top, i32 *out, i32 cap)
 {
     i32 n = 0;
     for (i32 side = 0; side < 2; side++) {
         WIN32_FIND_DATAW fd;
-        Path pattern = path_join(path_join(side ? g_backup.to : g_backup.from, top), L"*");
-        HANDLE h = FindFirstFileW(pattern.s, &fd);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !backup_is_year(fd.cFileName)) continue;
-            i32 y = _wtoi(fd.cFileName), k = 0;
-            while (k < n && out[k] != y) k++;
-            if (k == n && n < cap) out[n++] = y;
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
+        Path dir = path_join(side ? g_backup.to : g_backup.from, top);
+        DWORD err = g_read_fail ? g_read_fail(dir.s, 0) : 0;
+        HANDLE h = err ? INVALID_HANDLE_VALUE : FindFirstFileW(path_join(dir, L"*").s, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !backup_is_year(fd.cFileName)) continue;
+                i32 y = _wtoi(fd.cFileName), k = 0;
+                while (k < n && out[k] != y) k++;
+                if (k == n && n < cap) out[n++] = y;
+            } while (FindNextFileW(h, &fd));
+            err = GetLastError();
+            FindClose(h);
+        } else if (!err) {
+            err = GetLastError();
+        }
+        if (err == ERROR_NO_MORE_FILES || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) continue;
+        backup_fail(0, "%ls %s couldn't be read (%d)", top, side ? "at the backup" : "in the save folder", (int)err);
+        if (side) l->short_bk = true;
     }
     for (i32 i = 1; i < n; i++)
         for (i32 j = i; j > 0 && out[j - 1] > out[j]; j--) {
@@ -286,18 +300,19 @@ static void backup_list(BackupList *l, i64 now)
     backup_list_dir(l, L"Data", BK_DATA, true, now);
     i32 years[64];
     wchar_t rel[64];
-    i32 n = backup_years(L"Clips", years, COUNT(years));
+    i32 n = backup_years(l, L"Clips", years, COUNT(years));
     for (i32 i = 0; i < n; i++) {
         swprintf(rel, COUNT(rel), L"Clips\\%d", years[i]);
         backup_list_dir(l, rel, BK_CLIP, true, now);
         swprintf(rel, COUNT(rel), L"Clips\\%d\\Source", years[i]);
         backup_list_dir(l, rel, BK_CLIP, true, now);
     }
-    n = backup_years(L"Sessions", years, COUNT(years));
+    n = backup_years(l, L"Sessions", years, COUNT(years));
     for (i32 i = 0; i < n; i++) {
         swprintf(rel, COUNT(rel), L"Sessions\\%d", years[i]);
         backup_list_dir(l, rel, BK_SESSION, g_backup.sessions, now);
     }
+    if (!backup_dir_exists(g_backup.to.s)) l->short_bk = true; // it went meanwhile: its copies aren't gone
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -369,7 +384,11 @@ static void backup_folders_check(const Path &from, const Path &to, bool probe, B
             snprintf(why, cap, "nothing can be written to the backup folder (%d)", (int)GetLastError());
             return;
         }
-        one = path_exists(path_join(from, name).s);
+        Path seen = path_join(from, name);
+        err = g_read_fail ? g_read_fail(seen.s, 0) : 0;
+        if (!err && GetFileAttributesW(seen.s) == INVALID_FILE_ATTRIBUTES) err = GetLastError();
+        one = !err;
+        if (err == ERROR_FILE_NOT_FOUND) err = 0; // any other error doesn't say that it isn't there
         CloseHandle(h);
     }
     if (one) snprintf(why, cap, "the backup folder and the save folder are the same, or one is inside the other");
@@ -405,11 +424,15 @@ static u64 backup_rel_hash(const wchar_t *rel, u64 h = 14695981039346656037ull)
 }
 
 // The list for this save folder and this backup folder. Another folder at the same path, as on a new drive, has
-// another ID and so a list of its own.
+// another ID and so a list of its own. A drive that comes back under another letter keeps its list.
 static Path backup_list_path(const BackupFolder &f, const BackupFolder &t)
 {
+    auto name_of = [](const BackupFolder &b) {
+        bool letter = !wcsncmp(b.path.s, L"\\\\?\\", 4) && b.path.s[4] && b.path.s[5] == L':';
+        return b.path.s + (letter ? 6 : 0);
+    };
     u64 ids[] = {f.volume, f.id, t.volume, t.id};
-    u64 h = backup_rel_hash(t.path.s, backup_rel_hash(f.path.s, fnv64(ids, sizeof ids)));
+    u64 h = backup_rel_hash(name_of(t), backup_rel_hash(name_of(f), fnv64(ids, sizeof ids)));
     wchar_t name[48];
     swprintf(name, COUNT(name), L"backup-%016llx.txt", (unsigned long long)h);
     return path_join(g_app.paths.local_dir, name);
@@ -467,8 +490,10 @@ static i32 backup_owns_read(const Path &file, BackupOwns *o, DWORD *err)
     return 0;
 }
 
-// Writes the list whole: our copies among the files, and those listed before in folders this run couldn't read.
-static bool backup_owns_write(const Path &file, const BackupList &l, const BackupOwns &o)
+// Writes the list whole: our copies among the files, and those listed before in folders this run couldn't read. With
+// `planned` also the copies still to be made, as they will be: after a run that was cut off they're known by that. One
+// to be written over has two lines then.
+static bool backup_owns_write(const Path &file, const BackupList &l, const BackupOwns &o, bool planned)
 {
     FILE *f = file_new(file);
     if (!f) return false;
@@ -490,6 +515,7 @@ static bool backup_owns_write(const Path &file, const BackupList &l, const Backu
     for (i32 i = 0; i < l.n; i++) {
         const BackupFile &e = l.f[i];
         if (e.at_bk && e.ours) copy(e.rel, e.was_written, e.was_size, e.bk_written, e.bk_size, e.gone_since);
+        if (planned && e.act == BK_COPY) copy(e.rel, e.written, e.size, e.written, e.size, 0);
     }
     for (i32 i = 0; l.short_bk && i < o.n; i++) {
         const BackupOwn &e = o.e[i];
@@ -505,27 +531,31 @@ static bool backup_stamp_same(u64 size, i64 written, u64 size2, i64 written2)
     return size == size2 && d <= BACKUP_STAMP_100NS && d >= -BACKUP_STAMP_100NS;
 }
 
-// Which of the backup's files are ours: those on the list that still are as we left them, and those with a clip's own
-// size and time (copied by a run that didn't end, or before there was a list). Then what changed, and what is gone.
-static void backup_own(BackupList *l, BackupOwns *o, i64 now)
+// Which of the backup's files are ours: those on the list that still are as we left them. Without a list (`listed`
+// false) those with a clip's own size and time; with one such a file may have been put there by the player. Then what
+// changed, and what is gone.
+static void backup_own(BackupList *l, BackupOwns *o, bool listed, i64 now)
 {
     for (i32 i = 0; i < l->n; i++) {
         BackupFile &e = l->f[i];
         BackupOwn *k = 0;
         u64 h = backup_rel_hash(e.rel);
-        for (i32 j = 0; j < o->n && !k; j++)
-            if (o->e[j].hash == h && !_wcsicmp(o->e[j].rel, e.rel)) k = &o->e[j];
-        if (k) k->seen = true;
+        for (i32 j = 0; j < o->n; j++) {
+            BackupOwn &c = o->e[j];
+            if (c.hash != h || _wcsicmp(c.rel, e.rel)) continue;
+            c.seen = true;
+            if (e.at_bk && backup_stamp_same(e.bk_size, e.bk_written, c.size, c.written)) k = &c;
+        }
         if (!e.at_bk) {
             e.changed = true;
             continue;
         }
-        if (k && backup_stamp_same(e.bk_size, e.bk_written, k->size, k->written)) {
+        if (k) {
             e.ours = true;
             e.was_size = k->was_size;
             e.was_written = k->was_written;
             e.gone_since = e.at_src ? 0 : k->gone_since;
-        } else if (e.at_src && backup_stamp_same(e.bk_size, e.bk_written, e.size, e.written)) {
+        } else if (!listed && e.at_src && backup_stamp_same(e.bk_size, e.bk_written, e.size, e.written)) {
             e.ours = true;
             e.was_size = e.size;
             e.was_written = e.written;
@@ -563,7 +593,8 @@ static bool backup_two_files(const BackupFile &e)
            (s.volume != d.volume || s.id != d.id);
 }
 
-// Whether the backup's file still is the copy we left there, looked at just before it's deleted or written over.
+// Whether the backup's file still is the copy we left there, looked at just before it's deleted or written over. False
+// too when the save folder's isn't as it was listed: gone, or back.
 static bool backup_as_left(const BackupFile &e)
 {
     Path dst = path_join(g_backup.to, e.rel);
@@ -572,7 +603,11 @@ static bool backup_as_left(const BackupFile &e)
         !backup_stamp_same(((u64)a.nFileSizeHigh << 32) | a.nFileSizeLow, backup_ft(a.ftLastWriteTime), e.bk_size,
                            e.bk_written))
         return false;
-    return !e.at_src || backup_two_files(e);
+    BackupFolder s;
+    DWORD err = backup_folder(path_join(g_backup.from, e.rel).s, &s);
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return !e.at_src;
+    if (err || (!e.at_src && e.kind != BK_SESSION)) return false; // sessions aren't listed there when they're off
+    return backup_two_files(e);
 }
 
 // Whether this is the first run over a backup 0.3.1 made: no list of ours on this PC, for any folders, and its
@@ -652,8 +687,7 @@ static void backup_copy(BackupFile &e)
     if (err || taken) {
         DeleteFileW(part.s); // only the half-copied file of this run
         if (g_backup.stop) return;
-        if (taken) {
-            e.ours = false;
+        if (taken) { // one of ours stays on the list, which knows it only while it's as we left it
             backup_blocked(e);
             return;
         }
@@ -671,12 +705,6 @@ static void backup_copy(BackupFile &e)
     e.at_bk = e.ours = true;
     g_backup.done++;
     g_backup.bytes += e.size;
-}
-
-static bool backup_dir_exists(const wchar_t *p)
-{
-    DWORD a = GetFileAttributesW(p);
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 // What our copies and the other files take now
@@ -716,7 +744,7 @@ static void backup_run(bool measure)
     i64 now = backup_now_100ns();
     BackupList l = {};
     backup_list(&l, now);
-    backup_own(&l, &own, now);
+    backup_own(&l, &own, listed > 0, now);
     u64 used[BK_KINDS], held = 0, others, left;
     backup_count(l, used, &others);
     for (u64 u : used) held += u;
@@ -767,32 +795,30 @@ static void backup_run(bool measure)
     for (i32 i = 0; i < l.n; i++) {
         const BackupFile &e = l.f[i];
         g_backup.total += e.act == BK_COPY;
-        if (e.at_src && e.at_bk && !e.ours) backup_blocked(e);
+        if (e.at_src && e.at_bk && !e.ours && !backup_stamp_same(e.size, e.written, e.bk_size, e.bk_written))
+            backup_blocked(e);
     }
     for (i32 i = 0; i < l.n && !g_backup.stop; i++) {
         BackupFile &e = l.f[i];
-        if (e.act != BK_DROP) continue;
-        if (!backup_as_left(e)) {
-            e.ours = false;
-        } else if (DeleteFileW(path_join(g_backup.to, e.rel).s)) {
-            g_backup.dropped++;
-            e.at_bk = false;
-        }
+        if (e.act != BK_DROP || !backup_as_left(e) || !DeleteFileW(path_join(g_backup.to, e.rel).s)) continue;
+        g_backup.dropped++;
+        e.at_bk = false;
     }
-    auto save = [&] {
-        if (!backup_owns_write(list, l, own)) backup_fail(0, "the list of its copies couldn't be written");
+    auto save = [&](bool planned) {
+        if (!backup_owns_write(list, l, own, planned)) backup_fail(0, "the list of its copies couldn't be written");
     };
-    save();
+    save(true);
     ULONGLONG saved = GetTickCount64();
     for (i32 i = 0; i < l.n && !g_backup.stop; i++) {
         if (l.f[i].act != BK_COPY) continue;
         backup_copy(l.f[i]);
+        l.f[i].act = BK_KEEP;
         if (GetTickCount64() - saved < BACKUP_LIST_EVERY_MS) continue;
-        save();
+        save(true);
         saved = GetTickCount64();
     }
     if (!g_backup.stop && !g_backup.error[0]) own.last = backup_now_100ns();
-    save();
+    save(false);
     backup_count(l, used, &others);
     others += older;
     EnterCriticalSection(&g_backup.lock);
