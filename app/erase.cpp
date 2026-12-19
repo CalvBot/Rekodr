@@ -9,13 +9,16 @@
 // - An unsaved session's poster made from a deleted segment is deleted too (thumbs\posters).
 // Footage still being written (the newest video segment, a stream's open sound segment) is done once ffmpeg has
 // finished it: the stretch is gone over every second until 15 s after its end. A file held open is tried again each
-// second for ERASE_HELD_US; each pass first has the scrub workers let go of the big files they keep open (the
-// Timeline's player is closed before the job starts). Each pass that changed something posts EV_ERASE (b = 0), and
-// the end of the job posts it with b = 1 and a = how many files are still there (0: all of the stretch is gone).
+// second for ERASE_HELD_US; each pass first has the scrub workers let go of the big files they keep open. The
+// Timeline's player is told to close before the job starts, and the job waits for its files first. Each pass that
+// changed something posts EV_ERASE (b = 0), and the end of the job posts it with b = 1 and a = how many files are
+// still there (0: all of the stretch is gone).
 
 enum { ERASE_QUEUE = 8, ERASE_DONE_MAX = 4096 };
 static const i64 ERASE_LIVE_US = 15 * 1000000LL; // after a stretch's end, everything over it has been finished
 static const i64 ERASE_HELD_US = 10 * 1000000LL; // how long a file held open is tried again
+
+static bool play_closing_wait(u32 ms); // play.cpp
 
 struct EraseJob {
     i64  from_us, to_us;
@@ -204,6 +207,7 @@ static DWORD WINAPI erase_thread(void *)
 
         i32 done_n = 0, videos = 0, left = b && done ? 0 : 1;
         if (b && done) {
+            play_closing_wait(5000); // the Timeline's player reads this footage
             i64 held_until = now_us() + ERASE_HELD_US;
             for (;;) {
                 bool open = false, live = now_us() < j.to_us + ERASE_LIVE_US;

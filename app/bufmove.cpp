@@ -56,6 +56,8 @@ static BufMove g_bm = {BM_IDLE, {}, {}, 0, 0, -1, false, 0, 0, "", "", 0, 0};
 
 static void bytes_text(i64 bytes, char *out, i32 cap); // options.cpp
 static void webcam_tick();                              // webcam.cpp
+static bool play_closing_wait(u32 ms);                  // play.cpp
+static void tl_play_let_go();                           // timeline.cpp
 
 static void sessions_buffer_moved(const Path &from, const Path &to); // sessions.cpp
 
@@ -566,6 +568,7 @@ static DWORD WINAPI bm_sizing_thread(void *arg)
 static DWORD WINAPI bm_rename_thread(void *arg)
 {
     BufMove *m = (BufMove *)arg;
+    play_closing_wait(10000); // before the hold, so recording isn't stopped for it
     if (!bm_hold_begin(&m->hold)) {
         bm_hold_end();
         bm_fail(m, BM_RES_FAILED, "recording didn't stop for the move");
@@ -638,6 +641,7 @@ static DWORD WINAPI bm_delete_thread(void *arg)
 {
     BufMove *m = (BufMove *)arg;
     m->done = 0;
+    play_closing_wait(5000);
     for (i32 tries = 0; tries < 5; tries++) { // a file held open is tried again for 8 s
         if (tries) Sleep(2000);
         scrub_links_let_go(); // a scrub worker keeps a big file it read open
@@ -670,6 +674,7 @@ static void bm_run(BmPhase phase, LPTHREAD_START_ROUTINE fn)
     g_bm.cancel = 0;
     g_bm.fail[0] = 0;
     g_bm.phase = phase;
+    if (phase == BM_RENAME || phase == BM_DELETE) tl_play_let_go(); // one file it has open stops the rename
     g_bm.thread = thread_start(fn, &g_bm);
 }
 

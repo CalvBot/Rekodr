@@ -1565,19 +1565,40 @@ static void play_carry(Play *p, u32 old, i64 t)
     }
 }
 
+static volatile LONG g_play_closing; // the Plays play_free_later was given that still have threads or files open
+
 static DWORD WINAPI play_free_work(void *arg)
 {
     play_free((Play *)arg);
+    InterlockedDecrement(&g_play_closing);
     return 0;
 }
 
-// As play_free, its threads let go of on a pool thread so the window doesn't wait for them
+// As play_free, its threads waited for on a pool thread so the window doesn't. They are told to stop here, so its
+// sound ends at once; its files stay open until play_closing_wait says they aren't.
 static void play_free_later(Play *p)
 {
     if (!p) return;
     for (i32 i = 0; i < COUNT(g_plays); i++)
         if (g_plays[i] == p) g_plays[i] = 0;
-    if (!QueueUserWorkItem(play_free_work, p, WT_EXECUTELONGFUNCTION)) play_free(p);
+    p->quit = 1;
+    SetEvent(p->v_wake);
+    SetEvent(p->f_wake);
+    SetEvent(p->o_wake);
+    InterlockedIncrement(&g_play_closing);
+    if (!QueueUserWorkItem(play_free_work, p, WT_EXECUTELONGFUNCTION)) play_free_work(p);
+}
+
+// Waits up to `ms` for every Play given to play_free_later to have closed its files. Called by the threads that
+// delete or move the buffer's files, before they start. False when one is still open then.
+static bool play_closing_wait(u32 ms)
+{
+    u64 until = GetTickCount64() + ms;
+    while (InterlockedCompareExchange(&g_play_closing, 0, 0)) {
+        if (GetTickCount64() >= until) return false;
+        Sleep(10);
+    }
+    return true;
 }
 
 // Parks at list time t: its picture and sound decoded there, ready for Play. `carry`: frames decoded for where it

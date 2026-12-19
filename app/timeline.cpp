@@ -1857,11 +1857,12 @@ static i32 tl_eng_stream(i32 k)
     return -1;
 }
 
-// Lets go of the Play: nothing decoded, the sound device closed
+// Lets go of the Play: nothing decoded, the sound device closed. Its files close on a pool thread: what deletes or
+// moves them waits for that on its own thread (play_closing_wait).
 static void tl_play_close()
 {
     Timeline &tl = g_app.timeline;
-    play_free(tl.eng);
+    play_free_later(tl.eng);
     tl.eng = 0;
     tl.playing = false;
     tl.parked_us = 0;
@@ -1924,6 +1925,14 @@ static void tl_play_stop()
         tl.playing = false;
         tl.playhead_us = tl.play_set_us = tl.parked_us = play_pos(tl.eng);
     }
+}
+
+// Before the buffer's files are moved or deleted: the Play, kept for a while after the Timeline is left (TL_KEEP_MS),
+// lets go of those it has open
+static void tl_play_let_go()
+{
+    tl_play_stop();
+    tl_play_close();
 }
 
 // Whether the status line still shows the timeline's save: a save that Play took the line from shows while it runs,

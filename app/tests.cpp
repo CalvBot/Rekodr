@@ -3803,6 +3803,27 @@ TEST(test_play_engine)
     T(r.quiet_blocks == 0);
     T(r.breaks <= 1); // the gap's jump in the tone
 
+    // Closed without waiting (play_free_later), as the Timeline closes it: once play_closing_wait returns no file of
+    // the buffer is open, so its folders can be renamed (a buffer move) and their files deleted
+    {
+        Play *p = play_open(l, 0, true);
+        T(p != 0);
+        if (p) {
+            static f32 pcm[800 * 2];
+            play_seek(p, b->oldest_us);
+            for (i32 i = 0; i < 60 && play_test_shown(p) < 0; i++) play_test_pull(p, pcm, 800);
+            T(play_test_shown(p) >= 0); // playing, its files open
+            play_free_later(p);
+            T(play_closing_wait(10000) && !g_play_closing);
+            const wchar_t *const items[] = {L"video", L"audio"};
+            for (const wchar_t *item : items) {
+                Path at = path_join(root, item), moved = path_join(root, L"moved");
+                T(MoveFileExW(at.s, moved.s, 0));
+                T(MoveFileExW(moved.s, at.s, 0));
+            }
+        }
+    }
+
     // Drawn when each picture is due, with the clock's readings off its line by up to 3 ms either way: still every
     // picture once, none skipped, and none repeated but the last, which stays up until the list ends
     PlayTestRun wob = play_test_play(l, b->oldest_us, 0, 0, 3);

@@ -185,6 +185,7 @@ static DWORD WINAPI ob_delete_main(void *)
     const Path dir = g_ob.items[g_ob.del_item].dir;
     g_ob.del_refused = ob_never_delete(dir);
     if (g_ob.del_refused) return 0;
+    play_closing_wait(5000);
     for (i32 tries = 0; tries < 5; tries++) { // a file held open is tried again for 8 s
         if (tries) Sleep(2000);
         scrub_links_let_go(); // a scrub worker keeps a big file it read open
@@ -228,6 +229,7 @@ static bool ob_delete(i32 i)
     g_ob.del_done = 0;
     g_ob.del_failed = 0;
     g_ob.del_refused = 0;
+    tl_play_let_go(); // it may have this folder's files open
     g_ob.del_thread = thread_start(ob_delete_main, 0);
     return true;
 }
