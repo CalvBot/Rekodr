@@ -10,6 +10,8 @@ Recording is off when you turn it off (the switch at the top of the window, or t
 
 Four switches decide what Rekodr tells its service by itself about your games and how it runs. The setup asks about the first three, and all four are in Options > General > Privacy, where they can be changed at any time. The checks Rekodr makes by itself, such as for updates, are under Automatic checks.
 
+Each section says how long the service keeps what it is sent. Deleted data can stay in the service's backups for up to seven months, until those backups are deleted too.
+
 ## Look up games online
 
 What it does: gives your games their names, icons and art.
