@@ -374,7 +374,8 @@ static void prune_pass()
 
     if (have_free) GetDiskFreeSpaceExW(s.buffer_dir.s, &free_bytes, 0, 0);
     char text[64];
-    snprintf(text, sizeof text, "%lld %lld", bytes, have_free ? (i64)free_bytes.QuadPart : -1LL);
+    snprintf(text, sizeof text, "%lld %lld %08x", bytes, have_free ? (i64)free_bytes.QuadPart : -1LL,
+             home_hash(s.buffer_dir.s));
     rec_post(REC_BUFFER, oldest, text);
 }
 

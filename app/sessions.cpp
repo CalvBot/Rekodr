@@ -478,6 +478,14 @@ static void sessions_away_restart()
     else if (g_app.sessions.loaded) sessions_away_start();
 }
 
+// The buffer is another folder now, with nothing moved: its oldest footage isn't known until the recorder has looked
+// there (within 30 s), so no session is dropped by the oldest of the folder left.
+static void sessions_folder_changed()
+{
+    g_app.recorder.oldest_us = 0;
+    sessions_away_restart();
+}
+
 // Unsaved sessions (not saved, or asking) whose footage is in `dir`.
 static i32 sessions_unsaved_in(const Path &dir)
 {

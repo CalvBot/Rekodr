@@ -32,7 +32,8 @@ enum RecEvent : i64 {
     REC_STOPPED,      // the capture ended
     REC_FRAME0,       // b: the run's first frame (wall clock, us), as soon as it came; text: the run folder
     REC_ERROR,        // text: what's wrong; empty when healthy again
-    REC_BUFFER,       // b: oldest buffered video (us, 0 = none); text: "<buffer bytes> <free bytes>"
+    REC_BUFFER,       // b: oldest buffered video (us, 0 = none); text: "<buffer bytes> <free bytes> <folder>", the
+                      // folder by its short name (rec_buffer_here)
     REC_STRAIN,       // text: the encoder can't keep up, with a tip; empty when it can again
     REC_PACE,         // text: a 10 s window while a game is played, "wall_ms|video_ms|frames|drops|late" (quality.cpp)
     REC_CPU_FALLBACK, // text: an encoder gave way (it kept failing, or the forced one failed its test): why, and
@@ -41,6 +42,14 @@ enum RecEvent : i64 {
                           // or froze twice): why; empty when it is back on Graphics Capture or the setting changed
     REC_STEPDOWN,     // main's own: the recorder kept dying, so it records with safer settings; text: which
 };
+
+// Whether a REC_BUFFER's text is about `dir`. A pass over the buffer takes a while, so one can report the folder that
+// was the buffer when it began.
+static bool rec_buffer_here(const char *text, const Path &dir)
+{
+    u32 folder = 0;
+    return sscanf_s(text, "%*lld %*lld %x", &folder) == 1 && folder == home_hash(dir.s);
+}
 
 static void quality_pace(const char *game, const char *text);
 static i64 qpc_100ns(); // audio.cpp

@@ -276,6 +276,7 @@ static void rr_apply(const Event &e)
     case REC_ERROR: str_set(r.last_error.s, e.text); break;
     case REC_STRAIN: str_set(r.strain.s, e.text); break;
     case REC_BUFFER: // the layers older than the buffer's oldest go, or than a session's start in another folder
+        if (!rec_buffer_here(e.text, g_app.config.buffer_dir)) break;
         r.oldest_us = e.b;
         if (!g_layers_read_only) layers_prune(sessions_file_layers_from(e.b));
         break;
@@ -1931,6 +1932,7 @@ static void recorder_on_event(const Event &e)
         gpu_report_pace(e.text);
         break;
     case REC_BUFFER:
+        if (!rec_buffer_here(e.text, g_app.config.buffer_dir)) break;
         r.oldest_us = e.b;
         layers_prune(sessions_layers_from(e.b)); // main's copy; the recorder prunes the files
         sscanf_s(e.text, "%lld %lld", &r.buffer_bytes, &r.free_bytes);

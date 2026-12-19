@@ -67,7 +67,7 @@ static bool update_trial();                             // update.cpp
 
 static void sessions_buffer_moved(const Path &from, const Path &to); // sessions.cpp
 
-static void sessions_away_restart(); // sessions.cpp
+static void sessions_folder_changed(); // sessions.cpp
 
 static Path bm_state_file() { return path_join(g_app.paths.local_dir, L"buffer-move.txt"); }
 
@@ -737,7 +737,7 @@ static void bm_pick(const Path &to)
         c.buffer_want = {};
         config_save(c, g_app.paths);
         recorder_config_changed();
-        sessions_away_restart(); // the folder left is checked and shown as another folder now
+        sessions_folder_changed(); // the folder left is checked and shown as another folder now
         return;
     }
     g_bm.from = c.buffer_dir;

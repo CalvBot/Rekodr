@@ -7520,6 +7520,71 @@ TEST(test_sessions_buffer)
     g_app.recorder.oldest_us = keep_oldest;
 }
 
+// The buffer setting's drive is back, so recording leaves the fallback folder: the fallback's oldest footage, known or
+// reported late, drops no session of the other folder. The oldest there, once known, does.
+TEST(test_sessions_folder_back)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static Paths keep_paths;
+    static Config keep_config;
+    static RecSettings keep_rec;
+    static Recorder keep_recorder;
+    keep_paths = g_app.paths, keep_config = g_app.config, keep_rec = g_rec.settings, keep_recorder = g_app.recorder;
+    auto keep_gen = g_rec.generation;
+    LONG keep_serial = g_sup.config_serial;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-sesback-%lu", temp, GetCurrentProcessId());
+    remove_tree(root);
+    Path set = path_join(root, L"set"), fallback = path_join(root, L"fallback");
+    SHCreateDirectoryExW(0, set.s, 0);
+    SHCreateDirectoryExW(0, fallback.s, 0);
+    g_app.paths.local_dir = root;
+    Config &c = g_app.config;
+    c.buffer_want = set, c.buffer_dir = fallback;
+
+    Sessions &ss = g_app.sessions;
+    memset(&ss, 0, sizeof ss);
+    ss.loaded = true;
+    Session *s = session_new("game.exe", "Game", 1000000, 5000000);
+    s->state = SES_NOT_SAVED;
+    s->buffer = set;
+    const u32 id = s->id;
+    auto report = [](const Path &dir, i64 oldest, bool recorder) {
+        Event e = {};
+        e.kind = EV_RECORDER;
+        e.a = REC_BUFFER;
+        e.b = oldest;
+        snprintf(e.text, sizeof e.text, "1000 2000 %08x", home_hash(dir.s));
+        if (recorder) rr_apply(e);
+        else recorder_on_event(e);
+        sessions_expire();
+    };
+    report(fallback, 9000000, false);
+    T(g_app.recorder.oldest_us == 9000000 && session_find(id)); // in another folder than the buffer
+
+    buffer_follow_tick();
+    T(!_wcsicmp(c.buffer_dir.s, set.s) && !c.buffer_want.s[0]);
+    T(!g_app.recorder.oldest_us);
+    sessions_expire();
+    T(session_find(id));
+    for (i32 i = 0; i < 2; i++) { // main's side, then the recorder's
+        report(fallback, 9000000, i == 1);
+        T(!g_app.recorder.oldest_us && session_find(id));
+    }
+    report(set, 500000, true);
+    T(g_app.recorder.oldest_us == 500000 && session_find(id));
+    report(set, 6000000, false); // its footage has gone
+    T(g_app.recorder.oldest_us == 6000000 && !session_find(id));
+
+    sessions_stop();
+    sessions_away_reset();
+    memset(&ss, 0, sizeof ss);
+    remove_tree(root);
+    g_app.paths = keep_paths, g_app.config = keep_config, g_app.recorder = keep_recorder;
+    g_rec.settings = keep_rec, g_rec.generation = keep_gen, g_sup.config_serial = keep_serial;
+}
+
 // The log: lines queue on the calling thread and reach the file in order once flushed
 TEST(test_log_queue)
 {

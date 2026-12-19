@@ -728,6 +728,7 @@ static void buffer_follow_tick()
 {
     if (!config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present)) return;
     recorder_config_changed();
+    sessions_folder_changed();
 }
 
 // Sleep and wake, the display going off and on, and the session's lock, each a line in the log, so a freeze after
