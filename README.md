@@ -8,8 +8,8 @@ and keep it.
 Rekodr is in beta: things may change between versions. Bugs, ideas and clips go to
 [Rekodr's Discord](https://discord.gg/Usjkpcv2tK).
 
-[<img src="docs/images/support-me-on-kofi.png" alt="Support me on Ko-fi" height="36">](https://ko-fi.com/calvbot)
-[<img src="https://discord.com/api/guilds/1575899783829262406/widget.png?style=shield" alt="Discord">](https://discord.gg/Usjkpcv2tK)
+[![Ko-fi: support me](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/calvbot)
+[![Discord](https://img.shields.io/discord/1575899783829262406?style=for-the-badge&logo=discord&logoColor=white&label=Discord&color=5865F2)](https://discord.gg/Usjkpcv2tK)
 
 ## What it does
 - **Hours of replay.** The buffer is kept on disk, so it holds hours, not minutes.
