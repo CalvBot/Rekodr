@@ -36,6 +36,7 @@ Rekodr says when another program already uses a hotkey, and keeps trying to get 
 Stream Deck keys can start Rekodr when it's closed: press Update the keys in Options > Integrations to get this
 New clips and sessions have the month and day before the time in their names, and no year: change it in Options > Storage
 Getting help: copy a setup code or share your logs as a code, and the reports you send have an ID to quote
+Backup deletes only the copies it made itself, and says why if its folder can't be used
 Crash reports are sent only if you turn them on
 The uninstaller lists anything it couldn't delete
 Safer by default: Rekodr deletes only its own buffer files, only your Windows account can control it, and links from upload servers must be https
