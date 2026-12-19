@@ -803,6 +803,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             eftkills_poll();
             bm_tick();
             ob_tick();
+            capture_watch(false);
             sessions_tick();
             timeline_tick();
             backup_tick();

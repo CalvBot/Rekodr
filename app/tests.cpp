@@ -10925,6 +10925,85 @@ TEST(test_sessions_other_game)
     g_app.config = keep;
 }
 
+// Waiting for a hotkey's new keys turns every hotkey off, the clip key too. However the wait is left, with no frame
+// drawn after it, the hotkeys are on again, a hotkey just added goes and one that was there keeps its keys.
+TEST(test_hotkey_capture_left)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-capture-%u", temp, GetCurrentProcessId());
+    remove_tree(root);
+    CreateDirectoryW(root.s, 0);
+    static Config was;
+    was = g_app.config;
+    Paths was_paths = g_app.paths;
+    g_app.paths.config_dir = g_app.paths.local_dir = root; // the settings saved here go to the test's folder
+    g_app.paths.settings = path_join(root, L"settings.txt");
+    Ui &ui = g_app.ui;
+    OptionsUi &o = g_app.options;
+    Config &c = g_app.config;
+    HWND was_hwnd = ui.hwnd;
+    bool was_shown = ui.shown, was_setup = ui.setup_open;
+    auto was_screen = ui.screen;
+    auto was_tab = o.tab;
+    i32 was_page = g_setup_page;
+    char was_find[sizeof o.find];
+    str_set(was_find, o.find);
+    // Never shown, but minimised as far as Windows says
+    HWND small = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED | WS_MINIMIZE, 0, 0, 10, 10, 0, 0, 0, 0);
+    T(small && IsIconic(small));
+
+    enum Way { FOCUS, CLOSED, MINIMISED, OTHER_SCREEN, OTHER_TAB, SETUP_OVER, SETUP_PAGE, SETUP_CLOSED, WAYS };
+    for (i32 way = 0; way < WAYS; way++)
+        for (i32 added = 0; added < 2; added++) {
+            bool setup = way == SETUP_PAGE || way == SETUP_CLOSED;
+            c.hotkey_count = 1 + added;
+            c.hotkeys[0] = c.hotkeys[1] = {};
+            str_set(c.hotkeys[0].keys.s, "Ctrl+F9");
+            str_set(c.hotkeys[0].action.s, "save 30s");
+            str_set(c.hotkeys[1].action.s, "save 60s");
+            ui.hwnd = 0, ui.shown = true, ui.setup_open = setup, ui.screen = SCREEN_OPTIONS;
+            o.tab = OPT_HOTKEYS, o.find[0] = 0;
+            g_setup_page = SETUP_WELCOME, g_setup_key_listen = setup;
+            o.capture_slot = 1 + added, o.capture_added = added != 0; // as capture_start leaves it
+            recorder_hotkeys(false);
+            capture_watch(false);
+            T(o.capture_slot == 1 + added && g_sup.keys_off); // on show: it goes on waiting
+            switch (way) {
+            case FOCUS: ui_wndproc(0, WM_ACTIVATE, WA_INACTIVE, 0); break;
+            case CLOSED: case SETUP_CLOSED: ui_wndproc(0, WM_CLOSE, 0, 0); break;
+            case MINIMISED: ui.hwnd = small; break;
+            case OTHER_SCREEN: ui.screen = SCREEN_LIBRARY; break;
+            case OTHER_TAB: o.tab = OPT_GENERAL; break;
+            case SETUP_OVER: ui.setup_open = true; break;
+            case SETUP_PAGE: g_setup_page = SETUP_FOLDER; break;
+            }
+            if (way != FOCUS && way != CLOSED && way != SETUP_CLOSED) capture_watch(false);
+            T(!o.capture_slot && !g_sup.keys_off && !g_setup_key_listen);
+            T(c.hotkey_count == 1 && !strcmp(c.hotkeys[0].keys.s, "Ctrl+F9") &&
+              !strcmp(c.hotkeys[0].action.s, "save 30s"));
+            o.capture_slot = 0;
+            recorder_hotkeys(true);
+        }
+    // In a search the hotkeys are on show from any tab
+    ui.hwnd = 0, ui.shown = true, ui.setup_open = false, ui.screen = SCREEN_OPTIONS;
+    o.tab = OPT_GENERAL, o.capture_slot = 1, o.capture_added = false;
+    str_set(o.find, "clip");
+    capture_watch(false);
+    T(o.capture_slot == 1);
+    o.capture_slot = 0;
+
+    DestroyWindow(small);
+    ui.hwnd = was_hwnd, ui.shown = was_shown, ui.setup_open = was_setup, ui.screen = was_screen;
+    o.tab = was_tab, g_setup_page = was_page;
+    str_set(o.find, was_find);
+    g_app.config = was;
+    g_app.paths = was_paths;
+    recorder_config_changed();
+    remove_tree(root);
+}
+
 TEST(test_hotkeys)
 {
     HotkeyKeys k;

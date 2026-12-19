@@ -147,6 +147,27 @@ static void setup_key_listen_end()
     g_setup_key_hover_show = false;
 }
 
+// Whether what waits for a hotkey's new keys is on show: Welcome's clip key, or Options with its hotkeys.
+static bool capture_on_show()
+{
+    const Ui &ui = g_app.ui;
+    if (!ui.shown || IsIconic(ui.hwnd)) return false;
+    if (ui.setup_open) return g_setup_key_listen && g_setup_page == SETUP_WELCOME;
+    return ui.screen == SCREEN_OPTIONS && (g_app.options.tab == OPT_HOTKEYS || g_app.options.find[0]);
+}
+
+// Every hotkey is off while one's new keys are waited for (capture_start), so the wait ends as Esc ends it once
+// nobody can see it: the window closed, hidden or minimised, or another page shown. Main thread, once a second, as a
+// window not on show draws nothing; `left` is the window closing or losing the focus, when it ends at once.
+static void capture_watch(bool left)
+{
+    if (!g_app.options.capture_slot || (!left && capture_on_show())) return;
+    log_line("options: the wait for a hotkey's keys ended: %s", left ? "the window was left" : "it isn't on show");
+    capture_end(true);
+    g_setup_key_listen = false;
+    g_setup_key_hover_show = false;
+}
+
 static bool update_may_check(const Config &c); // update.cpp
 
 // What goes online by itself starts: game lookups, the game list and art, and the update check, each if its switch is
