@@ -3130,7 +3130,7 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
         }
     };
 
-    fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\">\n<sequence id=\"sequence-1\">\n<name>", f);
+    fputs(PROJECT_XML_HEAD, f);
     xml_text(f, item.name);
     fprintf(f, "</name>\n<duration>%lld</duration>", s.seq_len);
     if (!s.adv && e.piece_count) fprintf(f, "<in>0</in><out>%lld</out>", s.seq_len); // a Simple trim: its In and Out
@@ -3414,7 +3414,7 @@ static bool edit_export_otio(const LibItem &item, const Path &path, const EditRe
         fputs("]}", f);
     };
 
-    fputs("{\"OTIO_SCHEMA\": \"Timeline.1\", \"name\": ", f);
+    fputs(PROJECT_OTIO_HEAD, f);
     json_text(f, stem);
     fputs(", \"metadata\": {}, \"global_start_time\": ", f);
     rt(0);

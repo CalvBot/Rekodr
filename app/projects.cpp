@@ -55,6 +55,30 @@ static char *project_text_moved(const char *text, const char *from, const char *
     return out;
 }
 
+// How Rekodr's exports begin (editor.cpp writes them): its own are told from another program's files by it
+static const char PROJECT_XML_HEAD[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n"
+                                       "<xmeml version=\"5\">\n<sequence id=\"sequence-1\">\n<name>";
+static const char PROJECT_OTIO_HEAD[] = "{\"OTIO_SCHEMA\": \"Timeline.1\", \"name\": ";
+
+// Whether `dir`, a subfolder of Projects called `name`, holds an export Rekodr wrote: a file named after the folder
+// (project_export_path) that begins as Rekodr's do
+static bool project_dir_ours(const Path &dir, const wchar_t *name)
+{
+    const struct { const wchar_t *ext; const char *head; } kinds[] = {{L".xml", PROJECT_XML_HEAD},
+                                                                      {L".otio", PROJECT_OTIO_HEAD}};
+    for (const auto &k : kinds) {
+        wchar_t file[MAX_PATH];
+        if (_snwprintf_s(file, _TRUNCATE, L"%s%s", name, k.ext) < 0) continue;
+        FILE *f = _wfopen(path_join(dir, file).s, L"rb");
+        if (!f) continue;
+        char head[256];
+        size_t want = strlen(k.head), n = fread(head, 1, want, f);
+        fclose(f);
+        if (n == want && !memcmp(head, k.head, want)) return true;
+    }
+    return false;
+}
+
 // Whether the export `file` points at the footage `media` (UTF-8)
 static bool project_file_uses(const Path &file, const char *media)
 {
@@ -187,14 +211,16 @@ static i32 projects_media_moved(const Path &from, const Path &to)
     return rewritten;
 }
 
-// Moves the Projects folder's subfolders from `from` to `to` (Options). Their exports keep their footage paths.
-// Returns how many couldn't be moved; those stay where they were.
+// Moves the Projects folder's subfolders that hold Rekodr's exports from `from` to `to` (Options). The exports keep
+// their footage paths. Every other folder and file in `from` is the player's own and stays: any folder can be picked
+// as the Projects folder. Returns how many couldn't be moved; those stay where they were.
 static i32 projects_move(const Path &from, const Path &to)
 {
     if (!_wcsicmp(from.s, to.s)) return 0;
     i32 left = 0;
     SHCreateDirectoryExW(0, to.s, 0);
     project_dirs(from, [&](const Path &dir, const wchar_t *name) {
+        if (!project_dir_ours(dir, name)) return;
         Path dst = path_join(to, name);
         if (path_exists(dst.s)) {
             left++;

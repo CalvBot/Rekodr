@@ -132,7 +132,8 @@ TEST(test_media_url)
 }
 
 // Exports go to Projects\<video name>, one folder per video; a move of the footage rewrites every export's path to it
-// in all three forms and renames its folder; moving the Projects folder takes its subfolders along unchanged
+// in all three forms and renames its folder; moving the Projects folder takes the subfolders with Rekodr's exports along
+// unchanged and leaves the player's own
 TEST(test_projects)
 {
     wchar_t temp[MAX_PATH];
@@ -150,13 +151,14 @@ TEST(test_projects)
     Path xml, fcpxml, otio, again, second;
     T(project_export_path(item, media, L".xml", &xml));
     T(!wcscmp(xml.s, path_join(root, L"Projects\\a b&c\x00e9\\a b&c\x00e9.xml").s));
-    snprintf(text, sizeof text, "<file><pathurl>%s</pathurl></file><pathurl>%s.bak</pathurl>", url[0], url[0]);
+    snprintf(text, sizeof text, "%s</name><file><pathurl>%s</pathurl></file><pathurl>%s.bak</pathurl>", PROJECT_XML_HEAD,
+             url[0], url[0]);
     T(write_whole_file(xml.s, text));
     T(project_export_path(item, media, L".fcpxml", &fcpxml));
     snprintf(text, sizeof text, "<media-rep kind=\"original-media\" src=\"%s\"/>", url[1]);
     T(write_whole_file(fcpxml.s, text));
     T(project_export_path(item, media, L".otio", &otio));
-    snprintf(text, sizeof text, "{\"target_url\": \"%s\"}", url[2]);
+    snprintf(text, sizeof text, "%s\"\", \"target_url\": \"%s\"}", PROJECT_OTIO_HEAD, url[2]);
     T(write_whole_file(otio.s, text));
     // The same video's next export goes to its folder; another video of the same name gets one of its own
     T(project_export_path(item, media, L".xml", &again) && !wcscmp(again.s, xml.s));
@@ -165,8 +167,8 @@ TEST(test_projects)
     char o8[MAX_PATH * 3], ourl[MAX_PATH * 9];
     wide_to_utf8(other.s, o8, sizeof o8);
     media_url(o8, MU_FCP7, ourl, sizeof ourl);
-    char second_text[MAX_PATH * 9 + 32];
-    snprintf(second_text, sizeof second_text, "<pathurl>%s</pathurl>", ourl);
+    char second_text[MAX_PATH * 9 + 256];
+    snprintf(second_text, sizeof second_text, "%s</name><pathurl>%s</pathurl>", PROJECT_XML_HEAD, ourl);
     T(write_whole_file(second.s, second_text));
     // A rename: all three point at the new name, in a folder of the new name; the .bak and the other video don't move
     Path renamed = path_join(root, L"Clips\\2026\\Clutch.mp4");
@@ -203,9 +205,23 @@ TEST(test_projects)
     moved = project_text_moved("\"file:///C:/x.mp4\"", "C:\\x.mp4", "C:\\a b.mp4", MU_OTIO);
     T(moved && !strcmp(moved, "\"file:///C:/a b.mp4\""));
     free(moved);
-    // Moving the Projects folder: the subfolders go, the exports in them unchanged
-    Path moved_to = path_join(root, L"Elsewhere");
-    T(projects_move(g_app.config.projects_dir, moved_to) == 0);
+    // Moving the Projects folder: the subfolders with Rekodr's exports go, the exports in them unchanged. The player's
+    // own stay whole: one with no export, one with another program's, one that only has a copy of Rekodr's in it
+    Path was_root = g_app.config.projects_dir, moved_to = path_join(root, L"Elsewhere");
+    Path film = path_join(was_root, L"Film"), cut = path_join(was_root, L"Cut"), copy = path_join(was_root, L"Work");
+    Path deep = path_join(film, L"Takes"), own[] = {path_join(deep, L"one.txt"), path_join(cut, L"Cut.xml"),
+                                                    path_join(copy, L"Clutch.otio"), path_join(was_root, L"notes.txt")};
+    SHCreateDirectoryExW(0, deep.s, 0), CreateDirectoryW(cut.s, 0), CreateDirectoryW(copy.s, 0);
+    T(write_whole_file(own[0].s, "a take") && write_whole_file(own[3].s, "notes"));
+    T(write_whole_file(own[1].s, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"4\">\n"));
+    T(CopyFileW(path_join(dir, L"Clutch.otio").s, own[2].s, TRUE));
+    T(projects_move(was_root, moved_to) == 0);
+    for (const Path &p : own) T(path_is_file(p.s));
+    const Path stay[] = {deep, film, cut, copy}; // the deepest first
+    for (const Path &p : stay) T(!path_exists(path_join(moved_to, wcsrchr(p.s, L'\\') + 1).s));
+    for (const Path &p : own) DeleteFileW(p.s);
+    for (const Path &p : stay) RemoveDirectoryW(p.s);
+    T(RemoveDirectoryW(was_root.s)); // nothing of Rekodr's was left in it
     T(path_exists(path_join(moved_to, L"Clutch\\Clutch.otio").s) &&
       path_exists(path_join(moved_to, L"a b&c\x00e9 (2)\\a b&c\x00e9 (2).xml").s) &&
       !path_exists(g_app.config.projects_dir.s));
