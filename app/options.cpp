@@ -7241,6 +7241,7 @@ static void opt_reset_popup()
         {ICON_SLIDERS, "Settings", "Options, clip key, app list"},
         {ICON_LINK, "Sign-ins", "Cloudflare and the service key"},
         {ICON_REFRESH, "Caches", "Game art and thumbnails"},
+        {ICON_SERVER, "Your add-ons", "Plugins and added upload servers"},
     };
     static const Row KEPT[] = {
         {ICON_VIDEO, "Clips", "With names, games and markers"},
