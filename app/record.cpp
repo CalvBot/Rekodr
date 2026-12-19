@@ -223,6 +223,7 @@ struct RecRole {
     bool    detecting;    // detect_thread was started
     bool    main_seen;    // main has connected at least once
     bool    main_up;      // main is connected
+    volatile LONG main_pid; // its process, 0 while none is connected
     volatile LONG step;   // the step-down main says (SUP_STEP_*), 0 = as set
     volatile LONG keys_off;           // main said "keys 0": Options is taking a hotkey's keys
     volatile LONG told_keys, told_all; // the pipe's clients as main was last told, -1 = not yet
@@ -475,6 +476,7 @@ static DWORD WINAPI rr_pipe_thread(void *)
         HANDLE main_proc = GetNamedPipeClientProcessId(h, &main_pid)
                                ? OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, main_pid)
                                : 0;
+        InterlockedExchange(&g_rr.main_pid, (LONG)main_pid);
         log_line("recorder: main connected (pid %lu)", main_pid);
         static char line[40000];
         while (WaitForSingleObject(g_rr.stop, 0) != WAIT_OBJECT_0) {
@@ -482,6 +484,7 @@ static DWORD WINAPI rr_pipe_thread(void *)
             if (r < 0) break;
             if (r > 0) rr_command(line);
         }
+        InterlockedExchange(&g_rr.main_pid, 0);
         DisconnectNamedPipe(h);
         link_close(&g_rr.link);
         DWORD code = STILL_ACTIVE;
@@ -947,10 +950,25 @@ static void rr_run(const char *command, const char *from, i64 at_us)
     g_asked_us = 0;
 }
 
-// The action of a hotkey pressed at at_us: "timeline" from a game is the quick save.
+// Windows' own, but for a test
+static decltype(&AllowSetForegroundWindow) g_front_give = AllowSetForegroundWindow;
+
+// The action of a hotkey pressed at at_us: "timeline" from a game is the quick save. Windows lets only the program that
+// got the key press come to the front, which is the recorder, so it hands that to main for an action that opens main's
+// window.
 static void rr_hotkey_run(const char *action, i64 at_us)
 {
-    if (action) rr_run(!strcmp(action, "timeline") ? "quick" : action, "hotkey", at_us);
+    if (!action) return;
+    if (!strcmp(action, "timeline")) action = "quick";
+    size_t n = strcspn(action, " ");
+    static const char *const OPENS[] = {"open", "quick", "options", "edit"};
+    for (const char *opens : OPENS) {
+        if (strlen(opens) != n || strncmp(action, opens, n)) continue;
+        DWORD pid = (DWORD)g_rr.main_pid; // 0 when main has gone
+        if (g_rr.main_up && pid && !g_front_give(pid))
+            log_line("hotkeys: Windows won't let \"%s\" come to the front (error %lu)", action, GetLastError());
+    }
+    rr_run(action, "hotkey", at_us);
 }
 
 // A command on the recorder's queue: a pipe client's ("<client>\t<command>") or main's command line's.

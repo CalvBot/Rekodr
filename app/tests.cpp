@@ -25794,12 +25794,32 @@ TEST(test_recorder_commands)
     str_set(g_app.config.hotkeys[2].keys.s, "Alt+F9");
     str_set(g_app.config.hotkeys[2].action.s, "timeline");
 
-    // Main up: a tap, the timeline key and a client's command go to main as they are
+    // Main up: a tap, the timeline key and a client's command go to main as they are. Only a hotkey that opens main's
+    // window hands main the right to come to the front, and to main alone
+    static DWORD given[8];
+    static i32 given_count;
+    given_count = 0;
+    g_front_give = [](DWORD pid) -> BOOL {
+        if (given_count < 8) given[given_count++] = pid;
+        return TRUE;
+    };
+    g_rr.main_pid = 4321;
     g_rr.main_up = true;
     rr_wndproc_body(hwnd, WM_HOTKEY, 1, 0);
     T(!strcmp(told(), " hotkey\tsave 20s\n") && at > 0 && at <= now_us());
+    T(given_count == 0);
     rr_wndproc_body(hwnd, WM_HOTKEY, 3, 0);
     T(!strcmp(told(), " hotkey\tquick\n"));
+    T(given_count == 1 && given[0] == 4321);
+    for (const char *action : {"open", "options", "edit C:\\a.mp4"}) {
+        given_count = 0;
+        rr_hotkey_run(action, 0);
+        T(given_count == 1 && given[0] == 4321);
+    }
+    given_count = 0;
+    for (const char *action : {"toggle", "pause", "resume", "opened"}) rr_hotkey_run(action, 0);
+    T(given_count == 0);
+    heard(far_end[0], text, sizeof text);
     // With Ctrl and Shift on top it is the same hotkey; a key only tried for (hotkeys_retry) runs nothing
     rr_wndproc_body(hwnd, WM_HOTKEY, 3 * HOTKEY_MAX + 1, 0);
     T(!strcmp(told(), " hotkey\tsave 20s\n"));
@@ -25812,12 +25832,17 @@ TEST(test_recorder_commands)
     str_set(from_pipe.text, "streamdeck\topen");
     rr_command_event(from_pipe);
     T(!strcmp(told(), " pipe:streamdeck\topen\n") && at == 1700000000123456);
+    T(given_count == 0);
     Event from_line = {};
     from_line.kind = EV_COMMAND;
     from_line.a = CMD_FROM_MAIN_LINE;
     str_set(from_line.text, "save 10s");
     rr_command_event(from_line);
     T(!strcmp(told(), " command-line\tsave 10s\n") && at == 0);
+    str_set(from_line.text, "open");
+    rr_command_event(from_line);
+    T(!strcmp(told(), " command-line\topen\n"));
+    T(given_count == 0);
     // A key with a hold action waits for its timer; let go (its keys aren't down), it is a tap, of when it was pressed
     rr_wndproc_body(hwnd, WM_HOTKEY, 2, 0);
     T(!heard(far_end[0], text, sizeof text)[0]);
@@ -25834,6 +25859,14 @@ TEST(test_recorder_commands)
     T(!g_asked_us);
     rr_wndproc_body(hwnd, WM_HOTKEY, 3, 0);
     T(!heard(far_end[0], text, sizeof text)[0]);
+    T(given_count == 0); // main's pid is never 0 here, so the state alone stops it
+    g_rr.main_up = true;
+    g_rr.main_pid = 0; // main went, and the loop hasn't heard yet
+    rr_hotkey_run("open", 0);
+    T(given_count == 0);
+    heard(far_end[0], text, sizeof text);
+    g_rr.main_up = false;
+    g_front_give = AllowSetForegroundWindow;
 
     // Who is on the pipe: told once main is up, again only when it changes
     g_rr.told_keys = g_rr.told_all = -1;
