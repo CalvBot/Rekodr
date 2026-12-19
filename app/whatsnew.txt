@@ -57,6 +57,7 @@ Fixed games picked from a search losing their pictures after a restart
 Fixed new clips missing from a Library of more than 4,096
 Fixed long sessions failing to save
 Fixed very large buffers growing past their size limit
+Fixed clips that came out seconds too late when a slow drive held Rekodr up
 Fixed a slow quit
 Fixed a deleted clip's link that could still play, and deleting footage now says when a file couldn't be deleted
 Fixed shares that could send a clip without its cuts
