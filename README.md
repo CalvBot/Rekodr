@@ -14,8 +14,8 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
 ## What it does
 - **Hours of replay.** The buffer is kept on disk, so it holds hours, not minutes.
 - **Each app's sound on its own track.** Game, voice chat and music stay separate.
-- **Clips and sessions.** Alt+F6 saves the last 30 seconds as a clip. Each time you play a game, the whole session is kept to look
-  back through.
+- **Clips and sessions.** Alt+F6 saves the last 30 seconds as a clip. When you stop playing a game, Rekodr offers to
+  save the whole session to look back through.
 - **Editor.** Quick cuts, or an advanced editor with tracks. The original is never changed.
 - **Share.** A file sized to fit, a link on your own free Cloudflare account or a ShareX uploader, or the raw file
   straight from your PC with a PIN.
@@ -65,7 +65,7 @@ keys use the same commands.
 | `timeline` | Shows the timeline. |
 | `quick` | Shows the timeline with the last 30 s picked. |
 | `options` | Shows Options. |
-| `show <page>` | Shows a page: `clips`, `sessions`, `player`, `timeline`, `help`, or an Options tab (`apps`, `recording`, `hotkeys`, `integrations`, `auto-markers`, `general`). |
+| `show <page>` | Shows a page: `clips`, `sessions`, `player`, `timeline`, `help`, or an Options tab (`apps`, `recording`, `hotkeys`, `integrations`, `auto-markers`, `storage`, `general`). |
 | `edit <path>` | Opens a file in the editor. |
 | `open-in <name>` | Opens the editor's clip in another video editor, by the start of its name. |
 | `folder` | Opens this year's clips folder. |
@@ -88,13 +88,13 @@ small copies. It is safe to delete; **Options > Storage > Cache** clears it too,
 last hour. Rekodr empties only a cache folder it made itself.
 
 ## Privacy
-Rekodr sends only what its Privacy switches allow, and the setup asks about each one. [PRIVACY.md](PRIVACY.md) says
-what is sent, where, how long it is kept and how to turn it off.
+Rekodr sends by itself only what its Privacy switches allow, and the setup asks about the main ones.
+[PRIVACY.md](PRIVACY.md) says what is sent, where, how long it is kept and how to turn it off.
 
 ## Building
 You need Windows 10 or 11 (x64) and Visual Studio 2022 (Community or the Build Tools) with the C++ desktop
-workload and a Windows 11 SDK. Nothing else: Dear ImGui and Zstandard are in `app\vendor`, and the build fetches
-FFmpeg's libraries. From PowerShell 7:
+workload and a Windows 11 SDK, git and CMake. Dear ImGui and Zstandard are in `app\vendor`. The build fetches
+FFmpeg's libraries and DeepFilterNet, and fetches and builds libdatachannel and Mbed TLS. From PowerShell 7:
 ```
 app\build.ps1           # app\build\rekodr.exe
 app\build.ps1 debug     # debug build
@@ -104,6 +104,7 @@ With `REKODR_HOME` set to a folder, Rekodr runs as a separate copy that keeps ev
 `node streamdeck\pack.mjs` builds the Stream Deck plugin. [docs/SPEC.md](docs/SPEC.md) describes how Rekodr works.
 
 ## Licence
-Rekodr is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). FFmpeg's libraries
-(GPL), Dear ImGui (MIT), zstd (BSD), the Onest typeface (SIL OFL 1.1) and DeepFilterNet (MIT or Apache-2.0) come
-with their own licences, kept beside them.
+Rekodr is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). The parts it is built
+with have their own licences: FFmpeg's libraries (GPL), DeepFilterNet (MIT or Apache-2.0), libdatachannel and its
+libjuice (MPL 2.0), usrsctp (BSD) and plog (MIT), Mbed TLS (Apache-2.0 or GPL 2.0 or later), Dear ImGui (MIT),
+Zstandard (BSD) and the Onest typeface (SIL OFL 1.1).

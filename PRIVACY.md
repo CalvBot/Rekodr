@@ -69,7 +69,7 @@ Sharing by link with your own Cloudflare account (Options > Integrations > Stora
 - Signing in puts a bucket for your clips and a Worker named rekodr on the account. The Worker is code from Rekodr that shows your clip pages. Rekodr deploys it with the key it makes at sign-in and keeps it up to date.
 - Rekodr reads the account's storage, request and charge counts and its Workers plan from Cloudflare, to keep your sharing inside the free tier and stop links if a charge appears.
 - Rekodr asks its service for the newest clip page code 2 minutes after start and every 4 hours. With "Clip page updates" on Automatic it installs it; on Only with app updates it shows a notice when there is a fix. Either way it installs only code whose Rekodr signature checks out. The request says nothing about your account. With the service off, nothing is asked.
-- Your bucket, its key and these counts go only between your PC and Cloudflare.
+- Your bucket, its keys and these counts stay between your PC, that Worker and Cloudflare. The one exception is the report about a charge or a stop under "Send usage stats" above, which has the counts but never the bucket or its keys.
 
 ## Only when you ask
 
