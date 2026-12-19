@@ -26,7 +26,7 @@ static const char *CODECS[CODEC_COUNT] = {"h264", "hevc", "av1"};
 
 // Event.a for EV_RECORDER
 enum RecEvent : i64 {
-    REC_DETECTED = 1, // b: vendor bits per codec, codec i in byte i
+    REC_DETECTED = 1, // b: vendor bits per codec, codec i in byte i, and REC_DETECTED_CPU_ONLY
     REC_STARTED,      // b: vendor, + 0x100 when an encoder gave way; text: "<encoder>|<run>|<wgc or dxgi>|<the
                       // monitor's GPU, plus 1 when not the first, else 0>|<the encoder setting>"
     REC_STOPPED,      // the capture ended
@@ -43,6 +43,9 @@ enum RecEvent : i64 {
     REC_STEPDOWN,     // main's own: the recorder kept dying, so it records with safer settings; text: which
     REC_KEYS,         // main's own, from the recorder's "refused": the hotkeys whose keys another program has
 };
+
+// Only the CPU encoder was tested, as the recorder was on the last step-down (rec_cpu_only)
+static const i64 REC_DETECTED_CPU_ONLY = 1ll << 32;
 
 // Whether a REC_BUFFER's text is about `dir`. A pass over the buffer takes a while, so one can report the folder that
 // was the buffer when it began.
@@ -906,7 +909,7 @@ static DWORD WINAPI detect_thread(void *)
         SetEvent(g_rec.wake);
         i64 packed = 0;
         for (i32 c = 0; c < CODEC_COUNT; c++) packed |= (i64)works[c] << (8 * c);
-        rec_post(REC_DETECTED, packed, summary);
+        rec_post(REC_DETECTED, packed | (cpu_only ? REC_DETECTED_CPU_ONLY : 0), summary);
 
         if (cpu_only) {
             while (rec_cpu_only())

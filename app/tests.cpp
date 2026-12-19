@@ -24877,7 +24877,7 @@ TEST(test_development_asked)
 // a test picture, nothing on screen captured. This process is main: it starts tests.exe as the recorder, kills it in
 // the middle of a segment, and checks that the next one records within 3 s, that gaps.tsv has the gap and that a
 // save across the kill decodes to its end. The sound's side waits for the audio to move into the recorder.
-// Three deaths of the recorder within 2 minutes step the recording down a level; a settings change ends it. Main
+// Three deaths of the recorder in a row step the recording down a level; a settings change ends it. Main
 // shows the step-down and a capture fallback by the capture setting until then (the toast, once a run, is left out).
 TEST(test_recorder_stepdown)
 {
@@ -24922,35 +24922,25 @@ TEST(test_recorder_stepdown)
     T(g_sup.stepdown == 0 && stepped().capture == CAPTURE_AUTO && !r.stepdown.s[0]);
     while (event_take(&e)) {}
 
-    // The same with the time between the deaths: the recorder dies `lived` ms after each start, and the next one
-    // starts after the wait sup_died gave. It gets to the CPU encoder, and from there the waits grow to the longest.
-    static u64 tick;
-    g_sup_tick = []() -> ULONGLONG { return tick; };
-    static const u64 lives[] = {300, 5000, 20000, 50000};
+    // A recorder that keeps dying `lived` ms after its start gets to the CPU encoder, also when three such deaths are
+    // further apart than SUP_CALM_MS. From there the waits grow to the longest.
+    static const u64 lives[] = {300, 5000, 50000, 60000, 100000, SUP_CALM_MS - 1};
     for (u64 lived : lives) {
         g_sup = {};
-        tick = 1000000;
         static const u32 want[] = {1000, 5000, 1000, 1000, 5000, 1000, 1000, 5000, 1000, // the three steps
                                    1000, 5000, 30000, 120000, 120000, 120000};
         for (i32 i = 0; i < COUNT(want); i++) {
-            tick += lived;
             u32 wait = sup_died("ended", lived);
             T(wait == want[i]);
             T(g_sup.stepdown == (i < 8 ? (i + 1) / 3 : SUP_STEP_CPU));
             T(rec_cpu_only() == (i >= 8));
-            if (i <= 11) T(sup_last_step() == (i == 11)); // the trial after an update goes back then
-            tick += wait;
+            T(sup_last_step() == (i >= 11)); // the trial after an update goes back then
         }
         while (event_take(&e)) {}
     }
-    // Deaths further apart are no reason to step down
+    // Deaths after a calm run are no reason to step down
     g_sup = {};
-    for (i32 i = 0; i < 9; i++) {
-        tick += SUP_CALM_MS;
-        T(sup_died("ended", SUP_CALM_MS) == 1000 && !g_sup.stepdown);
-        tick += 1000;
-    }
-    g_sup_tick = GetTickCount64;
+    for (i32 i = 0; i < 9; i++) T(sup_died("ended", SUP_CALM_MS) == 1000 && !g_sup.stepdown);
     while (event_take(&e)) {}
 
     // The last step: H.264 for AV1, the webcam on the CPU too, and what its detection found isn't kept for later ones
@@ -24962,10 +24952,16 @@ TEST(test_recorder_stepdown)
     bool was_known = r.encoders_known, was_detected = g_rec.detected;
     u8 was_ok[CODEC_COUNT];
     memcpy(was_ok, r.encoders_ok, sizeof was_ok);
-    e = {EV_RECORDER, REC_DETECTED, 1 << VENDOR_CPU, ""};
-    recorder_on_event(e);
-    T(!g_rec.detected && r.encoders_ok[0] == 1 << VENDOR_CPU);
-    g_sup.stepdown = 0;
+    // also by a main started since, which doesn't know of the step-down
+    static const LONG steps[] = {SUP_STEP_CPU, 0};
+    for (LONG step : steps) {
+        g_sup.stepdown = step;
+        g_rec.detected = true;
+        e = {EV_RECORDER, REC_DETECTED, 1 << VENDOR_CPU | REC_DETECTED_CPU_ONLY, ""};
+        recorder_on_event(e);
+        T(!g_rec.detected && r.encoders_ok[0] == 1 << VENDOR_CPU && !r.encoders_ok[1]);
+    }
+    e.b = 1 << VENDOR_CPU; // every encoder tested, on a PC with no other
     recorder_on_event(e);
     T(g_rec.detected);
     r.encoders_known = was_known, g_rec.detected = was_detected;
@@ -26007,7 +26003,7 @@ TEST(test_recorder_waits_for_settings)
         return done();
     };
     T(until(30000, [] { return spawned >= 2; }));
-    T(!g_sup.stepdown && !g_sup.in_a_row && !g_sup.deaths[COUNT(g_sup.deaths) - 1]);
+    T(!g_sup.stepdown && !g_sup.in_a_row);
     T(!path_exists(path_join(mine, L"video").s) && !path_exists(elsewhere.s));
     CloseHandle(held);
     T(until(30000, [] { return g_sup.recording; }));

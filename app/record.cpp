@@ -36,7 +36,7 @@
 //   as after the PC slept, the recorder gets a fresh 5 s (sup_silent). Before ending one it writes a dump of it
 //   (record-hang-*.dmp), and a recorder whose count stands still for 3 s logs where its recorder thread is.
 // - A recorder that died or hung is started again after 1 s, then 5 s, 30 s and 2 min while it keeps dying; one
-//   that ran for 2 minutes starts the count over. Three deaths within 2 minutes step the recording down a level
+//   that ran for 2 minutes starts the count over. Three deaths in a row step the recording down a level
 //   (Windows Graphics Capture -> Desktop Duplication -> the other GPU encoder -> the CPU encoder at 720p at most),
 //   with one toast, until the recording settings change or Rekodr starts again. Each step starts the waits over. On
 //   the last one the recorder tests no GPU encoder at its start either, and the waits go on up to the longest.
@@ -55,6 +55,7 @@ static const u32 SUP_WRITING_MS = 60000; // or this long, while its video is sti
 static const u32 SUP_LATE_MS = 2000;     // main's look at it, every 250 ms, that late was held up itself, as by sleep
 static const i32 SUP_LATE_LOOKS = 3;     // how many late looks give a recorder without a beat fresh time
 static const u64 SUP_CALM_MS = 120000;  // a recorder that ran this long starts the backoff over
+static const i32 SUP_STEP_DEATHS = 3;    // this many deaths in a row step the recording down
 static const u32 REC_SETTINGS_WAIT_MS = 5000; // how long a starting recorder tries to read settings.txt
 enum { REC_NO_SETTINGS = 40 };                // the exit code of one that couldn't
 static const u32 SUP_BACKOFF_MS[] = {1000, 5000, 30000, 120000};
@@ -1160,8 +1161,7 @@ struct Supervisor {
     bool     test_source;   // start it with --test-source (tests)
     volatile LONG stepdown; // SUP_STEP_*, 0 = as set
     bool     told_fallback; // the toast for a step-down or a fallback was shown (once a run)
-    u64      deaths[3];     // GetTickCount64 of the latest deaths, for the step-down
-    i32      in_a_row;      // deaths without a calm run between them, for the backoff
+    i32      in_a_row;      // deaths without a calm run between them, for the backoff and the step-down
     i64      gap_from_us;   // a recorder died while recording: video stops here, until a newer run records
     char     gap_after[64]; // the newest run when it died; the gap ends at the first frame of a run after it
     char     gap_why[64];
@@ -1172,7 +1172,6 @@ struct Supervisor {
     void (*spawned)();           // tests: called just after a recorder is started
 };
 static Supervisor g_sup;
-static decltype(&GetTickCount64) g_sup_tick = GetTickCount64; // the deaths' times; a test sets its own
 
 // On the last step-down: as main told the recorder, and in main as it has counted
 static bool rec_cpu_only()
@@ -1669,8 +1668,8 @@ static bool sup_run_lively(const Path &buffer, const char *run)
 }
 
 // A recorder died (`why`): when footage was being written, the gap starts where the newest run's video ends. Returns
-// the wait before the next one starts, and steps the settings down after three deaths in 2 minutes. A step starts the
-// waits over: the longest is 2 minutes, and three deaths would never be that close again.
+// the wait before the next one starts, and steps the settings down after three deaths in a row, with no run of
+// SUP_CALM_MS between them. A step starts the waits and the count over.
 static u32 sup_died(const char *why, u64 lived)
 {
     // One that dies before a newer run has a frame leaves the gap where it began
@@ -1693,21 +1692,17 @@ static u32 sup_died(const char *why, u64 lived)
     char msg[160];
     snprintf(msg, sizeof msg, "the recorder %s: starting it again", why);
     sup_post(REC_ERROR, 0, msg);
-    u64 now = g_sup_tick();
     if (lived >= SUP_CALM_MS) g_sup.in_a_row = 0;
     u32 wait = SUP_BACKOFF_MS[g_sup.in_a_row < COUNT(SUP_BACKOFF_MS) ? g_sup.in_a_row : COUNT(SUP_BACKOFF_MS) - 1];
     g_sup.in_a_row++;
-    memmove(g_sup.deaths, g_sup.deaths + 1, sizeof g_sup.deaths - sizeof g_sup.deaths[0]);
-    g_sup.deaths[COUNT(g_sup.deaths) - 1] = now;
     LONG step = InterlockedCompareExchange(&g_sup.stepdown, 0, 0);
-    if (g_sup.deaths[0] && now - g_sup.deaths[0] < SUP_CALM_MS && step < SUP_STEP_CPU) {
+    if (g_sup.in_a_row >= SUP_STEP_DEATHS && step < SUP_STEP_CPU) {
         static const char *steps[] = {"the settings as set", "Desktop Duplication", "the other GPU encoder",
                                       "the CPU encoder"};
         InterlockedExchange(&g_sup.stepdown, ++step);
-        memset(g_sup.deaths, 0, sizeof g_sup.deaths);
         g_sup.in_a_row = 0;
         wait = SUP_BACKOFF_MS[0];
-        log_line("recorder: died 3 times in 2 minutes recording with %s: recording with %s until Rekodr restarts or "
+        log_line("recorder: died 3 times in a row recording with %s: recording with %s until Rekodr restarts or "
                  "the settings change", steps[step - 1], steps[step]);
         sup_post(REC_STEPDOWN, step, steps[step]);
     }
@@ -1715,10 +1710,10 @@ static u32 sup_died(const char *why, u64 lived)
     return wait;
 }
 
-// Whether it died three times in 2 minutes on the last step-down
+// Whether it died three times in a row on the last step-down
 static bool sup_last_step()
 {
-    return g_sup.stepdown >= SUP_STEP_CPU && g_sup.deaths[0] && g_sup_tick() - g_sup.deaths[0] < SUP_CALM_MS;
+    return g_sup.stepdown >= SUP_STEP_CPU && g_sup.in_a_row >= SUP_STEP_DEATHS;
 }
 
 // A recorder died with `code`, 0 when it hung: sup_died, and whether this version, on trial after an update, goes back
@@ -2000,7 +1995,7 @@ static bool recorder_pipe_out(const char *line)
 static void recorder_stepdown_reset()
 {
     if (InterlockedExchange(&g_sup.stepdown, 0)) log_line("recorder: recording settings changed: the step-down ends");
-    memset(g_sup.deaths, 0, sizeof g_sup.deaths);
+    g_sup.in_a_row = 0;
     g_app.recorder.stepdown.s[0] = 0;
 }
 
@@ -2023,7 +2018,7 @@ static void recorder_on_event(const Event &e)
         r.encoders_known = true;
         AcquireSRWLockExclusive(&g_rec.lock);
         for (i32 c = 0; c < CODEC_COUNT; c++) r.encoders_ok[c] = g_rec.works[c] = (u8)(e.b >> (8 * c));
-        g_rec.detected = !rec_cpu_only(); // the CPU's alone isn't kept: the next recorder looks again
+        g_rec.detected = !(e.b & REC_DETECTED_CPU_ONLY); // the CPU's alone isn't kept: the next recorder looks again
         ReleaseSRWLockExclusive(&g_rec.lock);
         break;
     case REC_STARTED: {
