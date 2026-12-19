@@ -31,6 +31,7 @@ Ctrl+Z in the Library brings back what you just deleted, with its name, notes an
 Rekodr opens where you left it, on the same monitor
 The editor, Library player and Timeline share their play keys and one volume
 Options: General first, a Storage page, Start with Windows and Reset all settings
+New clips and sessions have the month and day before the time in their names, and no year: change it in Options > Storage
 Getting help: copy a setup code or share your logs as a code, and every report has an ID to quote
 Crash reports are sent only if you turn them on
 Remove Rekodr from Cloudflare takes its bucket, clip pages and links off your account
