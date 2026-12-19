@@ -10967,8 +10967,8 @@ TEST(test_hotkey_capture_left)
     char was_find[sizeof o.find];
     str_set(was_find, o.find);
     // Never shown, but minimised as far as Windows says
-    HWND small = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED | WS_MINIMIZE, 0, 0, 10, 10, 0, 0, 0, 0);
-    T(small && IsIconic(small));
+    HWND minimised_wnd = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED | WS_MINIMIZE, 0, 0, 10, 10, 0, 0, 0, 0);
+    T(minimised_wnd && IsIconic(minimised_wnd));
 
     enum Way { CLOSED, MINIMISED, OTHER_SCREEN, OTHER_TAB, SETUP_OVER, SETUP_PAGE, SETUP_CLOSED, WAYS };
     for (i32 way = 0; way < WAYS; way++)
@@ -10994,7 +10994,7 @@ TEST(test_hotkey_capture_left)
             T(o.capture_slot == 1 + added && g_sup.keys_off && !g_capture_unfocused);
             switch (way) {
             case CLOSED: case SETUP_CLOSED: ui_wndproc(0, WM_CLOSE, 0, 0); break;
-            case MINIMISED: ui.hwnd = small; break;
+            case MINIMISED: ui.hwnd = minimised_wnd; break;
             case OTHER_SCREEN: ui.screen = SCREEN_LIBRARY; break;
             case OTHER_TAB: o.tab = OPT_GENERAL; break;
             case SETUP_OVER: ui.setup_open = true; break;
@@ -11019,7 +11019,7 @@ TEST(test_hotkey_capture_left)
     T(o.capture_slot == 1);
     o.capture_slot = 0;
 
-    DestroyWindow(small);
+    DestroyWindow(minimised_wnd);
     ui.hwnd = was_hwnd, ui.shown = was_shown, ui.setup_open = was_setup, ui.screen = was_screen;
     o.tab = was_tab, g_setup_page = was_page;
     str_set(o.find, was_find);

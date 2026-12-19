@@ -1471,8 +1471,8 @@ struct HeldShares {
 TEST(test_share_clip_card)
 {
     HeldShares h(L"card");
-    Path clip = h.file(L"clip.mp4", "one"), copy = h.file(L"copy.mp4", "a copy"), small = h.file(L"small.mp4", "two 2");
-    u64 card = lib_file_key_w(clip.s), other = lib_file_key_w(small.s);
+    Path clip = h.file(L"clip.mp4", "one"), copy = h.file(L"copy.mp4", "a copy"), small_copy = h.file(L"small.mp4", "two 2");
+    u64 card = lib_file_key_w(clip.s), other = lib_file_key_w(small_copy.s);
     T(card && other && card != other);
 
     // The clip's file shared: its link is on its way
@@ -1511,9 +1511,9 @@ TEST(test_share_clip_card)
     b.v.id = ++g_share.next_id, b.v.state = SHARE_UPLOADING;
     b.handed = true;
     b.r2 = g_r2.jobs[slot].id;
-    share_range_saved(b.v.id, small.s, h.m);
+    share_range_saved(b.v.id, small_copy.s, h.m);
     char path[MAX_PATH * 3];
-    wide_to_utf8(small.s, path, sizeof path);
+    wide_to_utf8(small_copy.s, path, sizeof path);
     T(s.lib_key == other && !strcmp(s.path, path) && g_r2.work[slot].lib_key == other && b.lib_key == other);
 
     // Each clip deleted takes its own link
