@@ -706,6 +706,7 @@ static void ui_set_scale(f32 scale)
 }
 
 static void ui_frame();
+static void development_end(const char *how); // setup.cpp
 
 // Windows sends the wheel and the mouse to the window under the pointer even when another window has the focus, but
 // Alt, Ctrl and Shift only to the focused one, so without this Alt+wheel over an unfocused Rekodr scrolls instead of
@@ -758,6 +759,7 @@ static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_CLOSE:
         DEV_LOG("window closed (hidden)");
+        if (!g_app.ui.setup_open) development_end("closed");
         g_app.timeline.quick = false;
         ShowWindow(hwnd, SW_HIDE);
         g_app.ui.shown = false;
@@ -3615,7 +3617,7 @@ static void ui_frame()
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::PopStyleVar(2);
     g_glass = !g_app.config.flat_look;
-    if (g_app.ui.setup_open) {
+    if (g_app.ui.setup_open || g_app.ui.development_open) {
         ui_art_texture(vp->WorkPos, ImVec2(vp->WorkPos.x + vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y));
         setup_window();
         help_window();

@@ -1633,6 +1633,38 @@ static void config_crashes_keep(bool on, const Paths &paths)
     if (!f || !file_new_done(f, file)) log_line("couldn't keep that crash reports are on (%d)", (int)GetLastError());
 }
 
+// Written once "Help development?" was answered or closed here, with the answer about usage stats. The settings of a
+// version that didn't ask come without it: nothing is sent then until the page was shown (development_due). 0.3.1
+// leaves the file alone, so it isn't asked again after a start of it, and a no holds when its settings are put back.
+static Path config_asked_path(const Paths &paths)
+{
+    return path_join(paths.config_dir, L"help-development.txt");
+}
+
+static void config_asked_read(Config *c, const Paths &paths)
+{
+    char *text = read_file(config_asked_path(paths).s, 0);
+    c->development_asked = text != 0;
+    if (text ? !strstr(text, "stats = on") : c->setup_done) c->send_stats = false;
+    if (!text && c->setup_done) c->send_crashes = false;
+    free(text);
+}
+
+static void config_asked_keep(const Config &c, const Paths &paths)
+{
+    if (!c.development_asked) return;
+    Path file = config_asked_path(paths);
+    const char *want = c.send_stats ? "stats = on\n" : "stats = off\n";
+    char *have = read_file(file.s, 0);
+    bool same = have && !strcmp(have, want);
+    free(have);
+    if (same) return;
+    FILE *f = file_new(file);
+    if (f) fputs(want, f);
+    if (!f || !file_new_done(f, file))
+        log_line("couldn't keep the answer to Help development (%d)", (int)GetLastError());
+}
+
 static bool config_load(Config *c, const Paths &paths)
 {
     config_defaults(c, paths);
@@ -1670,6 +1702,7 @@ static bool config_load(Config *c, const Paths &paths)
     fclose(f);
     old_settings_use(old, c);
     if (GetFileAttributesW(config_crashes_path(paths).s) == INVALID_FILE_ATTRIBUTES) c->send_crashes = false;
+    config_asked_read(c, paths);
     if (c->desktop_bitrate_mbps < 0) c->desktop_bitrate_mbps = c->bitrate_mbps;
     // An empty or relative cache folder would put the cache under a drive's root: the default instead
     if (!path_is_full(c->cache_dir)) c->cache_dir = cache_default_dir(paths.local_dir);
@@ -2004,6 +2037,7 @@ static void config_log_changes(const char *was, const char *now)
 static bool config_save(const Config &c, const Paths &paths)
 {
     config_crashes_keep(c.send_crashes, paths);
+    config_asked_keep(c, paths);
     Path tmp = paths.settings;
     wcscat_s(tmp.s, L".tmp");
     FILE *f = _wfopen(tmp.s, L"wb");

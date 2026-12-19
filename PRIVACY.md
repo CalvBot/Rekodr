@@ -52,6 +52,8 @@ How long it is kept: each report is added into totals per day (settings per week
 
 How to turn it off: No thanks on the setup's "Help development?" page, or Options > General > Privacy > "Send usage stats".
 
+After an update from a version that didn't ask, the window shows that page once. Until you answer it, no usage stats, crash, graphics or charge reports are sent; closing it without an answer counts as no.
+
 ## Send crash reports
 
 What is sent: after a crash or freeze, the next start sends where it stopped, the error code, how long Rekodr had run, its version, your Windows build and the log's last lines, without your folder names, window titles or links. Account ids are taken out too. A small memory dump of the moment goes with it: the call stacks, without the folders programs run from. At most one crash report a day.

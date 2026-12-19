@@ -399,6 +399,8 @@ struct Config {
     bool flat_look;    // plain flat surfaces: no art texture, grain or see-through panels (off)
     bool setup_done;   // the first-run setup was finished or skipped; false only on a first start. Nothing is
                        // recorded, and nothing goes online by itself, until it is
+    bool development_asked; // the setup's "Help development?" page was answered or closed here (config_asked_read);
+                       // until then, with the setup done, usage stats and crash reports are off. Not in settings.txt
     i32  setup_page;   // the setup's page it was left at, where it opens again while it isn't done (0)
     char seen_version[16]; // the newest version whose What's new the player has seen (Help > What's new)
     bool dev_log;      // the development log (dev mode, see base.h); only settings.txt sets it
@@ -514,6 +516,7 @@ struct Ui {
     bool   news_since;
     bool   privacy_open; // open the privacy policy (PRIVACY.md, built in)
     bool   setup_open; // the first-run setup (setup.cpp) covers the window
+    bool   development_open; // its "Help development?" page does, by itself: not answered yet (development_due)
     i32    frames_left; // frames still to draw after the last input or change (ImGui settles over a few)
     u32    animating;   // the players that move on their own, a bit per Player::id: keep drawing while any does
     i64    frame_due;   // now_us() when a playing video's next frame is due: draw then; 0 = none

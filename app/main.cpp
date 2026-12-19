@@ -1308,6 +1308,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         g_setup_page = ImClamp(g_app.config.setup_page, 0, (i32)SETUP_PAGES - 1);
         ui_show(SCREEN_LIBRARY);
     }
+    development_start();
     if (command[0]) run_command(command, "command line");
     live_start();
 

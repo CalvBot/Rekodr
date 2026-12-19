@@ -178,14 +178,43 @@ static void online_begin()
     if (update_may_check(g_app.config)) update_start();
 }
 
+// Whether "Help development?" is shown by itself at this start: the settings come from a version that didn't ask, and
+// there is something to ask about (a service to send to, and no Look up games online switched off, which holds
+// every report back). The window isn't opened for it, and recording goes on.
+static bool development_due(const Config &c, bool service)
+{
+    return c.setup_done && !c.development_asked && c.game_lookup && service;
+}
+
+// In a test copy only with REKODR_TEST_ASK=1, as its settings are made without the answer
+static void development_start()
+{
+    char v[8] = "";
+    if (is_test_copy() && (!GetEnvironmentVariableA("REKODR_TEST_ASK", v, sizeof v) || v[0] != '1')) return;
+    g_app.ui.development_open = development_due(g_app.config, g_gamedb.service[0] != 0);
+    if (g_app.ui.development_open) log_line("setup: asks about usage stats and crash reports; none are sent until then");
+}
+
+// The page goes for good, by Done or with the window closed (`how`). What wasn't answered stays off.
+static void development_end(const char *how)
+{
+    if (!g_app.ui.development_open) return;
+    Config &c = g_app.config;
+    g_app.ui.development_open = false;
+    c.development_asked = true;
+    options_apply(0);
+    log_line("setup: Help development %s: usage stats %s, crash reports %s", how, c.send_stats ? "on" : "off",
+             c.send_crashes ? "on" : "off");
+}
+
 static void setup_finish(const char *how)
 {
     Config &c = g_app.config;
     bool first = !c.setup_done;
     setup_key_listen_end();
-    c.setup_done = true;
+    c.setup_done = c.development_asked = true;
     c.setup_page = 0;
-    g_app.ui.setup_open = false;
+    g_app.ui.setup_open = g_app.ui.development_open = false;
     g_setup_page = SETUP_WELCOME;
     options_apply(0);
     if (first) {
@@ -919,10 +948,12 @@ static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pa
     static const char *const titles[] = {"Sure, send", "No thanks"};
     static const char *const subs[] = {0, 0};
     ImGui::BeginDisabled(!c.game_lookup);
-    i32 hit = setup_pair("stats", titles, subs, c.send_stats && c.game_lookup ? 0 : 1, x1 - x0, pair_h);
+    bool asking = c.setup_done && !c.development_asked; // neither answer is marked yet
+    i32 hit = setup_pair("stats", titles, subs, asking ? -1 : c.send_stats && c.game_lookup ? 0 : 1, x1 - x0, pair_h);
     ImGui::EndDisabled();
     if (hit >= 0) {
         c.send_stats = hit == 0;
+        c.development_asked = true;
         log_line("setup: usage stats %s", c.send_stats ? "on" : "off");
         options_apply(0);
     }
@@ -932,11 +963,12 @@ static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pa
     if (setup_toggle_row(dl, x0, x1, y, "Send crash reports", "##setupcrashes", &crashes,
                          "What failed after a crash. On some PCs also a graphics report.")) {
         c.send_crashes = crashes;
+        c.development_asked = true;
         log_line("setup: crash reports %s", c.send_crashes ? "on" : "off");
         options_apply(0);
     }
     ImGui::EndDisabled();
-    if (c.send_stats && c.game_lookup) return;
+    if (asking || (c.send_stats && c.game_lookup)) return;
     static ID3D11ShaderResourceView *beg;
     static i32 beg_w, beg_h;
     static bool tried;
@@ -1186,10 +1218,12 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 
 // The page, which scrolls when the window is too short for it, over a bar that stays at the window's foot: Back (from
 // the second page on), the page dots and Next (none on the last page, where a card is the way on).
+// With only development_open, its one page, with Done and no way to the others.
 static void setup_window()
 {
+    bool alone = !g_app.ui.setup_open;
     static bool drives_asked; // read now, so the footage page has them when it comes
-    if (!drives_asked) {
+    if (!drives_asked && !alone) {
         drives_asked = true;
         setup_drives_refresh();
     }
@@ -1210,7 +1244,7 @@ static void setup_window()
     const f32 PAIR_H = dp(68);
     f32 y = top.y + dp(28), bottom = y;
     if (g_setup_key_listen && g_setup_page != SETUP_WELCOME) setup_key_listen_end();
-    i32 page = g_setup_page, vtx0 = dl->VtxBuffer.Size;
+    i32 page = alone ? (i32)SETUP_DEVELOPMENT : g_setup_page, vtx0 = dl->VtxBuffer.Size;
     Config &cfg = g_app.config;
     if (!cfg.setup_done && cfg.setup_page != page) { // a setup closed part-way opens here at the next start
         cfg.setup_page = page;
@@ -1232,6 +1266,12 @@ static void setup_window()
     // The footer keeps the page column on every page, so Back and Next stay put while the pages change
     f32 bw = dp(120), by = floorf(ImGui::GetCursorScreenPos().y + dp(8));
     dl = ImGui::GetWindowDrawList();
+    if (alone) {
+        ImGui::SetCursorScreenPos(ImVec2(x1 - bw, by));
+        if (kit_button("Done##developmentdone", KIT_PRIMARY, ImVec2(bw, 0))) development_end("done");
+        ImGui::EndChild();
+        return;
+    }
     ImGui::SetCursorScreenPos(ImVec2(x0, by));
     if (page > 0 && kit_button("Back##setupback", KIT_SECONDARY, ImVec2(bw, 0))) {
         g_setup_page = page - 1;

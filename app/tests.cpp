@@ -23175,7 +23175,7 @@ TEST(test_crash_reports_asked)
         return fclose(f) == 0;
     };
     static Config c;
-    T(old_version(true) && config_load(&c, paths) && c.setup_done && c.send_stats && !c.send_crashes);
+    T(old_version(true) && config_load(&c, paths) && c.setup_done && !c.send_crashes);
     T(!gpu_report_allowed(c));
     // Off in the file too from the first save, for a 0.3.1 that starts after it
     T(config_save(c, paths) && !here(mark));
@@ -23185,7 +23185,7 @@ TEST(test_crash_reports_asked)
     T(config_load(&c, paths) && !c.send_crashes);
     T(old_version(true) && config_load(&c, paths) && !c.send_crashes); // an update undone, and updated again
     // Turned on
-    c.send_crashes = true;
+    c.send_crashes = c.development_asked = true;
     T(config_save(c, paths) && here(mark));
     T(config_load(&c, paths) && c.send_crashes);
     T(old_version(true) && config_load(&c, paths) && c.send_crashes);
@@ -23193,7 +23193,9 @@ TEST(test_crash_reports_asked)
     T(config_kept_write(c, paths));
     delete_file(paths.settings.s);
     delete_file(mark.s);
+    delete_file(config_asked_path(paths).s);
     config_first_run(&c, paths);
+    c.setup_done = c.development_asked = true; // its setup finished
     T(c.send_crashes && config_save(c, paths) && here(mark));
     T(config_load(&c, paths) && c.send_crashes);
     // Turned off, here or in 0.3.1
@@ -23201,7 +23203,69 @@ TEST(test_crash_reports_asked)
     T(config_save(c, paths) && !here(mark));
     T(old_version(true) && config_load(&c, paths) && !c.send_crashes);
     delete_file(paths.settings.s);
+    delete_file(config_asked_path(paths).s);
     T(RemoveDirectoryW(paths.config_dir.s));
+}
+
+// "Help development?" after an update from 0.3.1: usage stats and crash reports (the graphics and charge reports go by
+// them) are off until it's answered, closing it is a no, and an answer is asked for once.
+TEST(test_development_asked)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep_paths = g_app.paths;
+    Paths &paths = g_app.paths;
+    swprintf(paths.config_dir.s, MAX_PATH, L"%srekodr-tests-develop-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(paths.config_dir.s, 0);
+    paths.settings = path_join(paths.config_dir, L"settings.txt");
+    Path asked = config_asked_path(paths);
+    auto old_version = [&](bool done) { // settings.txt as 0.3.1 leaves it
+        FILE *f = _wfopen(paths.settings.s, L"wb");
+        if (!f) return false;
+        fprintf(f, "setup_done = %s\ngame_lookup = 1\nsend_stats = true\nsend_crashes = true\n",
+                done ? "true" : "false");
+        return fclose(f) == 0;
+    };
+    static Config c;
+    // Not asked: nothing on, however often it starts without an answer
+    for (i32 i = 0; i < 2; i++) {
+        T(old_version(true) && config_load(&c, paths) && !c.development_asked && !c.send_stats && !c.send_crashes);
+        T(development_due(c, true) && !development_due(c, false) && !gpu_report_allowed(c));
+        T(config_save(c, paths) && !path_exists(asked.s));
+        T(config_load(&c, paths) && development_due(c, true) && !c.send_stats && !c.send_crashes);
+    }
+    c.game_lookup = false;
+    T(!development_due(c, true)); // every report is held back already
+    // Answered: kept, and not asked again after 0.3.1 ran in between
+    c.game_lookup = c.development_asked = c.send_stats = true;
+    T(config_save(c, paths) && config_load(&c, paths) && c.send_stats && !c.send_crashes && !development_due(c, true));
+    T(old_version(true) && config_load(&c, paths) && c.send_stats && !c.send_crashes && !development_due(c, true));
+    c.send_stats = false;
+    T(config_save(c, paths));
+    // Its settings put back by a rollback
+    T(old_version(true) && config_load(&c, paths) && !c.send_stats && !development_due(c, true));
+    // The setup unfinished: its own page asks
+    delete_file(asked.s);
+    T(old_version(false) && config_load(&c, paths) && !development_due(c, true));
+
+    // The page itself: closed without an answer is a no for good, and one given before it stays
+    static Config keep;
+    keep = g_app.config;
+    bool setup = g_app.ui.setup_open, open = g_app.ui.development_open;
+    for (i32 yes = 0; yes < 2; yes++) {
+        delete_file(asked.s);
+        T(old_version(true) && config_load(&g_app.config, paths));
+        g_app.ui.setup_open = false, g_app.ui.development_open = true;
+        g_app.config.send_stats = yes != 0;
+        development_end("closed");
+        T(!g_app.ui.development_open && path_exists(asked.s));
+        T(config_load(&c, paths) && c.send_stats == (yes != 0) && !c.send_crashes && !development_due(c, true));
+    }
+    g_app.config = keep, g_app.ui.setup_open = setup, g_app.ui.development_open = open;
+    delete_file(paths.settings.s);
+    delete_file(asked.s);
+    T(RemoveDirectoryW(paths.config_dir.s));
+    g_app.paths = keep_paths;
 }
 
 // The update check reads GitHub's release JSON: the rekodr-setup.exe asset among others, and the signature in an

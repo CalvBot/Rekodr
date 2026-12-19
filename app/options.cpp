@@ -7395,12 +7395,14 @@ static void opt_general_privacy(Config &c)
     opt_wrap();
     if (opt_row_toggle("Send usage stats", "Once a day: version, Windows build, encoder, fps and height, counts of clips, saves, shares, links and slow-PC warnings, and per game the play time and clips. How it runs: your CPU, graphics card, RAM and monitors (models and sizes), load and lost frames while recording, start, save, share and upload times, crashes, and which features you use. Your settings when they change, at most weekly: values only, for folders, keys, hotkeys and anything you typed only whether you changed it. With sharing set up, if Cloudflare charges you or a limit stops sharing: one report with your clip pages' counters and a few scrubbed sharing log lines. No names, paths or files",
                        "##stats", &c.send_stats)) {
+        c.development_asked = true;
         log_line("options: usage stats %s", c.send_stats ? "on" : "off");
         options_apply(0);
     }
     opt_wrap();
     if (opt_row_toggle("Send crash reports", "After a crash or freeze, the next start sends where it stopped and the log's last lines, without your folder names, window titles or links. On a PC with more than one graphics card, or when a video encoder fails, also a graphics report: the cards, drivers, monitors, encoder and frame rate",
                        "##crashes", &c.send_crashes)) {
+        c.development_asked = true;
         log_line("options: crash reports %s", c.send_crashes ? "on" : "off");
         options_apply(0);
     }
