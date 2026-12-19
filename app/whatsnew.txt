@@ -23,11 +23,11 @@ Uploads go through your own clip pages, each PC with its own key, and several PC
 Editing a clip you shared on your clip pages updates its link, and the link stays the same
 Sharing keeps its own limits under Cloudflare's free tier, and stops if Cloudflare shows a new charge
 One Share button everywhere, its progress on the clip's own bar, and the page plays as soon as it's up
-Share raw file, off until you turn it on: a clip or session as it is, straight from your PC to another player, with a PIN
+Share raw file, off until you turn it on: the original of a clip or session, without your edits, straight from your PC to another player, with a PIN
 Open with another editor: it gets the original file, unrendered, and your edit too where the editor can import it
 Export an edit to Premiere or Resolve: Final Cut XML (FCP7) with zoom and volume, or OTIO with the cuts
 Saved clips carry their markers in a form Premiere reads
-Ctrl+Z in the Library brings back what you just deleted, with its name, notes and folders
+Ctrl+Z in the Library brings what you just deleted back from the Recycle Bin, with its name, notes and folders
 Rekodr opens where you left it, on the same monitor
 The editor, Library player and Timeline share their play keys and one volume
 Options: General first, a Storage page, Start with Windows and Reset all settings
@@ -41,8 +41,8 @@ Fixed clips lost when Rekodr closed while saving them
 Fixed clips without sound after the buffer folder changed or its drive came back
 Fixed new clips reading as a variable frame rate in video editors
 Fixed a click at the start of shared clips
-Fixed leftovers after a crash or a full disk, and nothing is recorded before setup is finished
-Fixed clip edits and notes lost when a drive is full
+Fixed most leftovers after a crash or a full disk, and nothing is recorded before setup is finished
+Fixed settings, markers, unsaved sessions, clip edits and notes lost when a drive is full or another program has their file open
 Fixed recording restarting when the screen locks
 Rekodr restarts itself if it loses the graphics card or stays frozen, as can happen after sleep
 Fixed games picked from a search losing their pictures after a restart
