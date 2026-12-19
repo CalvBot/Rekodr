@@ -40,6 +40,7 @@ Fixed clips lost when Rekodr closed while saving them
 Fixed saved clips reading as a variable frame rate in video editors
 Fixed a click at the start of shared clips
 Fixed leftovers after a crash or a full disk, and nothing is recorded before setup is finished
+Fixed clip edits and notes lost when a drive is full
 Fixed recording restarting when the screen locks
 Fixed Rekodr freezing after the PC wakes from sleep
 Fixed games picked from a search losing their pictures after a restart
