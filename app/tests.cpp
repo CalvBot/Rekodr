@@ -4354,6 +4354,27 @@ TEST(test_save_two_lanes)
     for (i32 i = 0; i < 2; i++) GetExitCodeThread(th[i], &right[i]), CloseHandle(th[i]);
     if (right[0] != 6 || right[1] != 6) printf("  two lanes: %lu and %lu of 6 copies right\n", right[0], right[1]);
     T(right[0] == 6 && right[1] == 6);
+    // A drive that can't take the finished file: the save fails, and no file by its name or half-written one is left
+    SaveWork *w = &g_save_work;
+    w->req.id = 920;
+    str_set(w->req.edit.stem, "refused");
+    char out[1024];
+    g_write_fail = [](const Path &) { return true; };
+    T(save_run(w, out, sizeof out) == SAVE_EV_FAILED && strstr(out, "couldn't take"));
+    g_write_fail = 0;
+    Path refused = path_join(path_join(root, L"out"), L"refused.mp4"), part = refused;
+    wcscat_s(part.s, L".part");
+    T(!path_exists(refused.s) && !path_exists(part.s));
+    w->req.id = 921;
+    T(save_run(w, out, sizeof out) == SAVE_EV_DONE && path_exists(refused.s));
+    // A file another program keeps open for reading only isn't given up for it
+    u32 keep_ms = g_save_name_ms;
+    g_save_name_ms = 150;
+    HANDLE open = CreateFileW(refused.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    T(open != INVALID_HANDLE_VALUE && save_to_drive(refused, 922));
+    CloseHandle(open);
+    g_save_name_ms = keep_ms;
+    T(save_to_drive(refused, 923));
     T(remove_tree(root));
 }
 

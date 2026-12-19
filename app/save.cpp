@@ -1030,6 +1030,34 @@ struct PartNote {
 
 static u32 g_save_name_ms = 5000; // how long a finished file's name is tried for (a test sets less)
 
+// Has Windows write all of the finished .part to its drive, so that a power cut can't leave the clip's name on a file
+// without what is in it. False with the error left for GetLastError when the drive says it couldn't. One that can't do
+// this at all (some network drives) counts as done, as does a file another program, such as a virus scanner, keeps open
+// for longer than g_save_name_ms: a finished clip isn't given up for it.
+static bool save_to_drive(const Path &part, u32 id)
+{
+    if (g_write_fail && g_write_fail(part)) return SetLastError(ERROR_DISK_FULL), false;
+    u64 t = GetTickCount64();
+    HANDLE h;
+    for (;; Sleep(50)) {
+        h = CreateFileW(part.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
+                        0, 0);
+        if (h != INVALID_HANDLE_VALUE) break;
+        DWORD e = GetLastError();
+        if (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION) return false;
+        if (GetTickCount64() - t < g_save_name_ms) continue;
+        log_line("save %u: another program has the file open (%d): not made sure that the drive has it", id, (int)e);
+        return true;
+    }
+    DWORD e = FlushFileBuffers(h) ? 0 : GetLastError();
+    CloseHandle(h);
+    if (e == ERROR_INVALID_FUNCTION || e == ERROR_NOT_SUPPORTED) e = 0;
+    log_line("save %u: %s the drive in %.2f s", id, e ? "couldn't be written to" : "written to",
+             (GetTickCount64() - t) / 1000.0);
+    SetLastError(e);
+    return !e;
+}
+
 // Gives a job's finished .part its name. Another program that has the file open, as a virus scanner does with a new
 // one, stops that for a moment, so it's tried again for g_save_name_ms. With `keep`, a file that still can't get it
 // is `whole` then: it stays, and gets it later when it's `listed`. False with the move's error left for GetLastError.
@@ -2248,6 +2276,11 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     i64 result;
     if (code == 0 && chapter_count && w->cfg.dev_xmp_markers)
         xmp_append(part_path, path_join(work, L"markers.xmp"), req.id);
+    // A copy to share can be made again, so it isn't waited for
+    if (code == 0 && !copy && !save_to_drive(part_path, req.id)) {
+        code = -3;
+        snprintf(out, out_cap, "the drive couldn't take the finished file (%d)", (int)GetLastError());
+    }
     // The clip's edit is in place before the clip has its name: the Library can list it the moment it does
     SavedEdit edit = {};
     if (code == 0 && req.kind == SAVE_CLIP && !req.source) edit = render_saved_clip(w->cfg, final_path, game_exe);
@@ -4257,6 +4290,13 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     }
     i64 result;
     if (code == 0 && chapter_count && w->cfg.dev_xmp_markers) xmp_append(part_path, xmp_file, req.id);
+    // What goes in the save folder (a Keep, small or not, and a render); a copy to share isn't waited for
+    size_t folder = wcslen(w->cfg.save_dir.s);
+    bool kept = folder && !_wcsnicmp(part_path.s, w->cfg.save_dir.s, folder) && part_path.s[folder] == L'\\';
+    if (code == 0 && kept && !save_to_drive(part_path, req.id)) {
+        code = -3;
+        snprintf(out, out_cap, "the drive couldn't take the finished file (%d)", (int)GetLastError());
+    }
     bool named = code == 0 && save_give_name(&noted, final_path, req.kind == SAVE_KEEP);
     DWORD move_err = GetLastError();
     if (named || (noted.whole && !path_exists(final_path.s))) { // one that gets its name later has its layers then
