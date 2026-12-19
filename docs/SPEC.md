@@ -296,8 +296,10 @@ video in the buffer's gaps.tsv. They talk over a named pipe and share the webcam
 mapping; footage stays in the buffer's files, which both read.
 Saves run FFmpeg's libraries inside main (`media.cpp`): one runner that demuxes, decodes, filters, encodes and
 muxes, with the video copy and the sound mix on threads of their own, so a save takes about as long as its video
-copy. The recorder captures the screen and encodes the sound with the same libraries; each role ties its children
-to itself with a job object, so they die with it. Keep, Share, a link's copy and a render run the same runner in an export worker,
+copy. A finished clip, session, Keep or render is written to its drive before it gets its name, which can take
+seconds on a hard disk. A copy to share isn't waited for. The recorder captures the screen and encodes the sound with the
+same libraries; each role ties its children to itself with a job object, so they die with it. Keep, Share, a link's
+copy and a render run the same runner in an export worker,
 `rekodr.exe export`: a short-lived child that reads its job on stdin, runs it below normal priority, one at a time,
 and passes progress back on its stdout pipe. Probes, thumbnails, timeline frames, waveforms, the mic test's filters
 and short copies run in one too, without waiting for the turn. Killing a worker fails only that export. An
