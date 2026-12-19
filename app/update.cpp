@@ -561,7 +561,9 @@ static bool update_trial_read(const Path &local, const char *version, i64 now, i
 // place, is set aside there for the next update. False when some couldn't be, or it crashed: the lists go back anyway.
 static bool update_aside(const Path &config, const Path &kept)
 {
-    return r2_shares_aside(path_join(config, L"shares.tsv"), path_join(kept, L"shares.tsv"), path_join(config, R2_ASIDE));
+    bool links = r2_shares_aside(path_join(config, L"shares.tsv"), path_join(kept, L"shares.tsv"),
+                                 path_join(config, R2_ASIDE));
+    return lib_lists_back(config, kept) && links;
 }
 
 static bool update_aside_safe(const Path &config, const Path &kept)
@@ -577,7 +579,7 @@ static bool update_aside_safe(const Path &config, const Path &kept)
 static bool update_kept_restore()
 {
     if (g_update_kept_n && !update_aside_safe(g_update_kept[0].from, g_update_kept[0].to))
-        log_line("update: links made since the update couldn't be set aside: they aren't listed after the next one");
+        log_line("update: links made or notes changed since the update may be lost at the next one: couldn't set them aside");
     i32 failed = 0;
     for (i32 i = 0; i < g_update_kept_n; i++)
         failed += update_copy(g_update_kept[i].to, g_update_kept[i].from, g_update_kept[i].pattern);

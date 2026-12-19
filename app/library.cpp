@@ -615,50 +615,135 @@ struct LibOldLine {
     u64   key;   // 0 = not a card's line (a folder's own, or one that can't be read): `a` is the whole line
     char *a, *b;
     bool  moved;
+    bool  taken; // the clips' files had it before the version before an update came back (lib_lists_back)
 };
 struct LibOldList {
     const wchar_t *file;
     char          *text; // read_file's, its lines cut; 0 when it isn't there
     LibOldLine    *lines;
     i32            count;
+    bool           back; // it has a .back file
 };
-static LibOldList g_old_lists[] = {{L"games.txt"}, {L"names.txt"}, {L"comments.txt"}, {L"tags.txt"}, {L"folders.txt"}};
+enum { OLD_GAMES, OLD_NAMES, OLD_COMMENTS, OLD_TAGS, OLD_FOLDERS, OLD_COUNT };
+static LibOldList g_old_lists[OLD_COUNT] = {{L"games.txt"}, {L"names.txt"}, {L"comments.txt"}, {L"tags.txt"}, {L"folders.txt"}};
 
-static void lib_old_lists_read()
+static void lib_old_list_read(LibOldList &l, const Path &file)
 {
-    for (LibOldList &l : g_old_lists) {
-        l.text = read_file(path_join(g_app.paths.config_dir, l.file).s, 0);
-        l.count = 0;
-        if (!l.text) continue;
-        i32 cap = 1;
-        for (const char *c = l.text; *c; c++) cap += *c == '\n';
-        l.lines = (LibOldLine *)calloc(cap, sizeof *l.lines);
-        for (char *line = l.text; line && *line;) {
-            char *end = strchr(line, '\n');
-            if (end) *end = 0;
-            for (char *e = line + strlen(line); e > line && e[-1] == '\r';) *--e = 0;
-            char *bar1 = strchr(line, '|'), *bar2 = bar1 ? strchr(bar1 + 1, '|') : 0;
-            // The key is the whole first field: a folder's own line ("folder | ...") starts with a hex letter too
-            unsigned long long key = 0;
-            int used = 0;
-            const char *text = line;
-            while (*text == ' ' || *text == '\t') text++;
-            const char *after = line;
-            if (bar2 && sscanf(line, "%llx%n", &key, &used) == 1)
-                for (after = line + used; *after == ' ' || *after == '\t';) after++;
-            if (bar2 && key && after == bar1) {
-                *bar1 = *bar2 = 0;
-                char *rest = bar2 + 1;
-                if (*rest == ' ') rest++; // a comment keeps its own spaces
-                l.lines[l.count++] = {key, trim(bar1 + 1), rest, false};
-            } else if (*text) l.lines[l.count++] = {0, line, 0, false};
-            line = end ? end + 1 : 0;
-        }
+    l.text = read_file(file.s, 0);
+    l.lines = 0, l.count = 0;
+    if (!l.text) return;
+    i32 cap = 1;
+    for (const char *c = l.text; *c; c++) cap += *c == '\n';
+    l.lines = (LibOldLine *)calloc(cap, sizeof *l.lines);
+    for (char *line = l.text; line && *line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        for (char *e = line + strlen(line); e > line && e[-1] == '\r';) *--e = 0;
+        char *bar1 = strchr(line, '|'), *bar2 = bar1 ? strchr(bar1 + 1, '|') : 0;
+        // The key is the whole first field: a folder's own line ("folder | ...") starts with a hex letter too
+        unsigned long long key = 0;
+        int used = 0;
+        const char *text = line;
+        while (*text == ' ' || *text == '\t') text++;
+        const char *after = line;
+        if (bar2 && sscanf(line, "%llx%n", &key, &used) == 1)
+            for (after = line + used; *after == ' ' || *after == '\t';) after++;
+        if (bar2 && key && after == bar1) {
+            *bar1 = *bar2 = 0;
+            char *rest = bar2 + 1;
+            if (*rest == ' ') rest++; // a comment keeps its own spaces
+            l.lines[l.count++] = {key, trim(bar1 + 1), rest};
+        } else if (*text) l.lines[l.count++] = {0, line};
+        line = end ? end + 1 : 0;
     }
 }
 
-// The notes of the card `it` still in the old lists, into its file `f`
-static void lib_old_lists_move(const LibItem &it, const Path &f, const char *base)
+static void lib_old_list_free(LibOldList &l)
+{
+    free(l.text), free(l.lines);
+    l.text = 0, l.lines = 0, l.count = 0;
+}
+
+// The note a card's line in list `li` holds. games and names: key | value | file; comments and tags: key | file |
+// value; folders: key | view | folder | file, made "clips | <folder>" in `folder`.
+static const char *lib_old_value(i32 li, const LibOldLine &x, char (&folder)[80])
+{
+    if (li == OLD_GAMES || li == OLD_NAMES) return x.a;
+    if (li != OLD_FOLDERS) return trim(x.b);
+    char name[64];
+    snprintf(name, sizeof name, "%s", x.b);
+    if (char *bar = strchr(name, '|')) *bar = 0;
+    snprintf(folder, sizeof folder, "%s | %s", x.a, trim(name));
+    return folder;
+}
+
+// Whether `l` holds the same note for the same card as `x`, whatever file name is beside it
+static bool lib_old_list_has(i32 li, const LibOldList &l, const LibOldLine &x)
+{
+    char f1[80], f2[80];
+    for (i32 i = 0; i < l.count; i++)
+        if (l.lines[i].key == x.key && !strcmp(lib_old_value(li, l.lines[i], f1), lib_old_value(li, x, f2))) return true;
+    return false;
+}
+
+static Path lib_old_back(const Path &config, const wchar_t *file)
+{
+    Path p = path_join(config, file);
+    wcscat_s(p.s, L".back");
+    return p;
+}
+
+// From going back to the version before an update, whose lists in `kept` are about to take the place of those in
+// `config`: the lines whose notes are in the clips' files by now are noted in <list>.back. The next update then leaves
+// them, as the notes may have changed there since, and takes only what the version before changed. Lines are compared,
+// not dates: that version writes a whole list again for each change. False when one couldn't be noted.
+static bool lib_lists_back(const Path &config, const Path &kept)
+{
+    bool ok = true;
+    for (i32 li = 0; li < OLD_COUNT; li++) {
+        const wchar_t *file = g_old_lists[li].file;
+        Path to = lib_old_back(config, file);
+        LibOldList old = {}, now = {}, back = {};
+        lib_old_list_read(old, path_join(kept, file));
+        lib_old_list_read(now, path_join(config, file));
+        lib_old_list_read(back, to);
+        i32 n = 0;
+        if (old.text && (now.text || !path_exists(path_join(config, file).s))) {
+            FILE *f = file_new(to);
+            for (i32 i = 0; f && i < old.count; i++) {
+                const LibOldLine &x = old.lines[i];
+                if (!x.key || (lib_old_list_has(li, now, x) && !lib_old_list_has(li, back, x))) continue;
+                fprintf(f, "%llx | %s | %s\r\n", (unsigned long long)x.key, x.a, x.b);
+                n++;
+            }
+            ok &= f && file_new_done(f, to);
+        }
+        if (!n && path_exists(to.s)) ok &= delete_file(to.s);
+        lib_old_list_free(old), lib_old_list_free(now), lib_old_list_free(back);
+    }
+    return ok;
+}
+
+static void lib_old_lists_read()
+{
+    for (i32 li = 0; li < OLD_COUNT; li++) {
+        LibOldList &l = g_old_lists[li], back = {};
+        Path file = path_join(g_app.paths.config_dir, l.file), noted = lib_old_back(g_app.paths.config_dir, l.file);
+        lib_old_list_read(l, file);
+        l.back = path_exists(noted.s);
+        if (!l.back) continue;
+        if (!path_exists(file.s)) {
+            delete_file(noted.s);
+            continue;
+        }
+        lib_old_list_read(back, noted);
+        for (i32 i = 0; i < l.count; i++) l.lines[i].taken = l.lines[i].key && lib_old_list_has(li, back, l.lines[i]);
+        lib_old_list_free(back);
+    }
+}
+
+// The notes of the card `it` still in the old lists, into its file `f`; `had`: the file was there before this scan
+static void lib_old_lists_move(const LibItem &it, const Path &f, const char *base, bool had)
 {
     static const char *const FIELDS[] = {"game", "name", "comment", "tags", "folder"};
     static char folder[CLIP_MAX_FOLDERS][80];
@@ -670,20 +755,27 @@ static void lib_old_lists_move(const LibItem &it, const Path &f, const char *bas
         for (i32 i = 0; i < l.count && n < COUNT(values); i++) {
             LibOldLine &x = l.lines[i];
             if (!x.key || x.key != it.key) continue;
+            if (x.taken && had) {
+                x.moved = true;
+                continue;
+            }
             lines[n] = i;
-            // games and names: key | value | file; comments and tags: key | file | value; folders: key | view |
-            // folder | file, kept as "clips | <folder>"
-            if (li == 4) {
-                char fname[64];
-                snprintf(fname, sizeof fname, "%s", x.b);
-                if (char *bar = strchr(fname, '|')) *bar = 0;
-                snprintf(folder[n], sizeof folder[n], "%s | %s", x.a, trim(fname));
-                values[n] = folder[n];
-                n++;
-            } else values[n++] = li < 2 ? x.a : trim(x.b);
+            values[n] = lib_old_value(li, x, folder[n]);
+            n++;
+        }
+        if (!n) continue;
+        i32 all = li == OLD_FOLDERS ? n : 1;
+        if (li == OLD_FOLDERS && l.back && had) { // the folders the clip has got since stay
+            static ClipNotes c;
+            clipfile_read(f, &c);
+            for (i32 k = 0; k < c.folder_count && all < COUNT(values); k++) {
+                bool in = false;
+                for (i32 v = 0; v < n; v++) in |= !strcmp(values[v], c.folders[k]);
+                if (!in) values[all++] = c.folders[k];
+            }
         }
         // A line stays in its old list until its clip's file has it: a write that fails leaves it for the next scan
-        if (n && clipfile_set(f, FIELDS[li], values, li == 4 ? n : 1, base))
+        if (clipfile_set(f, FIELDS[li], values, all, base))
             for (i32 k = 0; k < n; k++) l.lines[lines[k]].moved = true;
     }
 }
@@ -702,7 +794,9 @@ static void lib_old_lists_done(const Path &save_dir)
             if (!x.key && folders && !wcscmp(l.file, L"folders.txt")) x.moved = lib_has_line(folders, x.a);
             left += !x.moved, moved += x.moved;
         }
-        if (!left) delete_file(p.s);
+        if (!left) {
+            if (delete_file(p.s) && l.back) delete_file(lib_old_back(g_app.paths.config_dir, l.file).s);
+        }
         else if (moved)
             if (FILE *f = file_new(p)) {
                 for (i32 i = 0; i < l.count; i++) {
@@ -714,8 +808,7 @@ static void lib_old_lists_done(const Path &save_dir)
                 file_new_done(f, p);
             }
         if (moved) log_line("library: %d lines of %ls moved to the save folder's Data, %d left", moved, l.file, left);
-        free(l.text), free(l.lines);
-        l.text = 0, l.lines = 0, l.count = 0;
+        lib_old_list_free(l);
     }
     free(folders);
 }
@@ -875,7 +968,7 @@ static void lib_notes_scan(const Path &save_dir, LibItem *items, i32 n, LONG wri
         clipfile_base(it.key, media, it.probed ? &it.info : 0, base, sizeof base);
         clipfile_read(f, &c);
         // A clip deleted since the scan listed it has no file to make: its own is in the Recycle Bin, for Ctrl+Z
-        bool footage = path_exists(lib_item_path(it).s);
+        bool footage = path_exists(lib_item_path(it).s), back_again = false;
         if (!c.there && !it.dir && footage) {
             if (!g_lib_strays_read) lib_strays_read(data);
             for (i32 s = 0; s < g_lib_stray_count && !c.there; s++) {
@@ -891,10 +984,11 @@ static void lib_notes_scan(const Path &save_dir, LibItem *items, i32 n, LONG wri
             if (!c.there && recycle_restore(f.s, it.key)) {
                 lib_note_siblings_move(f, 0);
                 restored++;
+                back_again = true;
             }
             else if (!c.there && clipfile_make(f, base)) made++;
         }
-        if (footage) lib_old_lists_move(it, f, base);
+        if (footage) lib_old_lists_move(it, f, base, c.there || back_again);
         clipfile_read(f, &c);
         if (c.there && !c.match) { // an edit made before the notes were kept here: its match and media go in
             char line[32];

@@ -20009,6 +20009,101 @@ TEST(test_update_goes_back)
     install_delete_now(dir.s);
 }
 
+// Notes in the clips' files that changed before the version before an update came back aren't overwritten by its old
+// lists at the next update; what the player changed there is taken, though that version wrote the whole list again.
+TEST(test_update_notes_kept)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-notesback-%lu", temp, GetCurrentProcessId());
+    install_delete_now(dir.s);
+    Path config = path_join(dir, L"config"), local = path_join(dir, L"local"), save = path_join(dir, L"save");
+    static Paths keep_paths;
+    keep_paths = g_app.paths;
+    Path keep_save = g_app.config.save_dir;
+    g_app.paths.config_dir = config, g_app.paths.local_dir = local, g_app.config.save_dir = save;
+    Path data = save_data_dir(save);
+    const Path made[] = {config, local, data};
+    for (const Path &p : made) SHCreateDirectoryExW(0, p.s, 0);
+    static const wchar_t *const FILES[] = {L"games.txt", L"names.txt", L"comments.txt", L"tags.txt", L"folders.txt"};
+    auto lists = [&](const char *const (&text)[5]) {
+        for (i32 i = 0; i < 5; i++) put_file(path_join(config, FILES[i]), text[i]);
+    };
+    auto gone = [&](const wchar_t *ext) {
+        for (const wchar_t *f : FILES) {
+            Path p = path_join(config, f);
+            wcscat_s(p.s, ext);
+            if (path_exists(p.s)) return false;
+        }
+        return true;
+    };
+    static LibItem items[3];
+    static ClipNotes c;
+    for (i32 i = 0; i < 3; i++) {
+        items[i] = {};
+        snprintf(items[i].name, sizeof items[i].name, "%c", 'a' + i);
+        str_set(items[i].ext, ".mp4");
+        items[i].year = 2026, items[i].key = 0xa0 + i;
+        Path p = lib_item_path(items[i]), folder = p;
+        *wcsrchr(folder.s, L'\\') = 0;
+        SHCreateDirectoryExW(0, folder.s, 0);
+        put_file(p, "v");
+    }
+    auto scan = [&](i32 n) { lib_notes_scan(save, items, n, 0); };
+    auto note = [&](i32 i, const char *field, const char *v) { T(clipfile_set(lib_edit_path(items[i]), field, &v, *v ? 1 : 0)); };
+    auto read = [&](i32 i) -> const ClipNotes & { clipfile_read(lib_edit_path(items[i]), &c); return c; };
+
+    // a and b are seen by the new version, c isn't (its drive is away)
+    lists({"a0 | Rust | a\r\na1 | Rust | b\r\na2 | Rust | c\r\n", "a0 | One | a\r\na1 | Two | b\r\na2 | Three | c\r\n",
+           "a0 | a | first\r\na1 | b | second\r\na2 | c | third\r\n", "a0 | a | ace\r\na1 | b | ace\r\na2 | c | ace\r\n",
+           "folder | clips | Best\r\na0 | clips | Best | a\r\na1 | clips | Best | b\r\na2 | clips | Best | c\r\n"});
+    Path comments = path_join(config, L"comments.txt");
+    WIN32_FILE_ATTRIBUTE_DATA was = {}, now = {};
+    GetFileAttributesExW(comments.s, GetFileExInfoStandard, &was);
+    T(update_keep(config, local, data));
+    scan(2);
+    note(0, "game", "CS2"), note(0, "name", "One new"), note(0, "comment", "first new"), note(0, "tags", "new");
+    note(0, "folder", "clips | New"), note(1, "comment", ""), note(1, "name", "Two new");
+    T(update_kept_restore() && !gone(L".back"));
+    GetFileAttributesExW(comments.s, GetFileExInfoStandard, &now);
+    T(!CompareFileTime(&was.ftLastWriteTime, &now.ftLastWriteTime)); // its own time
+    Path back = path_join(config, L"comments.txt.back");
+    T(file_is(back, "a0 | a | first\r\na1 | b | second\r\n", 33));
+
+    // On the version before: b renamed and put in a folder. Its lists are written anew, the folders' file names empty.
+    static const char *const THEN[5] = {
+        "a0 | Rust | a\r\na1 | Rust | b\r\na2 | Rust | c\r\n", "a0 | One | a\r\na2 | Three | c\r\na1 | Two old | b\r\n",
+        "a0 | a | first\r\na1 | b | second\r\na2 | c | third\r\n", "a0 | a | ace\r\na1 | b | ace\r\na2 | c | ace\r\n",
+        "folder | clips | Best\r\na0 | clips | Best | \r\na1 | clips | Best | \r\na1 | clips | Late | \r\na2 | clips | Best | \r\n"};
+    lists(THEN);
+    T(update_keep(config, local, data));
+    // It goes back again before the library was read: what the player changed there is still to be taken
+    T(update_kept_restore() && file_is(back, "a0 | a | first\r\na1 | b | second\r\n", 33));
+    scan(3);
+    T(!strcmp(read(0).game, "CS2") && !strcmp(c.name, "One new") && !strcmp(c.comment, "first new") && !strcmp(c.tags, "new"));
+    T(c.folder_count == 1 && !strcmp(c.folders[0], "clips | New"));
+    T(!strcmp(read(1).name, "Two old") && !c.comment[0] && !strcmp(c.game, "Rust") && !strcmp(c.tags, "ace"));
+    T(c.folder_count == 2 && !strcmp(c.folders[0], "clips | Late") && !strcmp(c.folders[1], "clips | Best"));
+    T(!strcmp(read(2).name, "Three") && !strcmp(c.comment, "third") && c.folder_count == 1); // never moved before
+    T(gone(L"") && gone(L".back"));
+    // Back after all was moved, and a clip's file lost meanwhile: its notes come from the list again
+    note(1, "name", "Two newest");
+    T(update_kept_restore());
+    DeleteFileW(lib_edit_path(items[0]).s);
+    scan(3);
+    T(!strcmp(read(0).name, "One") && !strcmp(c.comment, "first") && !strcmp(read(1).name, "Two newest"));
+    T(gone(L"") && gone(L".back"));
+    T(install_library_file(L"names.txt.back")); // a reset or an uninstall leaves it
+
+    lib_note_snaps_free(g_lib_notes.list, g_lib_notes.count);
+    g_lib_notes = {};
+    g_game_override_count = g_name_count = 0;
+    g_app.paths = keep_paths, g_app.config.save_dir = keep_save;
+    g_update_kept_n = 0;
+    install_delete_now(dir.s);
+}
+
 // Links made in a version that then goes back are listed again after the next update; one the version before had, and
 // the player removed there, isn't. Files only: made-up rows, nothing is sent.
 TEST(test_update_links_aside)
