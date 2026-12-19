@@ -107,4 +107,5 @@ With `REKODR_HOME` set to a folder, Rekodr runs as a separate copy that keeps ev
 Rekodr is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). The parts it is built
 with have their own licences: FFmpeg's libraries (GPL), DeepFilterNet (MIT or Apache-2.0), libdatachannel and its
 libjuice (MPL 2.0), usrsctp (BSD) and plog (MIT), Mbed TLS (Apache-2.0 or GPL 2.0 or later), Dear ImGui (MIT),
-Zstandard (BSD) and the Onest typeface (SIL OFL 1.1).
+Zstandard (BSD) and the Onest typeface (SIL OFL 1.1). The setup puts their texts in the version's folder beside
+`rekodr.exe`: `licences`, `ffmpeg\licenses` and `deepfilter\licences`.

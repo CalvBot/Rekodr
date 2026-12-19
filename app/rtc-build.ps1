@@ -6,6 +6,7 @@
 # files are kept in %LOCALAPPDATA%\rekodr-build\rtc. Source paths the libraries log (__FILE__) are cut to below that
 # folder (/d1trimfile), so no build machine's user folder ends up in rekodr.exe. Nothing is built while deps\rtc
 # already holds this pair, built this way.
+# A new version or change here goes into licences\SOURCE.txt, and the new version's licence texts beside it.
 # Needs git and CMake with Visual Studio.
 $ErrorActionPreference = 'Stop'
 $Sources = @(

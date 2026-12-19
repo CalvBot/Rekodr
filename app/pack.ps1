@@ -1,8 +1,8 @@
 # Writes the setup, dist\rekodr-setup.exe: the built rekodr.exe with its payload appended: FFmpeg's DLLs, with its
-# licences and source pointer in ffmpeg\, rekodr_df.dll (DeepFilterNet) with its licences in deepfilter\, and the
-# Stream Deck plugin (streamdeck\dev.calvbot.rekodr.sdPlugin). The
-# format is in install.cpp ("The setup's payload"); each file is compressed with LZMS through Windows' Compression
-# API, as rekodr.exe unpacks it.
+# licences and source pointer in ffmpeg\, rekodr_df.dll (DeepFilterNet) with its licences in deepfilter\, the licences
+# of Rekodr and of what is built into rekodr.exe in licences\, and the Stream Deck plugin
+# (streamdeck\dev.calvbot.rekodr.sdPlugin). The format is in install.cpp ("The setup's payload"); each file is
+# compressed with LZMS through Windows' Compression API, as rekodr.exe unpacks it.
 # A release signs the setup after this (release.yml), then release.ps1 signs it for the update check.
 param([string]$Build = "$PSScriptRoot\build", [string]$Ffmpeg = $env:REKODR_FFMPEG,
       [string]$DeepFilter = $env:REKODR_DEEPFILTER, [string]$Out = "$PSScriptRoot\..\dist\rekodr-setup.exe")
@@ -60,6 +60,25 @@ $files += @(Get-ChildItem (Join-Path $DeepFilter "licences") -File | ForEach-Obj
     @{ Name = "deepfilter\licences\" + $_.Name; Path = $_.FullName } })
 $files += @{ Name = "deepfilter\crates.txt"; Path = Join-Path $DeepFilter "crates.txt" }
 $files += @{ Name = "deepfilter\BUILD.txt"; Path = Join-Path $DeepFilter "BUILD.txt" }
+
+# Rekodr's own licence and those of what is built into rekodr.exe, in licences\. SOURCE.txt says where the source of
+# libdatachannel and libjuice is and what Rekodr changes in it, so it must name the version rtc-build.ps1 builds.
+$texts = [ordered]@{
+    'Rekodr.txt' = '..\LICENSE'; 'libdatachannel.txt' = 'licences\libdatachannel.txt'
+    'libjuice.txt' = 'licences\libjuice.txt'; 'SOURCE.txt' = 'licences\SOURCE.txt'
+    'usrsctp.txt' = 'licences\usrsctp.txt'; 'plog.txt' = 'licences\plog.txt'; 'mbedtls.txt' = 'licences\mbedtls.txt'
+    'imgui.txt' = 'vendor\imgui\LICENSE.txt'; 'zstd.txt' = 'vendor\zstd\LICENSE'; 'Onest.txt' = 'fonts\OFL.txt'
+}
+foreach ($name in $texts.Keys) {
+    $path = Join-Path $PSScriptRoot $texts[$name]
+    if (-not (Test-Path $path -PathType Leaf) -or -not (Get-Item $path).Length) { throw "no licence text $path" }
+    $files += @{ Name = "licences\$name"; Path = $path }
+}
+$rtc = [regex]::Match((Get-Content "$PSScriptRoot\rtc-build.ps1" -Raw),
+    "Name = 'libdatachannel'.*?Commit = '([0-9a-f]{40})'", 'Singleline').Groups[1].Value
+if (-not $rtc -or -not (Get-Content "$PSScriptRoot\licences\SOURCE.txt" -Raw).Contains($rtc)) {
+    throw "licences\SOURCE.txt doesn't name the libdatachannel commit rtc-build.ps1 builds"
+}
 
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
 $tmp = "$Out.part"

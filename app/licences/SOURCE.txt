@@ -1,0 +1,42 @@
+rekodr.exe has libdatachannel and libjuice built in. Both are under the Mozilla Public License 2.0
+(libdatachannel.txt and libjuice.txt in this folder). Their source code is free to download:
+
+libdatachannel v0.24.9, commit bdd115e4f8f303591cb8d1932efed4375036a112
+https://github.com/paullouisageneau/libdatachannel/tree/v0.24.9
+
+libjuice, commit 9924b454794e00237192c799b7d07d9c7b00af2e, unchanged
+https://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e
+
+Rekodr changes two files of libdatachannel, so that a connection can use a certificate given as text. The change is
+under the Mozilla Public License 2.0 too. Rekodr's app\rtc-build.ps1 makes it
+(https://github.com/CalvBot/rekodr), and this is all of it:
+
+diff --git a/include/rtc/rtc.h b/include/rtc/rtc.h
+index 73a0567..f460f15 100644
+--- a/include/rtc/rtc.h
++++ b/include/rtc/rtc.h
+@@ -199,6 +199,8 @@ typedef struct {
+ 	uint16_t portRangeEnd;   // 0 means automatic
+ 	int mtu;                 // <= 0 means automatic
+ 	int maxMessageSize;      // <= 0 means default
++	const char *certificatePem; // NULL for a generated one
++	const char *keyPem;
+ } rtcConfiguration;
+ 
+ RTC_C_EXPORT int rtcCreatePeerConnection(const rtcConfiguration *config); // returns pc id
+diff --git a/src/capi.cpp b/src/capi.cpp
+index 4777e9a..2f4a8af 100644
+--- a/src/capi.cpp
++++ b/src/capi.cpp
+@@ -422,6 +422,11 @@ int rtcCreatePeerConnection(const rtcConfiguration *config) {
+ 		if (config->maxMessageSize)
+ 			c.maxMessageSize = size_t(config->maxMessageSize);
+ 
++		if (config->certificatePem && config->keyPem) {
++			c.certificatePemFile = string(config->certificatePem);
++			c.keyPemFile = string(config->keyPem);
++		}
++
+ 		return emplacePeerConnection(std::make_shared<PeerConnection>(std::move(c)));
+ 	});
+ }

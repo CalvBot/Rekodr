@@ -1,9 +1,9 @@
-# Builds a release on a v* tag pushed here or by hand for an existing tag, and
-# never on a push or PR. Repo secrets: REKODR_SERVICE_KEY (the service's signing key, a build define) and
-# REKODR_RELEASE_KEY (the PEM text of the release key, which signs the update). The release has one file,
-# rekodr-setup.exe (the exe with FFmpeg's DLLs, rekodr_df.dll with deps\deepfilter's licences and the Stream Deck
-# plugin appended, app\pack.ps1), and its notes end with the update signature (release-notes.ps1); the .pdb is kept
-# as a workflow artifact for 90 days.
+# Builds a release on a v* tag pushed here or by hand for an existing tag, and never on a push or PR. Repo secrets:
+# REKODR_SERVICE_KEY (the service's signing key, a build define) and REKODR_RELEASE_KEY (the PEM text of the release
+# key, which signs the update). The release has one file, rekodr-setup.exe (the exe with FFmpeg's DLLs, rekodr_df.dll
+# with deps\deepfilter's licences, the licences of what is built into the exe and the Stream Deck plugin appended,
+# app\pack.ps1), and its notes end with the update signature (release-notes.ps1); the .pdb is kept as a workflow
+# artifact for 90 days.
 name: Release
 
 on:
