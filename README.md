@@ -31,11 +31,16 @@ The installer isn't signed, so Windows SmartScreen may warn: click **More info**
 Rekodr updates itself. If a new version crashes in its first minute or can't record, it goes back to the one before.
 It needs 64-bit Windows 11, or an up-to-date 64-bit Windows 10.
 
-To go back to the first settings, uninstall it from Windows Settings > Apps and tick **Also remove my settings**.
-Clips and saved sessions are never deleted, nor are the Library's names, folders, markers and tags. The replay
-buffer, with any session you haven't saved, is deleted unless you tick **Keep the replay buffer**. Your Cloudflare
-bucket and clip pages stay: to take them down, delete the bucket, the Worker named `rekodr` and the API token named
-Rekodr in Cloudflare's dashboard.
+To go back to the first settings, use **Options > General > Reset all settings**. It also removes your sign-ins, plugins
+and added upload servers. Your buffer, save and backup folders and your privacy choices stay as they are.
+
+To remove Rekodr, uninstall it from Windows Settings > Apps. Your settings are kept unless you tick
+**Also remove my settings**. The replay buffer, with any session you haven't saved, is deleted unless you tick
+**Keep the replay buffer**.
+
+Neither deletes clips, saved sessions, or the Library's names, folders, markers and tags. Your Cloudflare bucket and
+clip pages stay too: to take them down, delete the bucket, the Worker named `rekodr` and the API token named Rekodr in
+Cloudflare's dashboard.
 
 ## Stream Deck
 **Options > Integrations > Stream Deck > Install keys** adds three keys to Stream Deck:
