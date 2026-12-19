@@ -96,16 +96,15 @@ static i32 bm_known_read(Path *out, i32 max)
 
 static void bm_known_write(const Path *dirs, i32 n)
 {
-    Path file = bm_known_file(), tmp = file;
-    wcscat_s(tmp.s, L".tmp");
-    FILE *f = _wfopen(tmp.s, L"wb");
+    Path file = bm_known_file();
+    FILE *f = file_new(file);
     if (!f) return;
     for (i32 i = 0; i < n; i++) {
         char a[MAX_PATH * 3];
         wide_to_utf8(dirs[i].s, a, sizeof a);
         fprintf(f, "%s\n", a);
     }
-    if (fclose(f) == 0) replace_file(tmp.s, file.s);
+    file_new_done(f, file);
 }
 
 static void bm_known_add(const Path &dir)

@@ -442,6 +442,9 @@ static LogFile log_file(const Path &path)
     return f;
 }
 
+// For tests: whether writing `path` is to fail partway, as on a full drive
+static bool (*g_write_fail)(const Path &path);
+
 static FILE *file_new(const Path &path)
 {
     FILE *f = _wfopen(file_new_tmp(path).s, L"wb");
@@ -452,7 +455,7 @@ static FILE *file_new(const Path &path)
 static bool file_new_done(FILE *f, const Path &path)
 {
     Path tmp = file_new_tmp(path);
-    bool written = !ferror(f); // a write that failed midway: fclose only tells of the last one
+    bool written = !ferror(f) && !(g_write_fail && g_write_fail(path)); // a write that failed midway: fclose only tells of the last one
     bool ok = fclose(f) == 0 && written && replace_file(tmp.s, path.s);
     if (!ok) {
         DWORD e = GetLastError();

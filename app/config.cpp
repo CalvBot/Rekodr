@@ -2062,19 +2062,13 @@ static bool config_save(const Config &c, const Paths &paths)
 {
     config_crashes_keep(c.send_crashes, paths);
     config_asked_keep(c, paths);
-    Path tmp = paths.settings;
-    wcscat_s(tmp.s, L".tmp");
-    FILE *f = _wfopen(tmp.s, L"wb");
-    if (!f) {
-        log_line("couldn't write settings (%d)", (int)GetLastError());
-        return false;
-    }
+    FILE *f = file_new(paths.settings);
+    if (!f) return false;
     config_write(c, f);
-    bool ok = fclose(f) == 0;
-    char *was = ok ? read_file(paths.settings.s, 0) : 0, *now = ok ? read_file(tmp.s, 0) : 0;
-    ok = ok && replace_file(tmp.s, paths.settings.s);
-    if (!ok) log_line("couldn't save settings (%d)", (int)GetLastError());
-    else if (was && now) config_log_changes(was, now);
+    char *was = read_file(paths.settings.s, 0);
+    bool ok = file_new_done(f, paths.settings);
+    char *now = ok ? read_file(paths.settings.s, 0) : 0;
+    if (was && now) config_log_changes(was, now);
     free(was);
     free(now);
     return ok;

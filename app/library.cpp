@@ -233,8 +233,8 @@ static bool lib_cache_read(const Path &cache, u64 key, MediaInfo *m, char *tagge
 
 static void lib_cache_write(const Path &cache, u64 key, const MediaInfo &m, const char *tagged)
 {
-    Path final_path = lib_cache_file(cache, key, L".txt"), tmp = lib_cache_file(cache, key, L".txt.tmp");
-    FILE *f = _wfopen(tmp.s, L"wb");
+    Path file = lib_cache_file(cache, key, L".txt");
+    FILE *f = file_new(file);
     if (!f) return;
     fprintf(f, "duration = %.3f\nwidth = %d\nheight = %d\nfps = %.3f\ntagged = %s\n", m.duration, m.width, m.height,
             m.fps, tagged);
@@ -242,8 +242,7 @@ static void lib_cache_write(const Path &cache, u64 key, const MediaInfo &m, cons
     fprintf(f, "kinds = %s\ncam = %d %d\n", m.kinds, m.cam_w, m.cam_h);
     char ids[MEDIA_MAX_TRACKS * 9 + 8];
     if (media_ids_text(m, ids, sizeof ids)) fprintf(f, "ids = %s\n", ids);
-    fclose(f);
-    replace_file(tmp.s, final_path.s);
+    file_new_done(f, file);
 }
 
 // A probe's view as the library keeps it: length, size, frame rate, the audio track titles, the webcam's size and

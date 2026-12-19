@@ -159,11 +159,10 @@ static void session_write_record(Session *s)
 
     wchar_t wrel[256];
     utf8_to_wide(rel, wrel, COUNT(wrel));
-    Path file = path_join(g_app.config.save_dir, wrel), dir = file, tmp = file;
+    Path file = path_join(g_app.config.save_dir, wrel), dir = file;
     *wcsrchr(dir.s, L'\\') = 0;
-    wcscat_s(tmp.s, L".tmp");
     SHCreateDirectoryExW(0, dir.s, 0);
-    FILE *f = _wfopen(tmp.s, L"wb");
+    FILE *f = file_new(file);
     if (!f) {
         log_line("session %u: couldn't write its record (%d)", s->id, (int)GetLastError());
         return;
@@ -174,7 +173,7 @@ static void session_write_record(Session *s)
     fprintf(f, "start_us = %lld\nend_us = %lld\n", (long long)s->start_us, (long long)s->end_us);
     fprintf(f, "footage_start_us = %lld\nfootage_end_us = %lld\n", (long long)foot_from, (long long)foot_to);
     fprintf(f, "video = %s\n", s->video);
-    bool ok = fclose(f) == 0 && replace_file(tmp.s, file.s);
+    bool ok = file_new_done(f, file);
     if (!ok) {
         log_line("session %u: couldn't write its record (%d)", s->id, (int)GetLastError());
         return;

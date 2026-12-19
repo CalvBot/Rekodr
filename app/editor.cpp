@@ -3317,7 +3317,7 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
     }
     fputs("</audio>\n</media>\n</sequence>\n</xmeml>\n", f);
     bool ok = !ferror(f);
-    fclose(f);
+    if (fclose(f)) ok = false; // the last of it is written here
     return ok;
 }
 
@@ -3457,7 +3457,7 @@ static bool edit_export_otio(const LibItem &item, const Path &path, const EditRe
     }
     fputs("]}}\n", f);
     bool ok = !ferror(f);
-    fclose(f);
+    if (fclose(f)) ok = false; // the last of it is written here
     return ok;
 }
 

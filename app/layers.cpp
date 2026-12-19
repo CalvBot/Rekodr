@@ -256,14 +256,17 @@ static void layer_write_file(const LayerWrite &w)
         return;
     }
     SHCreateDirectoryExW(0, w.dir.s, 0);
-    Path tmp = w.file;
-    if (w.how == LW_REPLACE) wcscat_s(tmp.s, L".tmp");
-    FILE *f = _wfopen(tmp.s, L"wb");
+    if (w.how == LW_REPLACE) {
+        FILE *f = file_new(w.file);
+        if (!f) return;
+        fwrite(w.text, 1, w.len, f);
+        file_new_done(f, w.file);
+        return;
+    }
+    FILE *f = _wfopen(w.file.s, L"wb");
     if (!f) { log_line("layers: couldn't write %s (%d)", w.name, (int)GetLastError()); return; }
     fwrite(w.text, 1, w.len, f);
     fclose(f);
-    if (w.how == LW_REPLACE && !replace_file(tmp.s, w.file.s))
-        log_line("layers: couldn't replace %s (%d)", w.name, (int)GetLastError());
 }
 
 // Main writes no layer files: the recorder owns them. Main's store only reads them, picking up what the recorder
@@ -893,9 +896,7 @@ static bool layers_write(const Path &file, const LayerSet &set, const Piece *pie
     wchar_t *slash = wcsrchr(dir.s, L'\\');
     if (slash) *slash = 0;
     SHCreateDirectoryExW(0, dir.s, 0);
-    Path tmp = {};
-    swprintf(tmp.s, MAX_PATH, L"%s.tmp", file.s);
-    FILE *f = _wfopen(tmp.s, L"wb");
+    FILE *f = file_new(file);
     if (!f) return false;
     fprintf(f, "# Rekodr layers. Times are UTC microseconds since 1970. piece = start end offset: the wall clock from start\n"
                "# to end is in the video from offset. Then each layer (kind | name | label | unit | lo | hi) and its\n"
@@ -916,8 +917,7 @@ static bool layers_write(const Path &file, const LayerSet &set, const Piece *pie
             else fprintf(f, "i = %lld %u %d\n", (long long)s.t_us, s.code, s.value != 0 ? 1 : 0);
         }
     }
-    fclose(f);
-    return replace_file(tmp.s, file.s);
+    return file_new_done(f, file);
 }
 
 // A layers file as it is written: its samples on the wall clock, into a set of their own (layer_set_free), and its

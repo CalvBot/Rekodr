@@ -299,17 +299,14 @@ static u64 share_hash(const wchar_t *path, const EditRecord *edit, bool link, i6
 
 static void share_made_save()
 {
-    Path p = share_made_path(), tmp = p;
-    wcscat_s(tmp.s, MAX_PATH, L".tmp");
-    FILE *f = _wfopen(tmp.s, L"wb");
+    Path p = share_made_path();
+    FILE *f = file_new(p);
     if (!f) return;
     for (i32 i = 0; i < g_made.count; i++) {
         const ShareMade &m = g_made.items[i];
         fprintf(f, "%016llx\t%016llx\t%lld\t%016llx\t%s\n", m.hash, m.lib_key, m.made_us, m.source, m.what);
     }
-    bool ok = fclose(f) == 0;
-    if (!ok) DeleteFileW(tmp.s);
-    if (!ok || !replace_file(tmp.s, p.s)) log_line("share: couldn't write made-shares.tsv (%d)", (int)GetLastError());
+    file_new_done(f, p);
 }
 
 static void share_made_drop(i32 i)

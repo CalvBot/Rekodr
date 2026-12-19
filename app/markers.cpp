@@ -301,17 +301,15 @@ static void markers_load_locked()
 static void markers_write_locked()
 {
     if (g_markers.unread) return;
-    Path file = path_join(g_app.paths.local_dir, L"markers.tsv"), tmp = file;
-    wcscat_s(tmp.s, L".tmp");
-    FILE *f = _wfopen(tmp.s, L"wb");
-    if (!f) { log_line("markers: couldn't write markers.tsv (%d)", (int)GetLastError()); return; }
+    Path file = path_join(g_app.paths.local_dir, L"markers.tsv");
+    FILE *f = file_new(file);
+    if (!f) return;
     char line[1024];
     for (i32 i = 0; i < g_markers.count; i++) {
         i32 n = marker_line(g_markers.items[i], line, sizeof line);
         if (n > 0 && n < (i32)sizeof line) fwrite(line, 1, (size_t)n, f);
     }
-    fclose(f);
-    if (!replace_file(tmp.s, file.s)) log_line("markers: couldn't replace markers.tsv (%d)", (int)GetLastError());
+    file_new_done(f, file);
 }
 
 // A change made: written (the recorder), or told to the recorder as "marker <op> <m's line>" (main). Lock held.

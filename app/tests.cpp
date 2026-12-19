@@ -7739,6 +7739,94 @@ TEST(test_edit_held_file)
     T(!path_exists(root.s));
 }
 
+// A list whose write fails partway, as on a full drive, stays as it was, with nothing left beside it, and the next write
+// that works has it all: the settings, markers, layers, a session's record, a clip's layers, the made shares, the known
+// buffer folders and a clip's probe.
+TEST(test_full_drive_lists)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static Paths keep_paths;
+    static Config keep_config, c;
+    keep_paths = g_app.paths, keep_config = g_app.config;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-full-%lu", temp, GetCurrentProcessId());
+    install_delete_now(root.s);
+    CreateDirectoryW(root.s, 0);
+    g_app.paths.config_dir = g_app.paths.local_dir = g_app.config.save_dir = root;
+    g_app.paths.settings = path_join(root, L"settings.txt");
+    bool keep_dirty = g_app.sessions.dirty, keep_loaded = g_markers.loaded;
+    i32 keep_markers = g_markers.count, keep_made = g_made.count;
+    static Marker keep_first;
+    keep_first = g_markers.items[0];
+    static ShareMade keep_share;
+    keep_share = g_made.items[0];
+    void (*tell)(const char *) = g_markers_tell;
+    g_markers_tell = 0;
+    g_markers.loaded = true, g_markers.count = 1;
+    g_made.count = 1;
+    static Session s;
+    memset(&s, 0, sizeof s);
+    str_set(s.name, "Game");
+    str_set(s.video, "Game 1.mp4"); // its record keeps this name
+    s.start_us = 1765000000000000, s.end_us = s.start_us + 60000000;
+    s.buffer = root;
+    static LayerSet set;
+    memset(&set, 0, sizeof set);
+    static char text[32];
+    static LayerWrite w;
+    memset(&w, 0, sizeof w);
+    w.dir = root, w.file = path_join(root, L"layer.tsv"), w.how = LW_REPLACE, w.text = text;
+    static MediaInfo m;
+    memset(&m, 0, sizeof m);
+
+    // Each list's write, different with every i
+    auto write = [&](i32 list, i32 i) {
+        switch (list) {
+        case 0: config_defaults(&c, g_app.paths); c.fps = 30 + i; config_save(c, g_app.paths); break;
+        case 1:
+            g_markers.items[0] = {};
+            g_markers.items[0].t_us = 1765000000000000 + i;
+            markers_write_locked();
+            break;
+        case 2: w.len = (size_t)snprintf(text, sizeof text, "line %d\n", i); layer_write_file(w); break;
+        case 3: s.end_us += 1000000; session_write_record(&s); break;
+        case 4: { Piece p = {i, i + 1, 0}; layers_write(path_join(root, L"clip.layers.txt"), set, &p, 1); break; }
+        case 5: g_made.items[0].made_us = i; share_made_save(); break;
+        case 6: { Path dir = {}; swprintf(dir.s, MAX_PATH, L"X:\\buffer %d", i); bm_known_write(&dir, 1); break; }
+        case 7: m.duration = 10 + i; lib_cache_write(root, 7, m, ""); break;
+        }
+    };
+    const Path files[] = {g_app.paths.settings, path_join(root, L"markers.tsv"), w.file,
+                          path_join(root, L"Data\\Game 1.session.txt"), path_join(root, L"clip.layers.txt"),
+                          share_made_path(), bm_known_file(), lib_cache_file(root, 7, L".txt")};
+    for (i32 k = 0; k < COUNT(files); k++) {
+        write(k, 1);
+        char *before = read_file(files[k].s, 0);
+        g_write_fail = [](const Path &) { return true; };
+        write(k, 2);
+        g_write_fail = 0;
+        char *failed = read_file(files[k].s, 0);
+        bool tmp = path_exists(file_new_tmp(files[k]).s);
+        write(k, 3);
+        char *after = read_file(files[k].s, 0);
+        bool kept = before && failed && !strcmp(before, failed), written = before && after && strcmp(before, after);
+        if (!kept || tmp || !written) printf("  list %d: kept %d, .tmp left %d, written %d\n", k, kept, tmp, written);
+        T(kept);
+        T(!tmp);
+        T(written);
+        free(before), free(failed), free(after);
+    }
+
+    g_markers_tell = tell;
+    g_markers.items[0] = keep_first, g_markers.count = keep_markers, g_markers.loaded = keep_loaded;
+    g_made.items[0] = keep_share, g_made.count = keep_made;
+    g_app.sessions.dirty = keep_dirty;
+    g_app.paths = keep_paths, g_app.config = keep_config;
+    install_delete_now(root.s);
+    T(!path_exists(root.s));
+}
+
 // Charge reports: the scrubber takes out the player's names, the account ID, links, paths, quotes, hosts, files,
 // addresses and anything like a key or token, and keeps counts, units and fixed words; the Worker's status keeps its
 // shape with "removed" as a count; the log keeps the r2: and share lines since the event, newest first to stay.
