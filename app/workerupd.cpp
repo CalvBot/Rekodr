@@ -577,6 +577,7 @@ static DWORD WINAPI wu_thread(void *)
     while (!g_wu.stop) {
         WaitForSingleObject(g_wu.wake, wait);
         if (g_wu.stop) break;
+        if (!g_app.config.setup_done) continue; // nothing is asked until the first-run setup is finished or skipped
         char why[300];
         if (r2_ready()) wu_check_once(false, 0, why, sizeof why);
         wait = 4 * 3600 * 1000;

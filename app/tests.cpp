@@ -19728,6 +19728,34 @@ TEST(test_telemetry_waits_for_setup)
     str_set(g_gamedb.service, service);
 }
 
+// Before the first-run setup is finished or skipped nothing is fetched: no game list, lookups or art, and no update
+// check. After it, each goes by its own switch.
+TEST(test_online_waits_for_setup)
+{
+    static Config saved;
+    saved = g_app.config;
+    bool online = g_gamedb.online;
+    Config &c = g_app.config;
+    c.game_lookup = c.auto_update = true;
+    c.setup_done = false;
+    T(!gamedb_may_go_online(c) && !update_may_check(c));
+    g_gamedb.online = true;
+    online_begin();
+    T(!g_gamedb.online && !g_update.thread);
+    T(!gamedb_service_on()); // what asks the service asks this first
+    c.setup_done = true;
+    T(gamedb_may_go_online(c) && update_may_check(c));
+    c.auto_update = false; // no check from a test
+    online_begin();
+    T(g_gamedb.online && !g_update.thread);
+    c.game_lookup = false;
+    T(!gamedb_may_go_online(c) && !update_may_check(c));
+    online_begin();
+    T(!g_gamedb.online);
+    g_gamedb.online = online;
+    g_app.config = saved;
+}
+
 // Crash reports are off until the player turns them on: a fresh setup's defaults have them off, so the setup's switch
 // starts off (Reset all settings keeps the choice made, in kept.txt). With the setup answered and them left off, a
 // report waiting is not sent.

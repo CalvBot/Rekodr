@@ -148,15 +148,33 @@ static void setup_key_listen_end()
     g_setup_key_hover_show = false;
 }
 
+static bool update_may_check(const Config &c); // update.cpp
+
+// What goes online by itself starts: game lookups, the game list and art, and the update check, each if its switch is
+// on. Nothing does until the first-run setup is finished or skipped. At start, and as a first setup ends.
+static void online_begin()
+{
+    gamedb_go_online();
+    if (update_may_check(g_app.config)) update_start();
+}
+
 static void setup_finish(const char *how)
 {
     Config &c = g_app.config;
+    bool first = !c.setup_done;
     setup_key_listen_end();
     c.setup_done = true;
     c.setup_page = 0;
     g_app.ui.setup_open = false;
     g_setup_page = SETUP_WELCOME;
     options_apply(0);
+    if (first) {
+        online_begin();
+        Event e = {}; // the apps are named again, now that the service can be asked
+        e.kind = EV_GAMEDB;
+        e.a = GAMEDB_RESOLVED;
+        event_post(e);
+    }
     recording_begin();
     log_line("setup %s: online names (Discord's list) %s, game detection %s, own key %s, usage stats %s, "
              "crash reports %s, share raw file %s, tooltips %s, cloudflare %s",

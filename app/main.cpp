@@ -1231,8 +1231,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (g_app.config.setup_done) recording_begin();
     else log_line("main: nothing is recorded until the first-run setup is done");
     bm_start(); // a buffer move Rekodr was closed in the middle of carries on; one in the fallback goes home
-    if (g_app.config.auto_update) update_start();
-    gamedb_start(g_app.config.game_lookup);
+    gamedb_start();
+    online_begin();
     workerupd_start();
     automarks_apply(); // only what Tarkov's kill list reads: the recorder listens to the games
     plugins_scan(); // for Options: the recorder runs them and says how they are

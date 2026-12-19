@@ -1,4 +1,5 @@
-// Updating itself. A background thread asks GitHub for the newest release a minute after start and then once a day.
+// Updating itself. A background thread asks GitHub for the newest release a minute after start (on a first start, a
+// minute after the setup is finished or skipped) and then once a day.
 // When it is a newer version, the thread downloads that setup into the cache's Updates, checking its size and SHA-256,
 // and unpacks its payload into its version folder beside this exe (install.cpp). The update is then ready:
 // update_status() gives its version, and update_apply() swaps the setup in as rekodr.exe and restarts.
@@ -333,7 +334,10 @@ static DWORD WINAPI update_thread(void *)
     return 0;
 }
 
-// From main at start, and when "Update by itself" is turned on.
+// Whether the update check may run: "Update by itself" is on, and the first-run setup was finished or skipped.
+static bool update_may_check(const Config &c) { return c.setup_done && c.auto_update; }
+
+// From online_begin (setup.cpp), and when "Update by itself" is turned on.
 static void update_start()
 {
     if (g_update.thread) {

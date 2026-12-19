@@ -3226,7 +3226,7 @@ static bool gamedb_fetch_looks()
 
 // ---------------------------------------------------------------------------------------------------------------
 // The worker: load what is on disk, fetch the list if there is none or it is a day old, then look up games and
-// fetch art as asked.
+// fetch art as asked. Until the first-run setup is finished or skipped nothing is fetched (gamedb_may_go_online).
 
 static void gamedb_publish(GameIndex *ix)
 {
@@ -3274,16 +3274,18 @@ static DWORD WINAPI gamedb_thread(void *)
     FILETIME now;
     GetSystemTimeAsFileTime(&now);
     i64 age = have ? (((i64)now.dwHighDateTime << 32 | now.dwLowDateTime) - ((i64)fa.ftLastWriteTime.dwHighDateTime << 32 | fa.ftLastWriteTime.dwLowDateTime)) / 10000000 : 0;
-    if (g_gamedb.online && (!have || age > 24 * 3600)) {
-        if (http_get_file(L"discord.com", L"/api/v10/applications/detectable", json)) {
-            i32 n = gamedb_convert(json, tsv);
-            log_line("games list fetched: %d games", n);
-            if (n) gamedb_publish(gamedb_load(tsv));
-        } else if (!g_gamedb.stop) {
-            log_line("games list: couldn't fetch it%s", have ? "; using the one from before" : "");
-        }
-    }
+    bool fetch = !have || age > 24 * 3600;
     while (!g_gamedb.stop) {
+        if (g_gamedb.online && fetch) {
+            fetch = false;
+            if (http_get_file(L"discord.com", L"/api/v10/applications/detectable", json)) {
+                i32 n = gamedb_convert(json, tsv);
+                log_line("games list fetched: %d games", n);
+                if (n) gamedb_publish(gamedb_load(tsv));
+            } else if (!g_gamedb.stop) {
+                log_line("games list: couldn't fetch it%s", have ? "; using the one from before" : "");
+            }
+        }
         gamedb_fetch_shards();
         bool done = gamedb_fetch_looks();
         done &= gamedb_fetch_art();
@@ -3351,9 +3353,19 @@ static void gamedb_set_service(const char *want)
     SecureZeroMemory(own, sizeof own);
 }
 
-static void gamedb_start(bool online)
+// Whether game lookups may fetch anything: "Look up games online" is on, and the first-run setup was finished or skipped.
+static bool gamedb_may_go_online(const Config &c) { return c.setup_done && c.game_lookup; }
+
+// Lets the workers fetch, if they may. From online_begin (setup.cpp).
+static void gamedb_go_online()
 {
-    g_gamedb.online = online;
+    g_gamedb.online = gamedb_may_go_online(g_app.config);
+    if (g_gamedb.online && g_gamedb.wake) SetEvent(g_gamedb.wake);
+}
+
+// Starts the workers on what is on this PC; gamedb_go_online lets them fetch.
+static void gamedb_start()
+{
     gamedb_set_service(g_app.config.art_service.s);
     str_set(g_gamedb.sgdb_key, g_app.config.sgdb_key);
     g_gamedb.wake = CreateEventW(0, FALSE, FALSE, 0);
