@@ -30,7 +30,7 @@ Keep a whole session from start to finish.
 - **Save** copies the buffer into one MP4 with every audio track. The video isn't re-encoded, so the only cost is
   the disk copy. It goes to `Sessions\<year>\Overwatch 2026-11-15 19-02.mp4` (see Folders) and runs as a
   background job with progress. Buffer segments being copied are not deleted until the copy is done.
-- **Sessions longer than the buffer** (24 h by default) can only keep what's still in the buffer. The session's
+- **Sessions longer than the buffer** can only keep what's still in the buffer. The session's
   record still holds its real start and end, which can be set by hand, so the library shows how long it really
   lasted, and which part has footage.
 
@@ -249,15 +249,16 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   `buffer\activity.tsv` while recording is on. This log drives file names, tags, sessions and per-game bitrate.
   Only this Windows account's programs count: with two accounts signed in at once, a game, an app's sound or a
   game's log in the other one is never recorded, marked or counted as played here.
-- **Buffer length:** the buffer keeps the last 24 hours (setting). Footage older than that is deleted, so a
+- **Buffer length:** a limit by size or by hours (setting). By default it is by size: a quarter of the drive's free
+  space, from 10 to 200 GB. Footage past the limit is deleted, oldest first, so a
   session longer than the buffer keeps only what is still in it; its real start and end can be set by hand (see
-  Sessions). A
-  disk-space floor (setting, default 50 GB free) deletes the oldest footage early rather than fill the drive. 24 h
-  at 20 Mbps is about 216 GB.
+  Sessions). A disk-space floor (setting, default 50 GB free, or a fifth of the free space on a small drive) deletes
+  the oldest footage early rather than fill the drive. 24 h at 20 Mbps is about 216 GB.
 - **Buffer folder:** `buffer` in the save folder, or `%LOCALAPPDATA%\Rekodr\buffer` when the save folder is on no
   drive letter. When the setup changes the save folder, the buffer goes along, unless the player put it somewhere else
-  in Options. An empty one is sized for the new drive's free space as on a first start, unless the player set its
-  size. A save folder changed in Options > Storage leaves the buffer where it is. The Buffer folder setting in
+  in Options. Once it is there it is sized for the new drive's free space as on a first start, its own footage counting
+  as free, unless the player set its size or the folder already held a buffer. Footage past the new size is deleted,
+  oldest first. A save folder changed in Options > Storage leaves the buffer where it is. The Buffer folder setting in
   Options sets it anywhere: a folder picked or typed there gets a `Rekodr\buffer` folder inside it, unless it is
   named `buffer` or already holds a buffer and has nothing else in it. Only what Rekodr made in the buffer folder
   is ever moved, pruned or deleted (by an old buffer's Delete, or uninstall): its logs, and the run folders in
