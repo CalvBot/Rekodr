@@ -680,6 +680,23 @@ TEST(test_automarks_files_unread)
     }
     g_read_fail = 0;
     g_am_unread = g_am_unread_told = false;
+    // One with a 0 byte in it stays byte for byte as it is, on and off, and isn't tried again every half minute
+    static const char odd[] = "bind x\0y\r\n";
+    const i64 odd_n = sizeof odd - 1;
+    for (i32 i = 0; i < COUNT(games); i++) {
+        Path file = path_join(dir, games[i].file);
+        FILE *f = _wfopen(file.s, L"wb");
+        T(f && fwrite(odd, 1, odd_n, f) == (size_t)odd_n);
+        if (f) fclose(f);
+        if (games[i].flag) put_file(path_join(dir, games[i].flag), ""); // Rekodr turned it on once
+        for (i32 on = 1; on >= 0; on--) {
+            set[i](on != 0);
+            i64 n = 0;
+            char *text = read_file(file.s, &n);
+            T(text && n == odd_n && !memcmp(text, odd, odd_n) && !g_am_unread);
+            free(text);
+        }
+    }
     SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
     g_app.paths.local_dir = keep_local;
     remove_tree(dir);

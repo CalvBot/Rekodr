@@ -1427,11 +1427,18 @@ static bool g_am_unread, g_am_unread_told; // told: logged, until every such fil
 static const DWORD AM_UNREAD_MS = 30000;
 
 // A game's own settings file, which Rekodr adds lines to and the player may have written in: its text, to free, 0 when
-// there's none. False when it's there but can't be read (another program has it): it must not be written then.
+// there's none. False when it must not be written: it's there but can't be read (another program has it), or it isn't
+// plain text (a 0 byte in it, as in UTF-16), which the changes to it would cut off there.
 static bool am_player_file(const Path &file, char **text, i64 *size)
 {
     DWORD err;
     *text = read_file(file.s, size, &err);
+    if (*text && strlen(*text) != (size_t)*size) {
+        free(*text);
+        *text = 0;
+        log_line("markers: %ls isn't plain text: it's left as it is", wcsrchr(file.s, L'\\') + 1);
+        return false;
+    }
     if (!err || err == ERROR_PATH_NOT_FOUND) return true; // no such file, or no such folder
     if (!g_am_unread_told)
         log_line("markers: %ls can't be read (%lu): it's left as it is and tried again", wcsrchr(file.s, L'\\') + 1, err);
