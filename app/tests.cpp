@@ -6739,7 +6739,8 @@ TEST(test_backup_plan)
         e.written = now - age_days * DAY;
         e.at_src = src;
         e.at_bk = bk;
-        e.newer = src && !bk;
+        e.ours = bk;
+        e.changed = src && !bk;
     };
     auto at = [&](const wchar_t *rel) -> BackupFile & {
         for (BackupFile &e : f)
@@ -6759,138 +6760,400 @@ TEST(test_backup_plan)
     f[7].fresh = true;
 
     // Room for all: only the clip gone 30 days goes, and the fresh session waits
-    T(backup_plan(f, 8, 100 * GB, now, true) == 85 * GB);
+    T(backup_plan(f, 8, 100 * GB, now, true, true) == 85 * GB);
     T(f[0].kind == BK_DATA && f[1].kind == BK_CLIP && f[1].written > f[2].written);
     T(at(L"Data\\a.rkdr").act == BK_COPY && at(L"Clips\\new").act == BK_COPY && at(L"Clips\\old").act == BK_KEEP);
     T(at(L"Clips\\gone").act == BK_KEEP && at(L"Clips\\long gone").act == BK_DROP);
     T(at(L"Sessions\\old").act == BK_KEEP && at(L"Sessions\\fresh").act == BK_SKIP);
     // Less room: the oldest session, then the other, then the oldest clip; Data stays
-    T(backup_plan(f, 8, 60 * GB, now, true) == 55 * GB && at(L"Sessions\\old").act == BK_DROP &&
+    T(backup_plan(f, 8, 60 * GB, now, true, true) == 55 * GB && at(L"Sessions\\old").act == BK_DROP &&
       at(L"Sessions\\new").act == BK_KEEP);
-    T(backup_plan(f, 8, 30 * GB, now, true) == 25 * GB && at(L"Sessions\\new").act == BK_DROP);
-    T(backup_plan(f, 8, 20 * GB, now, true) == 20 * GB && at(L"Clips\\gone").act == BK_DROP &&
+    T(backup_plan(f, 8, 30 * GB, now, true, true) == 25 * GB && at(L"Sessions\\new").act == BK_DROP);
+    T(backup_plan(f, 8, 20 * GB, now, true, true) == 20 * GB && at(L"Clips\\gone").act == BK_DROP &&
       at(L"Clips\\old").act == BK_KEEP && at(L"Data\\a.rkdr").act == BK_COPY);
-    T(backup_plan(f, 8, 5 * GB, now, true) == 0 && at(L"Clips\\new").act == BK_SKIP && at(L"Clips\\old").act == BK_DROP);
+    T(backup_plan(f, 8, 5 * GB, now, true, true) == 0 && at(L"Clips\\new").act == BK_SKIP && at(L"Clips\\old").act == BK_DROP);
     // Sessions not wanted: one only at the save folder isn't copied; one at the backup stays, however long gone
     BackupFile &sn = at(L"Sessions\\new");
     sn.at_bk = false;
     sn.bk_size = 0;
-    sn.newer = true;
+    sn.changed = true;
     at(L"Sessions\\old").gone_since = now - 100 * DAY;
-    T(backup_plan(f, 8, 100 * GB, now, false) == 55 * GB && at(L"Sessions\\new").act == BK_SKIP &&
+    T(backup_plan(f, 8, 100 * GB, now, false, true) == 55 * GB && at(L"Sessions\\new").act == BK_SKIP &&
       at(L"Sessions\\old").act == BK_KEEP);
+
+    // Nothing goes without `drop`, past the cap or gone for 30 days. A file that isn't ours has no part in it, nor does
+    // one missing from a folder that couldn't be listed
+    file(0, L"Clips\\kept", BK_CLIP, 10, 1, true, true);
+    file(1, L"Clips\\long gone", BK_CLIP, 10, 40, false, true);
+    f[1].gone_since = now - 40 * DAY;
+    file(2, L"Clips\\theirs", BK_CLIP, 10, 2, false, true);
+    f[2].ours = false;
+    T(backup_plan(f, 3, 5 * GB, now, false, false) == 20 * GB && at(L"Clips\\kept").act == BK_KEEP &&
+      at(L"Clips\\long gone").act == BK_KEEP && at(L"Clips\\theirs").act == BK_SKIP);
+    T(backup_plan(f, 3, 15 * GB, now, false, true) == 10 * GB && at(L"Clips\\kept").act == BK_KEEP &&
+      at(L"Clips\\long gone").act == BK_DROP && at(L"Clips\\theirs").act == BK_SKIP);
+    at(L"Clips\\long gone").unknown = true;
+    T(backup_plan(f, 3, 5 * GB, now, false, true) == 10 * GB && at(L"Clips\\kept").act == BK_DROP &&
+      at(L"Clips\\long gone").act == BK_KEEP);
 
     // The cap: the player's, else half the room in whole GB, at least 1
     T(backup_default_cap(301 * GB) == 150 * GB && backup_default_cap(GB) == GB);
     T(backup_cap(-1, 400 * GB) == 200 * GB && backup_cap(50, 400 * GB) == 50 * GB);
 }
 
-// Backup on folders: clips by default, sessions when asked, never fresh or .part files; a deleted clip is listed in
-// Deleted.txt and goes 30 days on; past the cap the oldest session goes first; a measure changes nothing.
-TEST(test_backup)
-{
-    wchar_t temp[MAX_PATH];
-    GetTempPathW(MAX_PATH, temp);
-    Path root = {};
-    swprintf(root.s, MAX_PATH, L"%srekodr-test-backup-%u", temp, GetCurrentProcessId());
-    Path from = path_join(root, L"from"), to = path_join(root, L"to");
-    auto put = [](const Path &dir, const wchar_t *name, const char *text, i64 age_s) {
-        SHCreateDirectoryExW(0, dir.s, 0);
-        Path p = path_join(dir, name);
+// Folders for the backup's tests: a save folder, a backup folder and the list's folder, and a run between them
+struct BackupTest {
+    Path root, from, to, was_local;
+    BackupTest(const wchar_t *name)
+    {
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        root = {};
+        swprintf(root.s, MAX_PATH, L"%srekodr-test-%s-%u", temp, name, GetCurrentProcessId());
+        from = path_join(root, L"from");
+        to = path_join(root, L"to");
+        was_local = g_app.paths.local_dir;
+        g_app.paths.local_dir = path_join(root, L"local");
+        SHCreateDirectoryExW(0, from.s, 0);
+        SHCreateDirectoryExW(0, to.s, 0);
+        SHCreateDirectoryExW(0, g_app.paths.local_dir.s, 0);
+        g_backup.from = from;
+        g_backup.to = to;
+        g_backup.sessions = g_backup.measure_only = false;
+        g_backup.cap_gb = -1;
+        g_backup.state = BACKUP_IDLE;
+        InitializeCriticalSection(&g_backup.lock);
+    }
+    ~BackupTest()
+    {
+        g_read_fail = 0;
+        g_app.paths.local_dir = was_local;
+        DeleteCriticalSection(&g_backup.lock);
+        g_backup.state = BACKUP_IDLE;
+        g_backup.sessions = false;
+        g_backup.cap_gb = -1;
+        g_backup.error[0] = 0;
+        g_backup.blocked = 0;
+        g_backup.last_us = g_backup.ended_us = 0;
+        g_backup.measured = false;
+        SHFILEOPSTRUCTW op = {};
+        wchar_t dbl[MAX_PATH + 2] = {};
+        wcscpy_s(dbl, MAX_PATH, root.s);
+        op.wFunc = FO_DELETE;
+        op.pFrom = dbl;
+        op.fFlags = FOF_NO_UI;
+        SHFileOperationW(&op);
+    }
+    // A file of the save folder or the backup, as old as asked
+    static void put(const Path &dir, const wchar_t *rel, const char *text, i64 age_s)
+    {
+        Path p = path_join(dir, rel), up = p;
+        *wcsrchr(up.s, L'\\') = 0;
+        SHCreateDirectoryExW(0, up.s, 0);
         FILE *f = _wfopen(p.s, L"wb");
         if (f) { fputs(text, f); fclose(f); }
         HANDLE h = CreateFileW(p.s, FILE_WRITE_ATTRIBUTES, 0, 0, OPEN_EXISTING, 0, 0);
-        FILETIME ft;
-        GetSystemTimeAsFileTime(&ft);
-        u64 t = (((u64)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - (u64)age_s * 10000000;
-        ft.dwLowDateTime = (DWORD)t;
-        ft.dwHighDateTime = (DWORD)(t >> 32);
+        u64 t = (u64)(backup_now_100ns() - age_s * 10000000);
+        FILETIME ft = {(DWORD)t, (DWORD)(t >> 32)};
         SetFileTime(h, 0, 0, &ft);
         CloseHandle(h);
-    };
-    auto has = [](const Path &p) { return GetFileAttributesW(p.s) != INVALID_FILE_ATTRIBUTES; };
-    auto run = []() {
+    }
+    static bool holds(const Path &dir, const wchar_t *rel, const char *text)
+    {
+        char *got = read_file(path_join(dir, rel).s, 0);
+        bool same = got && !strcmp(got, text);
+        free(got);
+        return same;
+    }
+    static void gone(const Path &dir, const wchar_t *rel) { DeleteFileW(path_join(dir, rel).s); }
+    static LONG run()
+    {
         g_backup.error[0] = 0;
-        g_backup.done = g_backup.total = g_backup.failed = g_backup.dropped = 0;
+        g_backup.done = g_backup.total = g_backup.failed = g_backup.dropped = g_backup.blocked = 0;
         g_backup.before = g_backup.state;
         backup_thread(0);
-    };
-    Path ses = save_sessions_dir(from, 2026), clips = save_clips_dir(from, 2026);
-    Path bses = save_sessions_dir(to, 2026), bclips = save_clips_dir(to, 2026);
-    put(ses, L"a.mp4", "a", 3600);
-    put(ses, L"fresh.mp4", "f", 10); // still being written, maybe
-    put(ses, L"b.mp4.part", "p", 3600);
-    put(clips, L"c.mp4", "c", 3600);
-    put(save_source_dir(from, 2026), L"d.mp4", "d", 3600);
-    put(save_data_dir(from), L"a.session.txt", "r", 3600);
-    put(save_data_dir(from), L"c.rkdr", "e", 3600);
-    put(bses, L"old.mp4", "o", 7200);     // a session the save folder let go
-    put(bclips, L"gone.mp4", "g", 7200);  // a clip deleted from the save folder
-
-    g_backup.from = from;
-    g_backup.to = to;
-    g_backup.sessions = false;
-    g_backup.cap_gb = -1;
-    g_backup.measure_only = false;
-    g_backup.state = BACKUP_IDLE;
-    InitializeCriticalSection(&g_backup.lock);
-    run();
-    T(g_backup.state == BACKUP_DONE && g_backup.done == 4 && g_backup.total == 4 && !g_backup.dropped);
-    T(has(path_join(bclips, L"c.mp4")) && has(path_join(save_source_dir(to, 2026), L"d.mp4")));
-    T(has(path_join(save_data_dir(to), L"a.session.txt")) && !has(path_join(bses, L"a.mp4")));
-    T(has(path_join(bses, L"old.mp4")) && has(path_join(bclips, L"gone.mp4")));
-    T(g_backup.used[BK_DATA] == 2 && g_backup.used[BK_CLIP] == 3 && g_backup.used[BK_SESSION] == 1 && g_backup.last_us > 0);
-    char line[256] = "";
-    Path ledger = path_join(to, BACKUP_LEDGER);
-    if (FILE *lf = _wfopen(ledger.s, L"rb")) {
-        if (!fgets(line, sizeof line, lf)) line[0] = 0;
-        fclose(lf);
+        return g_backup.state;
     }
-    T(strstr(line, " Clips\\2026\\gone.mp4") != 0);
+    static Path list()
+    {
+        BackupFolder f, t;
+        backup_folder(g_backup.from.s, &f);
+        backup_folder(g_backup.to.s, &t);
+        return backup_list_path(f, t);
+    }
+    // Puts when every deleted clip on the list was found gone 30 days back
+    static i32 age()
+    {
+        BackupOwns o;
+        DWORD err;
+        BackupList l = {};
+        l.short_bk = true; // the list's own lines, as they are
+        i32 n = 0;
+        if (backup_owns_read(list(), &o, &err) == 1) {
+            for (i32 i = 0; i < o.n; i++)
+                if (o.e[i].gone_since) {
+                    o.e[i].gone_since = backup_now_100ns() - BACKUP_KEEP_GONE_100NS - 10000000;
+                    n++;
+                }
+            backup_owns_write(list(), l, o);
+        }
+        free(o.e);
+        return n;
+    }
+};
 
-    // Sessions too: a.mp4, not the fresh one nor the .part
+// Backup on folders: clips by default, sessions when asked, never fresh or .part files; a deleted clip goes 30 days
+// on; past the cap the oldest session goes first; a measure changes nothing.
+TEST(test_backup)
+{
+    BackupTest b(L"backup");
+    const Path &from = b.from, &to = b.to;
+    auto has = [](const Path &dir, const wchar_t *rel) { return path_exists(path_join(dir, rel).s); };
+    b.put(from, L"Sessions\\2026\\a.mp4", "a", 3600);
+    b.put(from, L"Sessions\\2026\\fresh.mp4", "f", 10); // still being written, maybe
+    b.put(from, L"Sessions\\2026\\b.mp4.part", "p", 3600);
+    b.put(from, L"Sessions\\2026\\old.mp4", "o", 7200);
+    b.put(from, L"Clips\\2026\\c.mp4", "c", 3600);
+    b.put(from, L"Clips\\2026\\gone.mp4", "g", 7200);
+    b.put(from, L"Clips\\2026\\Source\\d.mp4", "d", 3600);
+    b.put(from, L"Data\\a.session.txt", "r", 3600);
+    b.put(from, L"Data\\c.rkdr", "e", 3600);
+
+    T(b.run() == BACKUP_DONE && g_backup.done == 5 && g_backup.total == 5 && !g_backup.dropped && !g_backup.blocked);
+    T(has(to, L"Clips\\2026\\c.mp4") && has(to, L"Clips\\2026\\Source\\d.mp4") && has(to, L"Data\\a.session.txt") &&
+      !has(to, L"Sessions\\2026\\a.mp4"));
+    T(g_backup.used[BK_DATA] == 2 && g_backup.used[BK_CLIP] == 3 && !g_backup.used[BK_SESSION] && !g_backup.others &&
+      g_backup.last_us > 0);
+    // Nothing changed: nothing is copied again
+    T(b.run() == BACKUP_DONE && !g_backup.done && !g_backup.total && !g_backup.dropped);
+
+    // Sessions too: not the fresh one nor the .part
     g_backup.sessions = true;
-    run();
-    T(g_backup.done == 1 && has(path_join(bses, L"a.mp4")) && !has(path_join(bses, L"fresh.mp4")) &&
-      !has(path_join(bses, L"b.mp4.part")));
+    T(b.run() == BACKUP_DONE && g_backup.done == 2 && has(to, L"Sessions\\2026\\a.mp4") &&
+      !has(to, L"Sessions\\2026\\fresh.mp4") && !has(to, L"Sessions\\2026\\b.mp4.part"));
 
     // Thirty days on, the deleted clip goes; the session the save folder let go stays
-    if (FILE *lf = _wfopen(ledger.s, L"wb")) {
-        fprintf(lf, "%lld Clips\\2026\\gone.mp4\n", (long long)(backup_now_100ns() - BACKUP_KEEP_GONE_100NS - 10000000));
-        fclose(lf);
-    }
-    run();
-    T(g_backup.dropped == 1 && !has(path_join(bclips, L"gone.mp4")) && has(path_join(bses, L"old.mp4")));
+    b.gone(from, L"Clips\\2026\\gone.mp4");
+    b.gone(from, L"Sessions\\2026\\old.mp4");
+    T(b.run() == BACKUP_DONE && !g_backup.dropped && has(to, L"Clips\\2026\\gone.mp4"));
+    T(b.age() == 1);
+    T(b.run() == BACKUP_DONE && g_backup.dropped == 1 && !has(to, L"Clips\\2026\\gone.mp4") &&
+      has(to, L"Sessions\\2026\\old.mp4"));
 
     // A measure only reads, whatever the cap
     g_backup.cap_gb = 4.5e-9f; // 4 bytes
     g_backup.measure_only = true;
     LONG was = g_backup.state;
-    run();
-    T(g_backup.state == was && has(path_join(bses, L"old.mp4")) && has(path_join(bses, L"a.mp4")));
+    T(b.run() == was && has(to, L"Sessions\\2026\\old.mp4") && has(to, L"Sessions\\2026\\a.mp4"));
     g_backup.measure_only = false;
     // 5 bytes: Data (2) and both clips fit, then the newer session; the older one goes
     g_backup.cap_gb = 5.5e-9f;
-    run();
-    T(has(path_join(bses, L"a.mp4")) && !has(path_join(bses, L"old.mp4")) && g_backup.used[BK_SESSION] == 1);
+    b.run();
+    T(has(to, L"Sessions\\2026\\a.mp4") && !has(to, L"Sessions\\2026\\old.mp4") && g_backup.used[BK_SESSION] == 1);
     // 4 bytes: the other session too, the clips stay
     g_backup.cap_gb = 4.5e-9f;
-    run();
-    T(!has(path_join(bses, L"a.mp4")) && has(path_join(bclips, L"c.mp4")) && g_backup.used[BK_SESSION] == 0);
+    b.run();
+    T(!has(to, L"Sessions\\2026\\a.mp4") && has(to, L"Clips\\2026\\c.mp4") && !g_backup.used[BK_SESSION]);
+}
 
-    T(backup_same_folder(from, from) && !backup_same_folder(from, to));
-    DeleteCriticalSection(&g_backup.lock);
-    g_backup.state = BACKUP_IDLE;
-    g_backup.sessions = false;
+// The backup folder that is the save folder under another name, is inside it, or holds it: no run, so nothing goes
+// past the cap there.
+TEST(test_backup_same_folder)
+{
+    BackupTest b(L"backup-same");
+    b.put(b.from, L"Clips\\2026\\a.mp4", "aaaa", 3600);
+    b.put(b.from, L"Clips\\2026\\b.mp4", "bbbb", 7200);
+    g_backup.cap_gb = 5e-9f; // one of the two fits
+    auto kept = [&] { return b.holds(b.from, L"Clips\\2026\\a.mp4", "aaaa") && b.holds(b.from, L"Clips\\2026\\b.mp4", "bbbb"); };
+    Path other = {};
+    swprintf(other.s, MAX_PATH, L"\\\\?\\%s", b.from.s); // the same folder by another text
+    const Path tos[] = {b.from, other, path_join(b.from, L"Backup"), b.root};
+    for (const Path &to : tos) {
+        g_backup.to = to;
+        for (i32 i = 0; i < 2; i++)
+            T(b.run() == BACKUP_FAILED && strstr(g_backup.error, "are the same, or one is inside") && !g_backup.dropped && kept());
+    }
+    // Beside each other, also with one's name the start of the other's: a run
+    g_backup.to = path_join(b.root, L"from2");
     g_backup.cap_gb = -1;
+    T(b.run() == BACKUP_DONE && g_backup.done == 2 && kept());
+}
 
-    SHFILEOPSTRUCTW op = {};
-    wchar_t dbl[MAX_PATH + 2] = {};
-    wcscpy_s(dbl, MAX_PATH, root.s);
-    op.wFunc = FO_DELETE;
-    op.pFrom = dbl;
-    op.fFlags = FOF_NO_UI;
-    SHFileOperationW(&op);
+// Files in the backup folder that aren't the backup's copies: never deleted, written over or counted to the cap.
+TEST(test_backup_other_files)
+{
+    BackupTest b(L"backup-others");
+    b.put(b.to, L"Data\\taxes.xlsx", "taxes", 90 * 86400);
+    b.put(b.to, L"Clips\\2026\\theirs.mp4", "theirs", 7200);
+    b.put(b.to, L"Clips\\2026\\same name.mp4", "another", 7200);
+    b.put(b.from, L"Clips\\2026\\same name.mp4", "ours", 3600);
+    b.put(b.from, L"Clips\\2026\\mine.mp4", "mine", 3600);
+    auto kept = [&] {
+        return b.holds(b.to, L"Data\\taxes.xlsx", "taxes") && b.holds(b.to, L"Clips\\2026\\theirs.mp4", "theirs") &&
+               b.holds(b.to, L"Clips\\2026\\same name.mp4", "another");
+    };
+    g_backup.cap_gb = 5e-9f; // less than the others take: ours still fits
+    for (i32 i = 0; i < 3; i++) {
+        T(b.run() == BACKUP_DONE && g_backup.done == (i == 0) && g_backup.blocked == 1 && !g_backup.dropped && kept());
+        T(b.holds(b.to, L"Clips\\2026\\mine.mp4", "mine") && g_backup.others == 18 && g_backup.used[BK_CLIP] == 4);
+        T(b.age() == 0); // none of them counts as a deleted clip
+    }
+    Path was = g_app.config.backup_dir;
+    bool on = g_app.config.backup_on;
+    g_app.config.backup_dir = b.to;
+    g_app.config.backup_on = true;
+    char status[300];
+    backup_status(status, sizeof status);
+    T(strstr(status, "1 not copied") != 0);
+    g_app.config.backup_dir = was;
+    g_app.config.backup_on = on;
+
+    // A copy of ours that someone changed is theirs now
+    b.put(b.to, L"Clips\\2026\\mine.mp4", "changed", 60);
+    b.put(b.from, L"Clips\\2026\\mine.mp4", "newer", 600);
+    T(b.run() == BACKUP_DONE && g_backup.blocked == 2 && b.holds(b.to, L"Clips\\2026\\mine.mp4", "changed"));
+    b.gone(b.from, L"Clips\\2026\\mine.mp4");
+    b.run();
+    T(b.age() == 0 && b.run() == BACKUP_DONE && !g_backup.dropped && b.holds(b.to, L"Clips\\2026\\mine.mp4", "changed"));
+    // One made between the listing and the copy is seen when the copy goes in
+    BackupFile e = {};
+    wcscpy_s(e.rel, L"Clips\\2026\\same name.mp4");
+    e.kind = BK_CLIP;
+    e.at_src = e.changed = true;
+    backup_copy(e);
+    T(kept() && !e.ours && g_backup.blocked == 2);
+}
+
+// The save folder is another one now, as after its drive died: the copies from the one before all stay.
+TEST(test_backup_new_save_folder)
+{
+    BackupTest b(L"backup-new");
+    b.put(b.from, L"Clips\\2026\\a.mp4", "aaaa", 3600);
+    b.put(b.from, L"Data\\a.rkdr", "edit", 3600);
+    T(b.run() == BACKUP_DONE && g_backup.done == 2);
+    Path first = b.list();
+    Path away = path_join(b.root, L"away");
+    T(MoveFileW(b.from.s, away.s) != 0);
+    b.put(b.from, L"Clips\\2026\\b.mp4", "bb", 3600); // the same path, a new folder
+    b.put(b.from, L"Data\\b.rkdr", "edit", 3600);
+    T(wcscmp(first.s, b.list().s) != 0);
+    g_backup.cap_gb = 7e-9f;
+    for (i32 i = 0; i < 3; i++) {
+        T(b.run() == BACKUP_DONE && !g_backup.dropped);
+        T(b.age() == 0 && b.holds(b.to, L"Clips\\2026\\a.mp4", "aaaa") && b.holds(b.to, L"Data\\a.rkdr", "edit") &&
+          b.holds(b.to, L"Clips\\2026\\b.mp4", "bb"));
+    }
+}
+
+// Two PCs with one backup folder: neither deletes or writes over the other's copies.
+TEST(test_backup_two_pcs)
+{
+    BackupTest b(L"backup-pcs");
+    Path from[] = {b.from, path_join(b.root, L"from of the other")};
+    Path local[] = {g_app.paths.local_dir, path_join(b.root, L"local of the other")};
+    SHCreateDirectoryExW(0, local[1].s, 0);
+    b.put(from[0], L"Clips\\2026\\a.mp4", "aaaa", 7200);
+    b.put(from[0], L"Data\\favourites.txt", "a", 7200);
+    b.put(from[1], L"Clips\\2026\\b.mp4", "bbbb", 3600);
+    b.put(from[1], L"Data\\favourites.txt", "bb", 3600);
+    g_backup.cap_gb = 6e-9f; // each has room for its own only
+    for (i32 i = 0; i < 6; i++) {
+        g_backup.from = from[i % 2];
+        g_app.paths.local_dir = local[i % 2];
+        T(b.run() == BACKUP_DONE && !g_backup.dropped && g_backup.blocked == i % 2 && b.age() == 0);
+        T(b.holds(b.to, L"Clips\\2026\\a.mp4", "aaaa") && b.holds(b.to, L"Data\\favourites.txt", "a"));
+        T(i == 0 || b.holds(b.to, L"Clips\\2026\\b.mp4", "bbbb"));
+    }
+}
+
+// An edit undone puts the original, which is older, back over the rendered clip: the backup's copy follows.
+TEST(test_backup_edit_undone)
+{
+    BackupTest b(L"backup-undone");
+    b.put(b.from, L"Clips\\2026\\a.mp4", "edited", 3600);
+    b.put(b.from, L"Clips\\2026\\Source\\a.mp4", "the original", 7200);
+    T(b.run() == BACKUP_DONE && g_backup.done == 2);
+    T(MoveFileExW(path_join(b.from, L"Clips\\2026\\Source\\a.mp4").s, path_join(b.from, L"Clips\\2026\\a.mp4").s,
+                  MOVEFILE_REPLACE_EXISTING) != 0);
+    T(b.run() == BACKUP_DONE && g_backup.done == 1 && b.holds(b.to, L"Clips\\2026\\a.mp4", "the original"));
+    T(b.age() == 1 && b.run() == BACKUP_DONE && g_backup.dropped == 1);
+    T(b.holds(b.to, L"Clips\\2026\\a.mp4", "the original") && !b.holds(b.to, L"Clips\\2026\\Source\\a.mp4", "the original"));
+}
+
+// The list of the backup's copies missing, damaged or unreadable: nothing is deleted. Files with a clip's own size and
+// time are taken as its copies again, others aren't.
+TEST(test_backup_list)
+{
+    BackupTest b(L"backup-list");
+    static Path unread;
+    unread = {};
+    static DWORD code;
+    code = ERROR_SHARING_VIOLATION;
+    auto fail = [](const wchar_t *p, i32) -> DWORD { return unread.s[0] && !_wcsicmp(p, unread.s) ? code : 0; };
+    b.put(b.from, L"Clips\\2026\\a.mp4", "aaaa", 3600);
+    b.put(b.from, L"Clips\\2026\\gone.mp4", "gone", 7200);
+    T(b.run() == BACKUP_DONE && g_backup.done == 2);
+    b.gone(b.from, L"Clips\\2026\\gone.mp4");
+    b.run();
+    T(b.age() == 1);
+    auto kept = [&] { return b.holds(b.to, L"Clips\\2026\\a.mp4", "aaaa") && b.holds(b.to, L"Clips\\2026\\gone.mp4", "gone"); };
+    Path list = b.list();
+    i64 size = 0;
+    char *text = read_file(list.s, &size);
+    T(text != 0);
+    if (!text) return;
+
+    // Held by another program: no run, and the list stays as it is
+    g_read_fail = fail;
+    unread = list;
+    T(b.run() == BACKUP_FAILED && kept());
+    unread = {};
+    char *after = read_file(list.s, 0);
+    T(after && !strcmp(after, text));
+    free(after);
+
+    // The clips' folder can't be listed, at its start or after some of it, or isn't there: nothing counts as deleted
+    unread = path_join(b.from, L"Clips\\2026");
+    T(b.run() == BACKUP_FAILED && !g_backup.dropped && kept());
+    code = ERROR_PATH_NOT_FOUND;
+    T(b.run() == BACKUP_DONE && !g_backup.dropped && kept());
+    // Nor is the backup's, and what is listed of it is remembered
+    code = ERROR_SHARING_VIOLATION;
+    unread = path_join(b.to, L"Clips\\2026");
+    T(b.run() == BACKUP_FAILED && !g_backup.dropped && !g_backup.done && kept());
+    unread = {};
+    g_read_fail = 0;
+    T(b.age() == 1);
+
+    // Missing, cut short at any of its lines, or with one character changed: the clip still there is ours again, and the
+    // deleted one no longer
+    g_backup.cap_gb = 1e-9f;
+    i32 bad = 0, tries = 0;
+    auto with = [&](const char *t, i64 n) {
+        if (t) {
+            FILE *f = _wfopen(list.s, L"wb");
+            if (!f) { bad++; return; }
+            fwrite(t, 1, (size_t)n, f);
+            fclose(f);
+        } else {
+            DeleteFileW(list.s);
+        }
+        tries++;
+        bad += b.run() != BACKUP_DONE || g_backup.dropped || !kept() || g_backup.used[BK_CLIP] != 4 || g_backup.others != 4;
+    };
+    with(0, 0);
+    with("", 0);
+    for (char *p = text; (p = strchr(p, '\n')) != 0; p++)
+        if (p[1]) with(text, p + 1 - text);
+    with(text, size - 1);
+    for (i64 i = 0; i < size; i += 7) {
+        char was = text[i];
+        text[i] = was == '1' ? '2' : '1';
+        with(text, size);
+        text[i] = was;
+    }
+    T(tries > 10 && !bad);
+    free(text);
 }
 
 // The perf object of the daily stats: percentiles and bands, and an object that's small and has only numbers, on/off,

@@ -2,11 +2,19 @@
 // thread. It mirrors <save_dir>\{Data,Clips\<year>,Clips\<year>\Source,Sessions\<year>} into the same folders under
 // backup_dir. Each run lists both sides and plans every file (backup_plan): Data is always kept, then the newest
 // clips, then the newest sessions, up to the space cap; what's past the cap is deleted at the backup or not copied.
+//
+// Only the backup's own copies are ever deleted or written over: files it put there from this save folder, still with
+// the size and time it left them. <local>\backup-<hash>.txt lists them, one list for each save folder and backup folder
+// (backup_list_path). A file there with a clip's own size and time counts as its copy too. Any other file stays, takes
+// no part in the cap, and a clip whose name it has isn't copied. With the list missing or damaged a run deletes
+// nothing; with one that can't be read there is no run. Nor is there when the two folders are one, one is inside the
+// other, or that can't be found out.
+//
 // A clip or Data file deleted from the save folder stays at the backup for 30 days from the run that first finds it
-// gone; Deleted.txt at the backup's root holds those times, and its time is the last backup's. Sessions the save
-// folder let go stay at the backup until the cap needs their room. Files written in the last two minutes wait for the
-// next run. It runs a minute after start, then on a timer, and on Back up now. A measure-only run (Options) lists the
-// backup without changing it.
+// gone. Nothing counts as deleted in a folder that couldn't be listed whole. Sessions the save folder let go stay at
+// the backup until the cap needs their room. Files written in the last two minutes wait for the next run. It runs a
+// minute after start, then on a timer, and on Back up now. A measure-only run (Options) lists the backup without
+// changing it.
 
 enum BackupState : LONG { BACKUP_IDLE, BACKUP_RUNNING, BACKUP_DONE, BACKUP_FAILED };
 enum BackupKind : u8 { BK_DATA, BK_CLIP, BK_SESSION, BK_KINDS };
@@ -16,12 +24,17 @@ enum BackupAct : u8 { BK_KEEP, BK_COPY, BK_DROP, BK_SKIP };
 struct BackupFile {
     wchar_t rel[MAX_PATH]; // the same under the save folder and the backup folder
     u64 size;              // the save folder's, else the backup's
-    u64 bk_size;           // the backup's
     i64 written;           // 100 ns since 1601: the save folder's, else the backup's
+    u64 bk_size;           // the backup's
+    i64 bk_written;
+    u64 was_size;          // the save folder's when it was last copied
+    i64 was_written;
     i64 gone_since;        // when a run first found it missing from the save folder; 0 = not gone
     u8 kind, act;
     bool at_src, at_bk;
-    bool newer;            // the save folder's is newer than the backup's, or the backup has none
+    bool ours;             // the backup's file is our copy, as we left it
+    bool unknown;          // its folder in the save folder couldn't be listed whole: missing there says nothing
+    bool changed;          // the save folder's isn't what was last copied, or the backup has none
     bool fresh;            // written in the last two minutes, so maybe still being written: not copied this run
 };
 
@@ -37,15 +50,18 @@ struct Backup {
     char current[128];     // the file being copied
     char error[200];       // the first failure of the last run
     i32 done, total, failed, dropped;
+    i32 blocked;           // not copied: a file that isn't ours has the name
     u64 bytes;             // copied in the last run
     volatile LONG64 file_got, file_size;
     i64 ended_us;          // when the last run ended
-    // What the backup holds by kind, and its room: the drive's free space plus what the backup holds
+    // What our copies take by kind, what other files in the same folders take, and the room: the drive's free space
+    // plus our copies
     bool measured;
-    u64 used[BK_KINDS], room;
-    i64 last_us;           // the last finished backup (Deleted.txt's time); 0 = none
+    u64 used[BK_KINDS], others, room;
+    i64 last_us;           // the last backup without a failure (the list's `last`); 0 = none
     // What the run works on, copied from the config when it starts
     Path from, to;
+    u64 list_hash;         // of the list's path: names this backup's half-copied file
     bool sessions, measure_only;
     f32 cap_gb;
 };
@@ -55,7 +71,8 @@ static const i64 BACKUP_EVERY_US = 30ll * 60 * 1000000;
 static const i64 BACKUP_SETTLE_100NS = 2ll * 60 * 10000000; // a file this fresh may still be being written
 static const i64 BACKUP_KEEP_GONE_100NS = 30ll * 24 * 3600 * 10000000; // a deleted clip stays this long
 static const u64 BACKUP_GB = 1000000000ull;
-static const wchar_t BACKUP_LEDGER[] = L"Deleted.txt";
+static const i64 BACKUP_STAMP_100NS = 2ll * 10000000; // how far a FAT drive or a NAS may round a file's time
+static const ULONGLONG BACKUP_LIST_EVERY_MS = 60000;  // how often a long run writes its list
 
 static void ui_wake(i32 frames); // ui.cpp
 
@@ -88,15 +105,25 @@ static int backup_rank_cmp(const void *pa, const void *pb)
 // sessions newest first. Data is always kept; the rest is kept until one doesn't fit under the cap, and from there on
 // goes: deleted at the backup (BK_DROP) or not copied (BK_SKIP). Clip and Data files gone from the save folder for
 // 30 days go first of all. A file only at the save folder isn't copied while fresh, nor a session unless sessions are
-// wanted. Returns the bytes the backup holds after the run.
-static u64 backup_plan(BackupFile *f, i32 n, u64 cap, i64 now, bool sessions)
+// wanted. A file at the backup that isn't ours is left out (BK_SKIP), and without `drop` nothing goes. Returns the
+// bytes our copies take after the run.
+static u64 backup_plan(BackupFile *f, i32 n, u64 cap, i64 now, bool sessions, bool drop)
 {
     qsort(f, n, sizeof *f, backup_rank_cmp);
     u64 total = 0;
     bool full = false;
     for (i32 i = 0; i < n; i++) {
         BackupFile &e = f[i];
-        if (!e.at_src && e.kind != BK_SESSION && e.gone_since && now - e.gone_since >= BACKUP_KEEP_GONE_100NS) {
+        if (e.at_bk && !e.ours) {
+            e.act = BK_SKIP;
+            continue;
+        }
+        if (!e.at_src && e.unknown) { // it may still be in the save folder
+            total += e.bk_size;
+            e.act = BK_KEEP;
+            continue;
+        }
+        if (drop && !e.at_src && e.kind != BK_SESSION && e.gone_since && now - e.gone_since >= BACKUP_KEEP_GONE_100NS) {
             e.act = BK_DROP;
             continue;
         }
@@ -107,10 +134,11 @@ static u64 backup_plan(BackupFile *f, i32 n, u64 cap, i64 now, bool sessions)
         }
         if (e.kind != BK_DATA && (full || total + e.size > cap)) {
             full = true;
-            e.act = e.at_bk ? BK_DROP : BK_SKIP;
+            e.act = !e.at_bk ? BK_SKIP : drop ? BK_DROP : BK_KEEP;
+            if (e.act == BK_KEEP) total += e.bk_size;
             continue;
         }
-        bool copy = e.at_src && e.newer && !e.fresh && wanted;
+        bool copy = e.at_src && e.changed && !e.fresh && wanted;
         total += copy || !e.at_bk ? e.size : e.bk_size;
         e.act = copy ? BK_COPY : BK_KEEP;
     }
@@ -146,6 +174,7 @@ static bool backup_is_year(const wchar_t *name)
 struct BackupList {
     BackupFile *f;
     i32 n, cap;
+    bool short_bk; // a folder at the backup couldn't be listed: its files aren't in here
 };
 
 static BackupFile *backup_add(BackupList *l)
@@ -162,43 +191,64 @@ static BackupFile *backup_add(BackupList *l)
     return e;
 }
 
-// The files of one mirrored folder on both sides (the save folder's only when `src`)
+// The files of one mirrored folder on both sides (the save folder's only when `src`). When the backup's can't be
+// listed whole, none of the folder's files are added: the run leaves it alone.
 static void backup_list_dir(BackupList *l, const wchar_t *rel_dir, u8 kind, bool src, i64 now)
 {
     i32 first = l->n;
     size_t rl = wcslen(rel_dir) + 1;
+    bool unknown = false;
     for (i32 side = src ? 0 : 1; side < 2 && !g_backup.stop; side++) {
-        WIN32_FIND_DATAW fd;
-        Path pattern = path_join(path_join(side ? g_backup.to : g_backup.from, rel_dir), L"*");
-        HANDLE h = FindFirstFileW(pattern.s, &fd);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        do {
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || backup_skip_name(fd.cFileName)) continue;
-            i64 written = backup_ft(fd.ftLastWriteTime);
-            u64 size = ((u64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
-            BackupFile *e = 0;
-            if (side)
-                for (i32 i = first; i < l->n && !e; i++)
-                    if (!_wcsicmp(l->f[i].rel + rl, fd.cFileName)) e = &l->f[i];
-            if (!e) {
-                if (!(e = backup_add(l))) break;
-                swprintf(e->rel, MAX_PATH, L"%s\\%s", rel_dir, fd.cFileName);
-                e->kind = kind;
-                e->size = size;
-                e->written = written;
-            }
-            if (!side) {
-                e->at_src = true;
-                e->fresh = now - written < BACKUP_SETTLE_100NS;
-                e->newer = true;
-            } else {
-                e->at_bk = true;
-                e->bk_size = size;
-                if (e->at_src) e->newer = e->written > written;
-            }
-        } while (!g_backup.stop && FindNextFileW(h, &fd));
-        FindClose(h);
+        WIN32_FIND_DATAW fd = {};
+        Path dir = path_join(side ? g_backup.to : g_backup.from, rel_dir);
+        DWORD err = g_read_fail ? g_read_fail(dir.s, 0) : 0;
+        HANDLE h = err ? INVALID_HANDLE_VALUE : FindFirstFileW(path_join(dir, L"*").s, &fd);
+        if (h == INVALID_HANDLE_VALUE && !err) err = GetLastError();
+        if (!err) {
+            i32 at = 1;
+            do {
+                if ((err = g_read_fail ? g_read_fail(dir.s, at++) : 0) != 0) break;
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || backup_skip_name(fd.cFileName)) continue;
+                i64 written = backup_ft(fd.ftLastWriteTime);
+                u64 size = ((u64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+                BackupFile *e = 0;
+                if (side)
+                    for (i32 i = first; i < l->n && !e; i++)
+                        if (!_wcsicmp(l->f[i].rel + rl, fd.cFileName)) e = &l->f[i];
+                if (!e) {
+                    if (!(e = backup_add(l))) {
+                        err = ERROR_NOT_ENOUGH_MEMORY;
+                        break;
+                    }
+                    swprintf(e->rel, MAX_PATH, L"%s\\%s", rel_dir, fd.cFileName);
+                    e->kind = kind;
+                    e->size = size;
+                    e->written = written;
+                }
+                if (!side) {
+                    e->at_src = true;
+                    e->fresh = now - written < BACKUP_SETTLE_100NS;
+                } else {
+                    e->at_bk = true;
+                    e->bk_size = size;
+                    e->bk_written = written;
+                }
+            } while (!g_backup.stop && (FindNextFileW(h, &fd) || (err = GetLastError(), false)));
+            if (err == ERROR_NO_MORE_FILES) err = 0;
+            FindClose(h);
+        }
+        if (!err) continue;
+        bool none = err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+        if (!none)
+            backup_fail(0, "%ls %s couldn't be read (%d)", rel_dir, side ? "at the backup" : "in the save folder", (int)err);
+        if (!side) {
+            unknown = true; // also when it isn't there: a folder gone as a whole isn't taken for clips deleted
+        } else if (!none) {
+            l->n = first;
+            l->short_bk = true;
+        }
     }
+    for (i32 i = first; i < l->n; i++) l->f[i].unknown = unknown;
 }
 
 // The year folders under <side>\<top> on either side, ascending
@@ -246,89 +296,280 @@ static void backup_list(BackupList *l, i64 now)
     }
 }
 
-static u64 backup_rel_hash(const wchar_t *rel)
+// ---------------------------------------------------------------------------------------------------------------
+// Which folders the two are
+
+struct BackupFolder {
+    Path path; // without links and mapped drives in it
+    u32 volume;
+    u64 id;
+};
+
+// A folder's (or file's) volume and ID: 0, or the error. Some drives give no ID: that's an error too.
+static DWORD backup_folder(const wchar_t *path, BackupFolder *out)
+{
+    *out = {};
+    HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError();
+    BY_HANDLE_FILE_INFORMATION info;
+    DWORD err = GetFileInformationByHandle(h, &info) ? 0 : GetLastError();
+    DWORD n = err ? 0 : GetFinalPathNameByHandleW(h, out->path.s, MAX_PATH, 0);
+    if (!err && (!n || n >= MAX_PATH)) err = n ? ERROR_FILENAME_EXCED_RANGE : GetLastError();
+    CloseHandle(h);
+    if (err) return err;
+    out->volume = info.dwVolumeSerialNumber;
+    out->id = ((u64)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    return out->id ? 0 : ERROR_NOT_SUPPORTED;
+}
+
+// Whether `in` is the folder `of` or inside it, going up from `in` to its drive or share. *err when a folder on the
+// way can't be read.
+static bool backup_within(const BackupFolder &in, const BackupFolder &of, DWORD *err)
+{
+    BackupFolder at = in;
+    for (;;) {
+        if (at.volume == of.volume && at.id == of.id) return true;
+        Path up = at.path;
+        wchar_t *root = up.s + (wcsncmp(up.s, L"\\\\?\\", 4) ? 0 : 4);
+        size_t n = wcslen(root);
+        while (n && root[n - 1] == L'\\') root[--n] = 0;
+        i32 parts = 0;
+        for (wchar_t *c = root; *c; c++) parts += *c == L'\\';
+        if (parts < (_wcsnicmp(root, L"UNC\\", 4) ? 1 : 3)) return false; // at a drive, or UNC\<server>\<share>
+        wchar_t *slash = wcsrchr(root, L'\\');
+        slash[parts == 1] = 0; // "C:\" keeps its backslash
+        if ((*err = backup_folder(up.s, &at)) != 0) return false;
+    }
+}
+
+// Why the backup can't run between the two folders, "" when it can: they are one folder, under whatever names, one is
+// inside the other, or that can't be found out. `probe` also looks whether a file made in one shows in the other: two
+// shares of a NAS can be one folder with two IDs.
+static void backup_folders_check(const Path &from, const Path &to, bool probe, BackupFolder *f, BackupFolder *t,
+                                 char *why, i32 cap)
+{
+    why[0] = 0;
+    DWORD err = backup_folder(from.s, f);
+    if (!err) err = backup_folder(to.s, t);
+    bool one = !err && (backup_within(*t, *f, &err) || (!err && backup_within(*f, *t, &err)));
+    if (!one && !err && probe) {
+        wchar_t name[48];
+        LARGE_INTEGER tick;
+        QueryPerformanceCounter(&tick);
+        swprintf(name, COUNT(name), L".rekodr-%08x%016llx.tmp", (u32)GetCurrentProcessId(), (unsigned long long)tick.QuadPart);
+        HANDLE h = CreateFileW(path_join(to, name).s, GENERIC_WRITE | DELETE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, CREATE_NEW,
+                               FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, 0);
+        if (h == INVALID_HANDLE_VALUE) {
+            snprintf(why, cap, "nothing can be written to the backup folder (%d)", (int)GetLastError());
+            return;
+        }
+        one = path_exists(path_join(from, name).s);
+        CloseHandle(h);
+    }
+    if (one) snprintf(why, cap, "the backup folder and the save folder are the same, or one is inside the other");
+    else if (err) snprintf(why, cap, "it can't be told whether the backup folder is the save folder (%d)", (int)err);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The list of our copies
+
+struct BackupOwn {
+    u64 hash;                 // of rel
+    i64 was_written, written; // the save folder's file when it was copied, and the copy
+    u64 was_size, size;
+    i64 gone_since;
+    wchar_t rel[MAX_PATH];
+    bool seen;
+};
+
+struct BackupOwns {
+    BackupOwn *e;
+    i32 n, cap;
+    i64 last; // when the last backup without a failure ended, 100 ns since 1601
+};
+
+static const char BACKUP_FORMAT[] = "rekodr backup 1";
+
+static u64 backup_rel_hash(const wchar_t *rel, u64 h = 14695981039346656037ull)
 {
     wchar_t low[MAX_PATH];
     size_t n = 0;
     for (; rel[n] && n < MAX_PATH - 1; n++) low[n] = towlower(rel[n]);
-    return fnv64(low, n * sizeof(wchar_t));
+    return fnv64(low, n * sizeof(wchar_t), h);
 }
 
-// Deleted.txt: a line per clip or Data file gone from the save folder, "<100 ns since 1601> <path under the
-// backup>". Sets each listed file's gone_since, and now for one newly gone. Returns the file's time, 0 if none.
-static i64 backup_ledger_read(BackupList *l, i64 now)
+// The list for this save folder and this backup folder. Another folder at the same path, as on a new drive, has
+// another ID and so a list of its own.
+static Path backup_list_path(const BackupFolder &f, const BackupFolder &t)
 {
-    struct Gone { u64 hash; i64 since; };
-    Gone *gone = 0;
-    i32 n = 0, cap = 0;
-    Path file = path_join(g_backup.to, BACKUP_LEDGER);
-    i64 at = 0;
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (GetFileAttributesExW(file.s, GetFileExInfoStandard, &fa)) at = backup_ft(fa.ftLastWriteTime);
-    if (FILE *f = _wfopen(file.s, L"rb")) {
-        char line[MAX_PATH * 3 + 32];
-        while (fgets(line, sizeof line, f)) {
-            char *end = 0;
-            i64 since = _strtoi64(line, &end, 10);
-            if (end == line || *end != ' ' || since <= 0) continue;
-            char *rel = end + 1;
-            rel[strcspn(rel, "\r\n")] = 0;
-            wchar_t w[MAX_PATH];
-            utf8_to_wide(rel, w, MAX_PATH);
-            if (n == cap) {
-                cap = cap ? cap * 2 : 64;
-                Gone *g = (Gone *)realloc(gone, sizeof *g * (size_t)cap);
-                if (!g) break;
-                gone = g;
+    u64 ids[] = {f.volume, f.id, t.volume, t.id};
+    u64 h = backup_rel_hash(t.path.s, backup_rel_hash(f.path.s, fnv64(ids, sizeof ids)));
+    wchar_t name[48];
+    swprintf(name, COUNT(name), L"backup-%016llx.txt", (unsigned long long)h);
+    return path_join(g_app.paths.local_dir, name);
+}
+
+// Reads the list: the format's line, "last <time>", a line per copy, then "end <hash of all before it>". 1 when it's
+// read whole, 0 when there is none or it's damaged (`o` is empty then), -1 when it can't be read now (*err).
+static i32 backup_owns_read(const Path &file, BackupOwns *o, DWORD *err)
+{
+    *o = {};
+    i64 size = 0;
+    char *text = read_file(file.s, &size, err);
+    if (*err) return -1;
+    if (!text) return 0;
+    char *end = 0;
+    for (char *p = text; (p = strstr(p, "\nend ")) != 0; p++) end = p + 1;
+    bool ok = end && starts_with(text, BACKUP_FORMAT) && text[sizeof BACKUP_FORMAT - 1] == '\n';
+    if (ok) {
+        char *stop = 0;
+        u64 want = _strtoui64(end + 4, &stop, 16);
+        ok = stop == end + 20 && !strcmp(stop, "\n") && want == fnv64(text, (size_t)(end - text));
+    }
+    if (ok) {
+        *end = 0;
+        char *line = text + sizeof BACKUP_FORMAT, *next = strchr(line, '\n');
+        ok = next && sscanf_s(line, "last %lld", &o->last) == 1;
+        for (line = next ? next + 1 : line; ok && *line; line = next) {
+            next = strchr(line, '\n');
+            *next++ = 0; // every line before "end" has one
+            BackupOwn e = {};
+            i32 at = 0;
+            ok = sscanf_s(line, "%lld %llu %lld %llu %lld %n", &e.was_written, &e.was_size, &e.written, &e.size,
+                          &e.gone_since, &at) == 5 && at && line[at];
+            if (!ok) break;
+            utf8_to_wide(line + at, e.rel, MAX_PATH);
+            e.hash = backup_rel_hash(e.rel);
+            if (o->n == o->cap) {
+                i32 cap = o->cap ? o->cap * 2 : 256;
+                BackupOwn *g = (BackupOwn *)realloc(o->e, sizeof *g * (size_t)cap);
+                if (!g) {
+                    ok = false;
+                    break;
+                }
+                o->e = g;
+                o->cap = cap;
             }
-            gone[n++] = {backup_rel_hash(w), since};
+            o->e[o->n++] = e;
         }
-        fclose(f);
     }
-    for (i32 i = 0; i < l->n; i++) {
-        BackupFile &e = l->f[i];
-        if (e.at_src || !e.at_bk || e.kind == BK_SESSION) continue;
-        u64 h = backup_rel_hash(e.rel);
-        e.gone_since = now;
-        for (i32 k = 0; k < n; k++)
-            if (gone[k].hash == h) {
-                e.gone_since = gone[k].since;
-                break;
-            }
-    }
-    free(gone);
-    return at;
+    free(text);
+    if (ok) return 1;
+    free(o->e);
+    *o = {};
+    log_line("backup: the list of its copies is damaged: nothing is deleted this time, and a new one is started");
+    return 0;
 }
 
-static void backup_ledger_write(const BackupList &l)
+// Writes the list whole: our copies among the files, and those listed before in folders this run couldn't read.
+static bool backup_owns_write(const Path &file, const BackupList &l, const BackupOwns &o)
 {
-    Path file = path_join(g_backup.to, BACKUP_LEDGER);
     FILE *f = file_new(file);
-    if (!f) {
-        backup_fail(0, "%ls couldn't be written (%d)", BACKUP_LEDGER, (int)GetLastError());
-        return;
-    }
+    if (!f) return false;
+    u64 hash = fnv64("", 0);
+    auto line = [&](const char *t) {
+        fputs(t, f);
+        hash = fnv64(t, strlen(t), hash);
+    };
+    auto copy = [&](const wchar_t *rel, i64 was_written, u64 was_size, i64 written, u64 size, i64 gone) {
+        char u[MAX_PATH * 3], t[MAX_PATH * 3 + 128];
+        wide_to_utf8(rel, u, sizeof u);
+        snprintf(t, sizeof t, "%lld %llu %lld %llu %lld %s\n", (long long)was_written, (unsigned long long)was_size,
+                 (long long)written, (unsigned long long)size, (long long)gone, u);
+        line(t);
+    };
+    char head[80];
+    snprintf(head, sizeof head, "%s\nlast %lld\n", BACKUP_FORMAT, (long long)o.last);
+    line(head);
     for (i32 i = 0; i < l.n; i++) {
         const BackupFile &e = l.f[i];
-        if (!e.gone_since || e.act == BK_DROP) continue;
-        char rel[MAX_PATH * 3];
-        wide_to_utf8(e.rel, rel, sizeof rel);
-        fprintf(f, "%lld %s\n", (long long)e.gone_since, rel);
+        if (e.at_bk && e.ours) copy(e.rel, e.was_written, e.was_size, e.bk_written, e.bk_size, e.gone_since);
     }
-    if (!file_new_done(f, file)) backup_fail(0, "%ls couldn't be written (%d)", BACKUP_LEDGER, (int)GetLastError());
+    for (i32 i = 0; l.short_bk && i < o.n; i++) {
+        const BackupOwn &e = o.e[i];
+        if (!e.seen) copy(e.rel, e.was_written, e.was_size, e.written, e.size, e.gone_since);
+    }
+    fprintf(f, "end %016llx\n", (unsigned long long)hash);
+    return file_new_done(f, file);
 }
 
-// The free space where the backup folder is, or would be made
-static u64 backup_free(const Path &to)
+static bool backup_stamp_same(u64 size, i64 written, u64 size2, i64 written2)
+{
+    i64 d = written - written2;
+    return size == size2 && d <= BACKUP_STAMP_100NS && d >= -BACKUP_STAMP_100NS;
+}
+
+// Which of the backup's files are ours: those on the list that still are as we left them, and those with a clip's own
+// size and time (copied by a run that didn't end, or before there was a list). Then what changed, and what is gone.
+static void backup_own(BackupList *l, BackupOwns *o, i64 now)
+{
+    for (i32 i = 0; i < l->n; i++) {
+        BackupFile &e = l->f[i];
+        BackupOwn *k = 0;
+        u64 h = backup_rel_hash(e.rel);
+        for (i32 j = 0; j < o->n && !k; j++)
+            if (o->e[j].hash == h && !_wcsicmp(o->e[j].rel, e.rel)) k = &o->e[j];
+        if (k) k->seen = true;
+        if (!e.at_bk) {
+            e.changed = true;
+            continue;
+        }
+        if (k && backup_stamp_same(e.bk_size, e.bk_written, k->size, k->written)) {
+            e.ours = true;
+            e.was_size = k->was_size;
+            e.was_written = k->was_written;
+            e.gone_since = e.at_src ? 0 : k->gone_since;
+        } else if (e.at_src && backup_stamp_same(e.bk_size, e.bk_written, e.size, e.written)) {
+            e.ours = true;
+            e.was_size = e.size;
+            e.was_written = e.written;
+        }
+        if (!e.ours) continue;
+        e.changed = e.at_src && (e.size != e.was_size || e.written != e.was_written);
+        if (!e.at_src && !e.unknown && e.kind != BK_SESSION && !e.gone_since) e.gone_since = now;
+    }
+}
+
+// The free space where the backup folder is, or would be made. False when it can't be read.
+static bool backup_free(const Path &to, u64 *bytes)
 {
     Path p = to;
+    *bytes = 0;
     for (;;) {
         ULARGE_INTEGER avail;
-        if (GetDiskFreeSpaceExW(p.s, &avail, 0, 0)) return avail.QuadPart;
+        if (GetDiskFreeSpaceExW(p.s, &avail, 0, 0)) {
+            *bytes = avail.QuadPart;
+            return true;
+        }
+        DWORD err = GetLastError();
         wchar_t *slash = wcsrchr(p.s, L'\\');
-        if (!slash || slash - p.s < 2) return 0;
+        if ((err != ERROR_PATH_NOT_FOUND && err != ERROR_FILE_NOT_FOUND) || !slash || slash - p.s < 2) return false;
         *slash = 0;
     }
+}
+
+// Whether the backup's file still is the copy we left there, looked at just before it's deleted or written over, and
+// isn't the save folder's own file by another way (a link).
+static bool backup_as_left(const BackupFile &e)
+{
+    Path dst = path_join(g_backup.to, e.rel);
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!e.ours || !GetFileAttributesExW(dst.s, GetFileExInfoStandard, &a) ||
+        !backup_stamp_same(((u64)a.nFileSizeHigh << 32) | a.nFileSizeLow, backup_ft(a.ftLastWriteTime), e.bk_size,
+                           e.bk_written))
+        return false;
+    if (!e.at_src) return true;
+    BackupFolder s, d;
+    return !backup_folder(path_join(g_backup.from, e.rel).s, &s) && !backup_folder(dst.s, &d) &&
+           (s.volume != d.volume || s.id != d.id);
+}
+
+static void backup_blocked(const BackupFile &e)
+{
+    g_backup.blocked++;
+    log_line("backup: %s isn't copied: another file there has its name", log_tag(e.rel).s);
 }
 
 static DWORD CALLBACK backup_progress(LARGE_INTEGER total, LARGE_INTEGER got, LARGE_INTEGER, LARGE_INTEGER, DWORD,
@@ -339,7 +580,8 @@ static DWORD CALLBACK backup_progress(LARGE_INTEGER total, LARGE_INTEGER got, LA
     return g_backup.stop ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
 }
 
-static bool backup_copy(const BackupFile &e)
+// Copies one file, over our own copy or to a name that is free: never over another file.
+static void backup_copy(BackupFile &e)
 {
     Path src = path_join(g_backup.from, e.rel), dst = path_join(g_backup.to, e.rel);
     const wchar_t *name = wcsrchr(e.rel, L'\\');
@@ -355,22 +597,38 @@ static bool backup_copy(const BackupFile &e)
     wchar_t *slash = wcsrchr(dir.s, L'\\');
     if (slash) *slash = 0;
     SHCreateDirectoryExW(0, dir.s, 0);
-    Path part = dst;
-    wcscat_s(part.s, L".part");
+    wchar_t half[48];
+    swprintf(half, COUNT(half), L".rekodr-%016llx.part", (unsigned long long)g_backup.list_hash);
+    Path part = path_join(dir, half); // a name of our own, so no other file is written over
     BOOL cancel = FALSE;
-    bool ok = CopyFileExW(src.s, part.s, backup_progress, 0, &cancel, 0) &&
-              MoveFileExW(part.s, dst.s, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    if (!ok) {
-        DWORD err = GetLastError();
+    DWORD err = CopyFileExW(src.s, part.s, backup_progress, 0, &cancel, 0) ? 0 : GetLastError();
+    bool taken = !err && e.at_bk && !backup_as_left(e);
+    if (!err && !taken && !MoveFileExW(part.s, dst.s, MOVEFILE_WRITE_THROUGH | (e.at_bk ? MOVEFILE_REPLACE_EXISTING : 0))) {
+        err = GetLastError();
+        taken = !e.at_bk && (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS);
+    }
+    if (err || taken) {
         DeleteFileW(part.s); // only the half-copied file of this run
-        if (g_backup.stop) return false;
+        if (g_backup.stop) return;
+        if (taken) {
+            e.ours = false;
+            backup_blocked(e);
+            return;
+        }
         g_backup.failed++;
         backup_fail(u, "couldn't be copied (%d)", (int)err);
-        return false;
+        return;
     }
+    // What the drive made of its size and time: a later run knows the copy by them
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    bool told = GetFileAttributesExW(dst.s, GetFileExInfoStandard, &a) != 0;
+    e.bk_size = told ? ((u64)a.nFileSizeHigh << 32) | a.nFileSizeLow : e.size;
+    e.bk_written = told ? backup_ft(a.ftLastWriteTime) : e.written;
+    e.was_size = e.size;
+    e.was_written = e.written;
+    e.at_bk = e.ours = true;
     g_backup.done++;
     g_backup.bytes += e.size;
-    return true;
 }
 
 static bool backup_dir_exists(const wchar_t *p)
@@ -379,56 +637,117 @@ static bool backup_dir_exists(const wchar_t *p)
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+// What our copies and the other files take now
+static void backup_count(const BackupList &l, u64 (&used)[BK_KINDS], u64 *others)
+{
+    memset(used, 0, sizeof used);
+    *others = 0;
+    for (i32 i = 0; i < l.n; i++)
+        if (l.f[i].at_bk) (l.f[i].ours ? used[l.f[i].kind] : *others) += l.f[i].bk_size;
+}
+
+static i64 backup_us(i64 t) { return t ? (t - 116444736000000000LL) / 10 : 0; }
+
+// The run between two folders that are there. A measure only reads.
+static void backup_run(bool measure)
+{
+    Path list = {};
+    BackupOwns own = {};
+    i32 listed = 0;
+    if (backup_dir_exists(g_backup.to.s)) { // a measure can come before the folder is made
+        char why[160];
+        BackupFolder from, to;
+        backup_folders_check(g_backup.from, g_backup.to, !measure, &from, &to, why, sizeof why);
+        if (why[0]) {
+            if (!measure) backup_fail(0, "%s", why);
+            return;
+        }
+        list = backup_list_path(from, to);
+        g_backup.list_hash = backup_rel_hash(list.s);
+        DWORD err = 0;
+        listed = backup_owns_read(list, &own, &err);
+        if (listed < 0) {
+            if (!measure) backup_fail(0, "the list of its copies can't be read (%d)", (int)err);
+            return;
+        }
+    }
+    i64 now = backup_now_100ns();
+    BackupList l = {};
+    backup_list(&l, now);
+    backup_own(&l, &own, now);
+    u64 used[BK_KINDS], held = 0, others, left;
+    backup_count(l, used, &others);
+    for (u64 u : used) held += u;
+    bool room = backup_free(g_backup.to, &left);
+    if (room) {
+        EnterCriticalSection(&g_backup.lock);
+        memcpy(g_backup.used, used, sizeof used);
+        g_backup.others = others;
+        g_backup.room = left + held;
+        g_backup.last_us = backup_us(own.last);
+        g_backup.measured = true;
+        LeaveCriticalSection(&g_backup.lock);
+    } else if (!measure) {
+        backup_fail(0, "the free space at the backup can't be read");
+    }
+    if (measure || !room || g_backup.stop) {
+        free(l.f);
+        free(own.e);
+        return;
+    }
+    backup_plan(l.f, l.n, backup_cap(g_backup.cap_gb, left + held), now, g_backup.sessions, listed > 0);
+    for (i32 i = 0; i < l.n; i++) {
+        const BackupFile &e = l.f[i];
+        g_backup.total += e.act == BK_COPY;
+        if (e.at_src && e.at_bk && !e.ours) backup_blocked(e);
+    }
+    for (i32 i = 0; i < l.n && !g_backup.stop; i++) {
+        BackupFile &e = l.f[i];
+        if (e.act != BK_DROP) continue;
+        if (!backup_as_left(e)) {
+            e.ours = false;
+        } else if (DeleteFileW(path_join(g_backup.to, e.rel).s)) {
+            g_backup.dropped++;
+            e.at_bk = false;
+        }
+    }
+    auto save = [&] {
+        if (!backup_owns_write(list, l, own)) backup_fail(0, "the list of its copies couldn't be written");
+    };
+    save();
+    ULONGLONG saved = GetTickCount64();
+    for (i32 i = 0; i < l.n && !g_backup.stop; i++) {
+        if (l.f[i].act != BK_COPY) continue;
+        backup_copy(l.f[i]);
+        if (GetTickCount64() - saved < BACKUP_LIST_EVERY_MS) continue;
+        save();
+        saved = GetTickCount64();
+    }
+    if (!g_backup.stop && !g_backup.error[0]) own.last = backup_now_100ns();
+    save();
+    backup_count(l, used, &others);
+    EnterCriticalSection(&g_backup.lock);
+    memcpy(g_backup.used, used, sizeof used);
+    g_backup.others = others;
+    g_backup.last_us = backup_us(own.last);
+    LeaveCriticalSection(&g_backup.lock);
+    free(l.f);
+    free(own.e);
+}
+
 static DWORD WINAPI backup_thread(void *)
 {
     char to[MAX_PATH * 3];
     wide_to_utf8(g_backup.to.s, to, sizeof to);
     bool measure = g_backup.measure_only;
     if (!measure) log_line("backup: to %s%s", to, g_backup.sessions ? ", sessions too" : "");
-    if (!measure) SHCreateDirectoryExW(0, g_backup.to.s, 0);
     if (!backup_dir_exists(g_backup.from.s)) {
         if (!measure) backup_fail(0, "the save folder can't be reached");
-    } else if (!measure && !backup_dir_exists(g_backup.to.s)) {
-        backup_fail(0, "%s can't be reached (%d)", to, (int)GetLastError());
     } else {
-        i64 now = backup_now_100ns();
-        BackupList l = {};
-        backup_list(&l, now);
-        i64 last = backup_ledger_read(&l, now);
-        u64 used[BK_KINDS] = {}, held = 0;
-        for (i32 i = 0; i < l.n; i++) used[l.f[i].kind] += l.f[i].bk_size;
-        for (u64 u : used) held += u;
-        EnterCriticalSection(&g_backup.lock);
-        memcpy(g_backup.used, used, sizeof used);
-        g_backup.room = backup_free(g_backup.to) + held;
-        g_backup.last_us = last ? (last - 116444736000000000LL) / 10 : 0;
-        g_backup.measured = true;
-        LeaveCriticalSection(&g_backup.lock);
-        if (!measure && !g_backup.stop) {
-            backup_plan(l.f, l.n, backup_cap(g_backup.cap_gb, g_backup.room), now, g_backup.sessions);
-            for (i32 i = 0; i < l.n; i++) g_backup.total += l.f[i].act == BK_COPY;
-            for (i32 i = 0; i < l.n && !g_backup.stop; i++) {
-                BackupFile &e = l.f[i];
-                if (e.act != BK_DROP) continue;
-                Path p = path_join(g_backup.to, e.rel);
-                if (DeleteFileW(p.s)) g_backup.dropped++;
-                else e.act = BK_KEEP;
-            }
-            for (i32 i = 0; i < l.n && !g_backup.stop; i++)
-                if (l.f[i].act == BK_COPY && !backup_copy(l.f[i])) l.f[i].act = l.f[i].at_bk ? BK_KEEP : BK_SKIP;
-            if (!g_backup.stop) backup_ledger_write(l);
-            u64 now_used[BK_KINDS] = {};
-            for (i32 i = 0; i < l.n; i++) {
-                const BackupFile &e = l.f[i];
-                if (e.act == BK_COPY) now_used[e.kind] += e.size;
-                else if (e.act == BK_KEEP && e.at_bk) now_used[e.kind] += e.bk_size;
-            }
-            EnterCriticalSection(&g_backup.lock);
-            memcpy(g_backup.used, now_used, sizeof now_used);
-            if (!g_backup.stop) g_backup.last_us = now_us();
-            LeaveCriticalSection(&g_backup.lock);
-        }
-        free(l.f);
+        if (!measure) SHCreateDirectoryExW(0, g_backup.to.s, 0);
+        if (!measure && !backup_dir_exists(g_backup.to.s))
+            backup_fail(0, "%s can't be reached (%d)", to, (int)GetLastError());
+        else backup_run(measure);
     }
     if (measure) {
         InterlockedExchange(&g_backup.state, g_backup.before);
@@ -439,23 +758,12 @@ static DWORD WINAPI backup_thread(void *)
     g_backup.ended_us = now_us();
     g_backup.current[0] = 0;
     LeaveCriticalSection(&g_backup.lock);
-    log_line("backup: %d of %d files copied (%llu bytes), %d deleted, %d failed%s", g_backup.done, g_backup.total,
-             (unsigned long long)g_backup.bytes, g_backup.dropped, g_backup.failed, g_backup.stop ? ", stopped" : "");
+    log_line("backup: %d of %d files copied (%llu bytes), %d deleted, %d failed, %d with a name taken there%s",
+             g_backup.done, g_backup.total, (unsigned long long)g_backup.bytes, g_backup.dropped, g_backup.failed,
+             g_backup.blocked, g_backup.stop ? ", stopped" : "");
     InterlockedExchange(&g_backup.state, g_backup.error[0] ? BACKUP_FAILED : BACKUP_DONE);
     ui_wake(3);
     return 0;
-}
-
-static bool backup_same_folder(const Path &a, const Path &b)
-{
-    wchar_t fa[MAX_PATH], fb[MAX_PATH];
-    if (!GetFullPathNameW(a.s, MAX_PATH, fa, 0) || !GetFullPathNameW(b.s, MAX_PATH, fb, 0)) return false;
-    wchar_t *both[] = {fa, fb};
-    for (wchar_t *p : both) {
-        size_t n = wcslen(p);
-        while (n > 3 && (p[n - 1] == L'\\' || p[n - 1] == L'/')) p[--n] = 0;
-    }
-    return !_wcsicmp(fa, fb);
 }
 
 static void backup_start(bool measure)
@@ -473,18 +781,10 @@ static void backup_start(bool measure)
     g_backup.cap_gb = c.backup_cap_gb;
     g_backup.measure_only = measure;
     g_backup.before = g_backup.state;
-    bool same = backup_same_folder(c.save_dir, c.backup_dir);
-    if (measure && same) return;
     if (!measure) {
         g_backup.error[0] = 0;
-        g_backup.done = g_backup.total = g_backup.failed = g_backup.dropped = 0;
+        g_backup.done = g_backup.total = g_backup.failed = g_backup.dropped = g_backup.blocked = 0;
         g_backup.bytes = 0;
-    }
-    if (same) {
-        backup_fail(0, "the backup folder is the save folder");
-        g_backup.ended_us = now_us();
-        InterlockedExchange(&g_backup.state, BACKUP_FAILED);
-        return;
     }
     InterlockedExchange(&g_backup.state, BACKUP_RUNNING);
     g_backup.thread = thread_start(backup_thread, 0);
@@ -588,6 +888,8 @@ static void backup_status(char *out, i32 cap)
         snprintf(out, cap, "Failed at %s: %s", at, g_backup.error);
     } else if (!c.backup_on) {
         snprintf(out, cap, "Off");
+    } else if (last[0] && g_backup.blocked) {
+        snprintf(out, cap, "%s. %d not copied: other files there have the same name", last, g_backup.blocked);
     } else if (last[0]) {
         snprintf(out, cap, "%s", last);
     } else {

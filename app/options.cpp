@@ -3924,7 +3924,7 @@ static f32 g_backup_cap_draft = -1;
 // What the backup's last run or measure found (backup.cpp)
 struct OptBackup {
     bool measured;
-    u64 used[BK_KINDS], room;
+    u64 used[BK_KINDS], others, room;
 };
 
 static OptBackup opt_backup_read()
@@ -3933,12 +3933,14 @@ static OptBackup opt_backup_read()
     EnterCriticalSection(&g_backup.lock);
     b.measured = g_backup.measured;
     memcpy(b.used, g_backup.used, sizeof b.used);
+    b.others = g_backup.others;
     b.room = g_backup.room;
     LeaveCriticalSection(&g_backup.lock);
     return b;
 }
 
-// What the backup holds as a bar of its cap: clips, then sessions. Past the cap (a draft below what it holds) is red:
+// What the backup's copies take as a bar of its cap: clips, then sessions. Other files in its folders are named below
+// the bar: they take room too, and never go. Past the cap (a draft below what it holds) is red:
 // the oldest sessions go first, then the oldest clips.
 static void opt_backup_space_row(const OptBackup &b)
 {
@@ -3978,6 +3980,12 @@ static void opt_backup_space_row(const OptBackup &b)
         opt_gb((f64)sessions / BACKUP_GB, ss, sizeof ss);
         if (sessions || c.backup_sessions) snprintf(sub, sizeof sub, "Clips %s, sessions %s", cs, ss);
         else snprintf(sub, sizeof sub, "Clips %s", cs);
+        if (b.others) {
+            char os[24];
+            size_t n = strlen(sub);
+            opt_gb((f64)b.others / BACKUP_GB, os, sizeof os);
+            snprintf(sub + n, sizeof sub - n, ". Other files there take %s", os);
+        }
     } else sub[0] = 0;
     opt_row_lines("Space", g_font, sub, sub_col, false, a.x - dp(20));
     opt_row_end();
