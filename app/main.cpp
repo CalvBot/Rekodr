@@ -868,7 +868,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 // RegisterApplicationRestart, only acts on crashes that reach Windows Error Reporting; this handler ends the
 // process first.) The new copy is told the old one's pid in REKODR_AFTER_CRASH and waits for it to be gone. A
 // copy that was itself a restart and crashes within a minute is not restarted, so a crash at startup can't loop.
-// A copy an update started that crashes within a minute restarts as the version before it (update_rollback).
+// A copy on trial after an update that crashes within a minute restarts as the version before it (update_rollback).
 
 static u64  g_started_ms;
 static bool g_after_crash; // this copy was started by a crashing one
@@ -881,7 +881,7 @@ static void restart_after_crash()
     static volatile LONG once;
     if (InterlockedExchange(&once, 1)) return;
     bool rolled_back = update_rollback(); // a new version that crashed straight away: the one before it restarts
-    if (g_app.quitting) return;
+    if (g_app.quitting && !update_going_back()) return;
     if (!rolled_back && g_after_crash && GetTickCount64() - g_started_ms < 60000) {
         log_line("main: not restarting: this copy was started after a crash and ran for under a minute");
         return;
@@ -1338,6 +1338,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     log_line("main: stopped in %llu ms", GetTickCount64() - quit_t0);
     tray_remove(g_app.msg_hwnd);
     ReleaseMutex(single);
+    if (update_going_back()) {
+        update_back_finish(single);
+        return 0;
+    }
     if (g_gpu_restart) {
         CloseHandle(single); // the mutex is gone before the new copy looks for it, however long this one takes to end
         DWORD started = main_restart_start(L"gpu");

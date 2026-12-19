@@ -1586,10 +1586,26 @@ static u32 sup_died(const char *why, u64 lived)
     return wait;
 }
 
+// Whether it died three times in 2 minutes on the last step-down
+static bool sup_last_step()
+{
+    return g_sup.stepdown >= SUP_STEP_CPU && g_sup.deaths[0] && GetTickCount64() - g_sup.deaths[0] < SUP_CALM_MS;
+}
+
+// A recorder died with `code`, 0 when it hung: sup_died, and whether this version, on trial after an update, goes back
+// for it (`back`). On trial the next recorder comes within 5 s, so that it's soon known whether a step-down helps.
+static u32 sup_trial_died(const char *why, u64 lived, u32 code, bool *back)
+{
+    u32 wait = sup_died(why, lived);
+    *back = update_recorder_ended(code, sup_last_step());
+    return update_trial() && wait > 5000 ? 5000 : wait;
+}
+
 static DWORD WINAPI sup_thread(void *)
 {
     sup_gap_load();
     u32 wait = 0;
+    bool back = false;
     while (!sup_stopping()) {
         if (wait && WaitForSingleObject(g_sup.stop, wait) == WAIT_OBJECT_0) break;
         wait = 0;
@@ -1617,7 +1633,8 @@ static DWORD WINAPI sup_thread(void *)
                 char why[64];
                 snprintf(why, sizeof why, code == STILL_ACTIVE ? "didn't answer" : "ended at start (0x%08lx)", code);
                 if (code == STILL_ACTIVE) TerminateProcess(g_sup.process, 1);
-                wait = sup_died(why, 0);
+                wait = sup_trial_died(why, 0, code == STILL_ACTIVE ? 0 : code, &back);
+                if (back) break;
                 continue;
             }
         }
@@ -1666,6 +1683,8 @@ static DWORD WINAPI sup_thread(void *)
         bool told_writing = false;
         const char *why = 0;
         char why_text[64];
+        DWORD ended = 0;     // its exit code, when it ended by itself
+        u64 recording_ms = 0; // since when it records, 0 while it doesn't
         for (;;) {
             i32 r = link_line(&g_sup.link, line, sizeof line, 250, g_sup.stop); // a quit doesn't wait out the 250 ms
             if (r < 0) {
@@ -1673,12 +1692,15 @@ static DWORD WINAPI sup_thread(void *)
                 if (g_sup.process && WaitForSingleObject(g_sup.process, 2000) == WAIT_OBJECT_0)
                     GetExitCodeProcess(g_sup.process, &code);
                 if (code == STILL_ACTIVE) str_set(why_text, "closed the pipe");
-                else snprintf(why_text, sizeof why_text, "ended (0x%08lx)", code);
+                else snprintf(why_text, sizeof why_text, "ended (0x%08lx)", ended = code);
                 why = why_text;
                 if (code == STILL_ACTIVE && g_sup.process) TerminateProcess(g_sup.process, 1);
                 break;
             }
             if (r > 0) sup_line(line, &beat, &beat_moved);
+            if (!g_sup.recording) recording_ms = 0;
+            else if (!recording_ms) recording_ms = GetTickCount64();
+            else if (GetTickCount64() - recording_ms >= UPDATE_RECORDED_MS) update_recorder_works();
             sup_gap_try();
             if (sup_stopping()) break;
             sup_push(false);
@@ -1716,7 +1738,8 @@ static DWORD WINAPI sup_thread(void *)
         reset.kind = EV_AUDIO;
         reset.a = AE_RESET; // its streams went with it
         event_post(reset);
-        wait = sup_died(why, GetTickCount64() - began);
+        wait = sup_trial_died(why, GetTickCount64() - began, ended, &back);
+        if (back) break;
     }
     return 0;
 }

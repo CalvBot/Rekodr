@@ -40,13 +40,15 @@ struct ExportHead {
     u32 kind, flags;
 };
 
+static bool update_exe_gone(); // update.cpp
+
 // Starts an export worker and sends it the job: `head`, then `n` parts. The worker's answer comes on p->out. Its
 // stdin is closed after, unless `keep_in`.
 static bool export_send(ExportHead head, const void *const *parts, const i32 *sizes, i32 n, Proc *p,
                         bool keep_in = false)
 {
     wchar_t self[MAX_PATH];
-    if (!GetModuleFileNameW(0, self, COUNT(self))) return false;
+    if (update_exe_gone() || !GetModuleFileNameW(0, self, COUNT(self))) return false;
     if (!proc_start(self, L"export", PROC_STDIN | PROC_STDOUT, p)) return false;
     if (g_dev) head.flags |= EXPORT_DEV;
     DWORD wrote = 0;

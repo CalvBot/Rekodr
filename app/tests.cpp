@@ -20000,10 +20000,142 @@ TEST(test_update_goes_back)
     T(!path_exists(path_join(dir, L"rekodr.bad.exe").s));
 
     char text[1024];
-    update_stuck_text("the drive is full", true, text, sizeof text);
+    update_stuck_text("the drive is full", true, true, text, sizeof text);
     T(strstr(text, "is back") && strstr(text, "Why: the drive is full.") && strstr(text, "update again"));
-    update_stuck_text("the drive is full", false, text, sizeof text);
+    update_stuck_text("the drive is full", false, true, text, sizeof text);
     T(strstr(text, "nothing is being recorded") && strstr(text, "rekodr-setup.exe"));
+    update_stuck_text("FFmpeg couldn't be loaded", true, false, text, sizeof text);
+    T(strstr(text, "is back") && !strstr(text, "Once that's fixed") && strstr(text, "the next version"));
+    install_delete_now(dir.s);
+}
+
+// A version an update started is on trial until it has run a minute and recorded: an early quit, a pause or a missing
+// drive decides nothing and the next start goes on with it, for a day. A recorder that keeps crashing brings the
+// version before back; one that ends another way doesn't.
+TEST(test_update_trial)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-trial-%lu", temp, GetCurrentProcessId());
+    install_delete_now(dir.s);
+    Path config = path_join(dir, L"config"), local = path_join(dir, L"local"), data = path_join(dir, L"Data");
+    const Path made[] = {config, local, data};
+    for (const Path &p : made) SHCreateDirectoryExW(0, p.s, 0);
+    const i64 DAY = 86400 * 1000000ll, t0 = 1700000000ll * 1000000;
+
+    // Over: after the first minute, once it has recorded, or after its day
+    T(!update_trial_done(UPDATE_TRIAL_MS - 1, true, t0, t0) && update_trial_done(UPDATE_TRIAL_MS, true, t0, t0));
+    T(!update_trial_done(86400000, false, t0, t0 + DAY) && update_trial_done(86400000, false, t0, t0 + DAY + 1));
+    T(update_trial_done(UPDATE_TRIAL_MS, false, t0, t0 + 2 * DAY));
+
+    // The next start finds it open: this version's, not older than a day (nor from a clock set wrong)
+    i64 since = 0;
+    Path was = {};
+    T(!update_trial_read(local, "0.4.0", t0, &since, &was));
+    T(update_trial_write(local, "0.4.0", t0, data));
+    T(update_trial_read(local, "0.4.0", t0 + DAY, &since, &was) && since == t0 && !_wcsicmp(was.s, data.s));
+    T(!update_trial_read(local, "0.4.1", t0 + DAY, &since, &was));
+    T(!update_trial_read(local, "0.4.0", t0 + DAY + 1, &since, &was) && !update_trial_read(local, "0.4.0", t0 - DAY - 1, &since, &was));
+    put_file(path_join(update_kept_dir(local), TRIAL_FILE), "0.4.0\n17");
+    T(!update_trial_read(local, "0.4.0", t0, &since, &was));
+    T(update_trial_write(local, "0.4.0", t0, Path{}) && update_trial_read(local, "0.4.0", t0, &since, &was) && !was.s[0]);
+
+    // What a recorder's end says. FFmpeg missing: the second time. Any other crash: once the last step-down has had
+    // three. Ended by a program or a quit (0, 1), logged off, Ctrl+C or hung: nothing, and the count starts again.
+    g_update_crashes = g_update_missing = 0;
+    T(!update_recorder_fails(0xc06d007e, false) && update_recorder_fails(0xc06d007e, false));
+    g_update_crashes = g_update_missing = 0;
+    for (i32 i = 0; i < 9; i++) T(!update_recorder_fails(0xc0000005, false));
+    T(update_recorder_fails(0xc0000005, true));
+    const u32 not_ours[] = {0, 1, 9, 0x40010004, 0xc000013a};
+    for (u32 code : not_ours) {
+        g_update_crashes = 9, g_update_missing = 1;
+        T(!update_recorder_fails(code, true) && !g_update_crashes && !g_update_missing);
+    }
+    T(!update_recorder_fails(0xc0000005, true) && !update_recorder_fails(0xc0000005, true) && update_recorder_fails(0xc0000005, true));
+    T(update_ffmpeg_loads());
+
+    // The supervisor with a recorder that can't load FFmpeg: it goes back at the second, starts no other, and the old
+    // version's exe, lists and edits are there. `exe` stands in for this one.
+    Path keep_self = g_update_self;
+    static Paths keep_paths;
+    keep_paths = g_app.paths;
+    bool keep_quitting = g_app.quitting;
+    wchar_t old_home[MAX_PATH] = {};
+    bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", old_home, MAX_PATH) > 0;
+    SetEnvironmentVariableW(L"REKODR_HOME", dir.s);
+    g_app.paths.config_dir = config, g_app.paths.local_dir = local;
+    Path exe = path_join(dir, L"rekodr.exe"), old = path_join(dir, L"rekodr.old.exe");
+    Path settings = path_join(config, L"settings.txt"), edit = path_join(data, L"Ace.edit.txt");
+    g_update_self = exe;
+    static i32 spawned;
+    static u32 ends;
+    auto run = [&](u32 code, u32 ms) { // true when the supervisor ended by itself
+        spawned = 0, ends = code;
+        g_update_crashes = g_update_missing = 0;
+        g_sup = {};
+        g_sup.test_source = true;
+        g_sup.spawned = [] {
+            spawned++;
+            TerminateProcess(g_sup.process, ends);
+        };
+        recorder_start();
+        bool done = WaitForSingleObject(g_sup.thread, ms) == WAIT_OBJECT_0;
+        SetEvent(g_sup.stop);
+        T(WaitForSingleObject(g_sup.thread, 20000) == WAIT_OBJECT_0);
+        if (g_sup.process) CloseHandle(g_sup.process);
+        CloseHandle(g_sup.thread), CloseHandle(g_sup.stop);
+        g_sup = {};
+        return done;
+    };
+    put_file(exe, "new"), put_file(old, "old"), put_file(settings, "old"), put_file(edit, "old");
+    T(update_keep(config, local, data) && update_trial_write(local, REKODR_VERSION, now_us(), data));
+    put_file(settings, "new");
+    DeleteFileW(edit.s);
+    // Ended by another program: it starts again and nothing goes back
+    g_update_trial = TRIAL_OPEN;
+    T(!run(1, 4000) && spawned >= 2 && g_update_trial == TRIAL_OPEN && file_is(exe, "new", 3));
+    // It has recorded: a crash after it doesn't bring the old version back
+    g_update_works = 1;
+    T(!run(0xc06d007e, 4000) && spawned >= 2 && g_update_trial == TRIAL_OPEN && file_is(exe, "new", 3));
+    g_update_works = 0;
+    // Nothing to go back to: it carries on
+    DeleteFileW(old.s);
+    T(!run(0xc06d007e, 4000) && g_update_trial == TRIAL_OPEN && file_is(exe, "new", 3) && !g_app.quitting);
+    put_file(old, "old");
+    T(run(0xc06d007e, 20000) && spawned == 2 && g_app.quitting && update_going_back());
+    T(strstr(g_update_back_why, "FFmpeg") && strstr(g_update_back_why, "0xc06d007e"));
+    T(file_is(exe, "old", 3) && file_is(old, "new", 3));
+    T(update_trial()); // no buffer move starts meanwhile
+    Proc p;
+    T(!export_send({EXPORT_PROBE, 0}, 0, 0, 0, &p)); // nor a worker, which would be the old version's exe
+    // Main crashing while the exe is being put back: the crash handler waits for it, and leaves it alone if it failed
+    {
+        g_update_started_ms = 0;
+        g_update_trial = TRIAL_SWAP;
+        HANDLE t = CreateThread(0, 0, [](void *) -> DWORD { Sleep(200); g_update_trial = TRIAL_OPEN; return 0; }, 0, 0, 0);
+        T(!update_rollback() && g_update_trial == TRIAL_OPEN && !g_going_back);
+        WaitForSingleObject(t, INFINITE), CloseHandle(t);
+        g_update_trial = TRIAL_BACK;
+    }
+    update_undo();
+    InterlockedExchange(&g_going_back, 0);
+    T(file_is(settings, "old", 3) && file_is(edit, "old", 3) && !path_exists(update_kept_dir(local).s));
+    char *skip = read_file(path_join(local, L"update-skip.txt").s, 0);
+    T(skip && strstr(skip, REKODR_VERSION));
+    free(skip);
+    char text[1024];
+    update_back_text(g_update_back_why, true, text, sizeof text);
+    T(strstr(text, "is back and starts now") && strstr(text, "0xc06d007e") && strlen(text) < sizeof text - 1);
+
+    Event e;
+    while (event_take(&e)) {}
+    g_update_back_why[0] = 0;
+    g_update_trial = TRIAL_NONE, g_update_kept_n = 0, g_update_crashes = g_update_missing = 0;
+    g_update_self = keep_self, g_app.paths = keep_paths, g_app.quitting = keep_quitting;
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
+    test_home_creds_end(dir.s);
     install_delete_now(dir.s);
 }
 
@@ -21209,6 +21341,14 @@ TEST(test_recorder_crash)
     // its ffmpeg runs on until the recorder is ended, so the video can reach past the moment it hung
     T(from < to && to > hung_us + 5000000 && !strcmp(why, "stopped responding"));
 
+    // On trial after an update, a recorder that stays up recording shows that the version works
+    u32 keep_recorded = UPDATE_RECORDED_MS;
+    UPDATE_RECORDED_MS = 1500;
+    g_update_trial = TRIAL_OPEN;
+    T(pump(15000, [] { return g_update_works != 0; }));
+    g_update_trial = TRIAL_NONE, g_update_works = 0;
+    UPDATE_RECORDED_MS = keep_recorded;
+
     // Each save above started its waveform's measure, which reads the clip and writes into this home: it finishes
     // before the home goes
     T(pump(120000, [] { return !after_save_busy(); }));
@@ -22061,21 +22201,21 @@ TEST(test_buffer_move)
     T(bm_size_of(bm_in(moved, L"video\\run2\\v_00001.mkv").s) == 100);
     InterlockedExchange(&g_going_back, 0);
 
-    // In an update's first minute a move left from before waits; then it goes on
+    // While an update is on trial a move left from before waits; then it goes on
     Path keep_local = g_app.paths.local_dir, keep_buffer = g_app.config.buffer_dir;
-    u64 keep_started = g_update_started_ms;
+    LONG keep_trial = g_update_trial;
     g_app.paths.local_dir = path_join(root, L"local");
     g_app.config.buffer_dir = later;
     SHCreateDirectoryExW(0, g_app.paths.local_dir.s, 0);
     bm_state_write(moved, later);
     g_bm = {};
-    g_update_started_ms = GetTickCount64();
+    g_update_trial = TRIAL_OPEN;
     bm_start();
     bm_tick();
     T(!bm_busy() && !g_bm.thread && path_exists(bm_state_file().s));
     T(bm_size_of(bm_in(moved, L"video\\run2\\v_00001.mkv").s) == 100);
-    g_update_started_ms = GetTickCount64() - UPDATE_TRIAL_MS;
-    InterlockedExchange(&g_going_back, 1); // a rollback begun at the minute's very end
+    g_update_trial = TRIAL_PASSED;
+    InterlockedExchange(&g_going_back, 1); // a rollback under way
     bm_tick();
     T(!bm_busy() && path_exists(bm_state_file().s));
     InterlockedExchange(&g_going_back, 0);
@@ -22085,8 +22225,8 @@ TEST(test_buffer_move)
     T(!bm_busy() && !path_exists(bm_state_file().s) && bm_size_of(bm_in(moved, L"video\\run2\\v_00001.mkv").s) == -1);
     T(bm_size_of(bm_in(later, L"video\\run2\\v_00001.mkv").s) == 100);
 
-    // Rekodr quit in that minute: nothing has changed, and the next start moves the fallback folder's footage, the
-    // older version's and that minute's, into the save folder. Where a buffer is there already, it records into that
+    // Rekodr quit on trial: nothing has changed, and once it has passed the fallback folder's footage, the older
+    // version's and the trial's, goes into the save folder. Where a buffer is there already, it records into that
     // one and both folders keep their footage.
     static Config keep_config;
     keep_config = g_app.config;
@@ -22105,15 +22245,15 @@ TEST(test_buffer_move)
         g_app.config.save_dir = save, g_app.config.buffer_dir = old, g_app.config.buffer_want = {};
         g_app.config.buffer_size_own = true;
         put(bm_in(old, L"video\\run1\\v_00001.mkv"), 100); // the older version's
-        put(bm_in(old, L"video\\run2\\v_00001.mkv"), 200); // the first minute's
+        put(bm_in(old, L"video\\run2\\v_00001.mkv"), 200); // the trial's
         if (both) put(bm_in(in, L"video\\run3\\v_00001.mkv"), 300);
         g_bm = {};
-        g_update_started_ms = GetTickCount64();
+        g_update_trial = TRIAL_OPEN;
         bm_start();
         bm_tick();
         T(!bm_busy() && !_wcsicmp(g_app.config.buffer_dir.s, old.s) && !path_exists(bm_state_file().s));
         T(bm_size_of(bm_in(old, L"video\\run2\\v_00001.mkv").s) == 200);
-        g_bm = {}, g_bm_later = false, g_update_started_ms = 0; // the next start
+        g_bm = {}, g_bm_later = false, g_update_trial = TRIAL_NONE; // a start after it
         bm_start();
         for (i32 i = 0; i < 3000 && bm_busy(); i++) Sleep(10), bm_tick();
         const Path &at = both ? old : in;
@@ -22124,7 +22264,7 @@ TEST(test_buffer_move)
     }
     SetEnvironmentVariableW(L"REKODR_HOME", keep_home[0] ? keep_home : 0);
     g_app.config = keep_config, g_app.paths = keep_paths;
-    g_update_started_ms = keep_started;
+    g_update_trial = keep_trial;
     g_app.paths.local_dir = keep_local, g_app.config.buffer_dir = keep_buffer;
 
     // After the count: renamed on the same drive, copied where the footage fits with 2 GB to spare, else left

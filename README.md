@@ -27,8 +27,8 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
 Run `rekodr-setup.exe`. It installs for your Windows account only, with no admin prompt, and starts with Windows.
 The installer isn't signed, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
 
-Rekodr updates itself. If a new version crashes in its first minute, it goes back to the one before. It needs
-Windows 10 or 11.
+Rekodr updates itself. If a new version crashes in its first minute or can't record, it goes back to the one before.
+It needs Windows 10 or 11.
 
 To start again from nothing, uninstall it from Windows Settings > Apps and tick **Also remove my settings**. Clips
 and sessions are never deleted. Your Cloudflare bucket and clip pages stay; remove them first with **Options >

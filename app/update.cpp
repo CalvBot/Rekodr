@@ -46,7 +46,24 @@ struct Update {
 };
 static Update g_update;
 static u64 g_update_started_ms;           // when this copy, started by an update, began; 0 otherwise
-static const u32 UPDATE_TRIAL_MS = 60000; // a crash this soon after an update puts the old exe back
+static const u32 UPDATE_TRIAL_MS = 60000; // on trial, a crash this soon after a start puts the old exe back
+
+// A version an update started is on trial until it has run for a minute and recorded for 30 s on end; until then the
+// version before it is kept. It goes back when main crashes in its first minute (update_rollback), or when its
+// recorder keeps crashing (update_recorder_ended). A trial that can't tell (recording off or paused, no monitor, the
+// setup not done, the buffer's drive missing, quit early) goes on at the next start (TRIAL_FILE), for a day: going
+// back also takes the settings, the links' list and the sessions back to the day of the update.
+// TRIAL_SWAP: one thread is putting the exe before back; TRIAL_BACK: it's there, and this version only ends.
+enum UpdateTrial : LONG { TRIAL_NONE, TRIAL_OPEN, TRIAL_PASSED, TRIAL_SWAP, TRIAL_BACK };
+static volatile LONG g_update_trial;
+static volatile LONG g_update_works;     // the recorder has recorded for UPDATE_RECORDED_MS on end
+static i64 g_update_since;               // when the update's first start was
+static i32 g_update_crashes;             // the recorder's in a row (the supervisor's thread)
+static i32 g_update_missing;             // and those for want of FFmpeg's files
+static char g_update_back_why[160];      // why it goes back, set before TRIAL_BACK's quit
+static u32 UPDATE_RECORDED_MS = 30000;   // tests shorten it
+static const i64 UPDATE_TRIAL_MAX_US = 86400 * 1000000ll;
+static const wchar_t TRIAL_FILE[] = L"trial.txt"; // in update_kept_dir: the version, g_update_since, the Data folder
 
 struct UpdateManifest {
     char version[32];
@@ -449,10 +466,10 @@ static void update_downloads_tidy(const Path &dir, const char *version)
 // written in the new version's form) is copied first, to <local>\before-update: the .txt, .tsv and .bin files of the
 // settings folder (settings\) and the local folder (local\), gamedb\packs.txt (gamedb\) and the Data folder's edits
 // (edits\, *.edit.txt). A rollback copies them back, so the old version finds everything as it left it; the copy goes
-// once the first minute is over.
+// once the trial is over.
 
 struct UpdateKept { Path from, to; const wchar_t *pattern; };
-static UpdateKept g_update_kept[8]; // set by update_keep, for update_kept_restore
+static UpdateKept g_update_kept[8]; // set by update_kept_set, for update_kept_restore
 static i32 g_update_kept_n;
 
 static Path update_kept_dir(const Path &local) { return path_join(local, L"before-update"); }
@@ -479,12 +496,10 @@ static i32 update_copy(const Path &from, const Path &to, const wchar_t *pattern,
     return failed;
 }
 
-// Copies what an update changes; `data` is the save folder's Data. False when a file couldn't be copied,
-// with `full` set when that's for want of space.
-static bool update_keep(const Path &config, const Path &local, const Path &data, bool *full = 0)
+// What is kept and where; `data` is the save folder's Data
+static void update_kept_set(const Path &config, const Path &local, const Path &data)
 {
     Path kept = update_kept_dir(local);
-    install_delete_now(kept.s); // an earlier update's
     Path settings = path_join(kept, L"settings"), lists = path_join(kept, L"local");
     const UpdateKept all[] = {
         {config, settings, L"*.txt"}, {config, settings, L"*.tsv"}, {config, settings, L"*.bin"},
@@ -493,12 +508,53 @@ static bool update_keep(const Path &config, const Path &local, const Path &data,
         {data, path_join(kept, L"edits"), L"*.edit.txt"},
     };
     static_assert(COUNT(all) == COUNT(g_update_kept));
-    i32 failed = 0;
-    for (const UpdateKept &k : all) failed += update_copy(k.from, k.to, k.pattern, full);
     memcpy(g_update_kept, all, sizeof all);
-    g_update_kept_n = failed ? 0 : COUNT(all);
-    if (failed) install_delete_now(kept.s);
-    return !failed;
+    g_update_kept_n = COUNT(all);
+}
+
+// Copies what an update changes. False when a file couldn't be copied, with `full` set when that's for want of space.
+static bool update_keep(const Path &config, const Path &local, const Path &data, bool *full = 0)
+{
+    Path kept = update_kept_dir(local);
+    install_delete_now(kept.s); // an earlier update's
+    update_kept_set(config, local, data);
+    i32 failed = 0;
+    for (const UpdateKept &k : g_update_kept) failed += update_copy(k.from, k.to, k.pattern, full);
+    if (!failed) return true;
+    g_update_kept_n = 0;
+    install_delete_now(kept.s);
+    return false;
+}
+
+static bool update_trial_write(const Path &local, const char *version, i64 since, const Path &data)
+{
+    char data8[MAX_PATH * 3];
+    wide_to_utf8(data.s, data8, sizeof data8);
+    SHCreateDirectoryExW(0, update_kept_dir(local).s, 0); // nothing to keep made none
+    Path file = path_join(update_kept_dir(local), TRIAL_FILE);
+    FILE *f = file_new(file);
+    if (!f) return false;
+    fprintf(f, "%s\n%lld\n%s\n", version, (long long)since, data8);
+    return file_new_done(f, file);
+}
+
+// The trial an earlier start of `version` left open: when it began, and the Data folder then. False when there's none,
+// it's another version's, or it has gone on for a day.
+static bool update_trial_read(const Path &local, const char *version, i64 now, i64 *since, Path *data)
+{
+    char *text = read_file(path_join(update_kept_dir(local), TRIAL_FILE).s, 0);
+    if (!text) return false;
+    char *at = strchr(text, '\n'), *folder = at ? strchr(at + 1, '\n') : 0, *end = folder ? strchr(folder + 1, '\n') : 0;
+    bool ok = end != 0;
+    if (ok) {
+        *at = *folder = *end = 0;
+        *since = _strtoi64(at + 1, 0, 10);
+        *data = {};
+        utf8_to_wide(folder + 1, data->s, MAX_PATH);
+        ok = !strcmp(text, version) && *since > 0 && _abs64(now - *since) <= UPDATE_TRIAL_MAX_US;
+    }
+    free(text);
+    return ok;
 }
 
 // The files update_keep copied, back where they were. False when one couldn't be.
@@ -510,19 +566,30 @@ static bool update_kept_restore()
     return !failed;
 }
 
-// From main at start, in place of install_cleanup: a copy an update started keeps rekodr.old.exe and what it
-// changed (update_keep) for its first minute, so update_rollback can put them back.
+// Whether a trial is over, `ms` after this copy started: recorded (`works`), or given its day
+static bool update_trial_done(u64 ms, bool works, i64 since, i64 now)
+{
+    return ms >= UPDATE_TRIAL_MS && (works || _abs64(now - since) > UPDATE_TRIAL_MAX_US);
+}
+
+// From main at start, in place of install_cleanup: a copy on trial keeps rekodr.old.exe and what the update changed
+// (update_keep) until it has passed, so they can be put back.
 static void update_cleanup()
 {
     update_downloads_tidy(cache_path(CACHE_UPDATES), REKODR_VERSION);
-    if (!g_update_started_ms) {
+    if (g_update_trial != TRIAL_OPEN) {
         install_delete_now(update_kept_dir(g_app.paths.local_dir).s);
         install_cleanup();
         return;
     }
     HANDLE t = CreateThread(0, 0, [](void *) -> DWORD {
-        Sleep(UPDATE_TRIAL_MS);
-        if (going_back()) return 0; // the rollback still needs them
+        do {
+            Sleep(1000);
+            if (g_update_trial != TRIAL_OPEN || g_app.quitting) return 0; // going back, or the next start goes on
+        } while (!update_trial_done(GetTickCount64() - g_update_started_ms, g_update_works, g_update_since, now_us()));
+        if (InterlockedCompareExchange(&g_update_trial, TRIAL_PASSED, TRIAL_OPEN) != TRIAL_OPEN) return 0;
+        log_line("update: %s %s: the version before it goes", REKODR_VERSION,
+                 g_update_works ? "works" : "had its day and recorded nothing to tell by");
         install_delete_now(update_kept_dir(g_app.paths.local_dir).s);
         install_cleanup();
         return 0;
@@ -559,35 +626,121 @@ static bool update_put_back(const Path &self)
     return true;
 }
 
-// Whether this copy is in its first minute after an update, when a crash brings the version before it back
-static bool update_trial() { return g_update_started_ms && GetTickCount64() - g_update_started_ms < UPDATE_TRIAL_MS; }
-
-// From the crash handler. A copy an update started that crashes within its first minute puts the exe it replaced
-// back with the files it had (update_keep), ends its recorder, which would record on beside the old version's, and
-// writes its own version where checks pass it by (update_skip_write). True when the old exe is back.
-static bool update_rollback()
+static Path g_update_self; // tests name a stand-in for this exe
+static Path update_self()
 {
-    if (!update_trial()) return false;
-    Path self = {};
-    GetModuleFileNameW(0, self.s, MAX_PATH);
-    // This copy's other threads still run, and the library's may be moving a list: from here they change nothing the
-    // version before needs
+    Path self = g_update_self;
+    if (!self.s[0]) GetModuleFileNameW(0, self.s, MAX_PATH);
+    return self;
+}
+
+// Whether this copy is on trial, so that the version before it may still come back
+static bool update_trial()
+{
+    LONG t = g_update_trial;
+    return t == TRIAL_OPEN || t == TRIAL_SWAP || t == TRIAL_BACK;
+}
+
+// Whether this exe's path may hold the version before by now, so no worker can be started from it
+static bool update_exe_gone() { return g_update_trial == TRIAL_SWAP || g_update_trial == TRIAL_BACK; }
+
+// The files an update changed, as the version before left them (update_keep), and this version where checks pass it
+// by (update_skip_write). Other threads may still run, and the library's may be moving a list: from here they change
+// nothing the version before needs.
+static void update_undo()
+{
     if (!going_back_start()) log_line("update: a file was still being changed when the rollback began");
-    if (!update_put_back(self)) {
-        InterlockedExchange(&g_going_back, 0);
-        return false;
-    }
-    if (recorder_pid()) sup_end(false);
     if (update_kept_restore()) install_delete_now(update_kept_dir(g_app.paths.local_dir).s);
     update_skip_write(g_app.paths.local_dir, REKODR_VERSION);
-    log_line("update: %s crashed in its first minute; the exe it replaced is back", REKODR_VERSION);
+}
+
+// From the crash handler. A copy on trial that crashes within its first minute puts the exe the update replaced back
+// with the files it had, and ends its recorder, which would record on beside the old version's. So does one that
+// crashes while it quits to go back (update_recorder_ended), whose exe is back already. True when the old exe is back.
+static bool update_rollback()
+{
+    for (i32 i = 0; g_update_trial == TRIAL_SWAP && i < 200; i++) Sleep(10); // the supervisor is at it
+    if (g_update_trial != TRIAL_BACK) {
+        if (!g_update_started_ms || GetTickCount64() - g_update_started_ms >= UPDATE_TRIAL_MS) return false;
+        if (InterlockedCompareExchange(&g_update_trial, TRIAL_SWAP, TRIAL_OPEN) != TRIAL_OPEN) return false;
+        if (!going_back_start()) log_line("update: a file was still being changed when the rollback began");
+        if (!update_put_back(update_self())) {
+            InterlockedExchange(&g_going_back, 0);
+            InterlockedExchange(&g_update_trial, TRIAL_OPEN);
+            return false;
+        }
+        InterlockedExchange(&g_update_trial, TRIAL_BACK);
+        log_line("update: %s crashed in its first minute; the exe it replaced is back", REKODR_VERSION);
+    }
+    if (recorder_pid()) sup_end(false);
+    update_undo();
     return true;
 }
 
-// What the player is told when this version can't run: `why`, and whether the version before it is back (`back`).
-static void update_stuck_text(const char *why, bool back, char *out, i32 cap)
+// Whether it quits to go back to the version before
+static bool update_going_back() { return g_update_trial == TRIAL_BACK && g_update_back_why[0]; }
+
+// The recorder has recorded for UPDATE_RECORDED_MS on end: this version works (update_cleanup ends the trial)
+static void update_recorder_works()
 {
-    if (back)
+    if (g_update_trial != TRIAL_OPEN || InterlockedExchange(&g_update_works, 1)) return;
+    log_line("update: %s records", REKODR_VERSION);
+}
+
+// Whether a recorder that ended by itself with `code` (0 when it hung) shows that this version can't record here.
+// FFmpeg's files missing show it the second time; another crash, the third in a row on the last of the step-downs
+// (`last`), as a crash in one encoder or capture method is got round by the next. Only a crash counts: being ended
+// by another program, hanging on a slow drive or Windows shutting down isn't the update's doing.
+static bool update_recorder_fails(u32 code, bool last)
+{
+    static const u32 NO_DLL = 0xc06d007e, NO_FUNCTION = 0xc06d007f, CTRL_C = 0xc000013a; // the first two: delayimp's
+    if (code >> 30 != 3 || code == CTRL_C) {
+        g_update_crashes = g_update_missing = 0;
+        return false;
+    }
+    g_update_crashes++;
+    g_update_missing = code == NO_DLL || code == NO_FUNCTION ? g_update_missing + 1 : 0;
+    return g_update_missing >= 2 || (last && g_update_crashes >= 3);
+}
+
+// Puts the version before back in `self`'s place and quits; main's end puts the rest back, starts it and says why
+// (update_back_finish). False when it can't: this version carries on.
+static bool update_back_begin(const Path &self, const char *why)
+{
+    if (InterlockedCompareExchange(&g_update_trial, TRIAL_SWAP, TRIAL_OPEN) != TRIAL_OPEN) return false;
+    if (!update_put_back(self)) {
+        InterlockedExchange(&g_update_trial, TRIAL_OPEN);
+        log_line("update: %s, and the version before it couldn't be put back", why);
+        return false;
+    }
+    str_set(g_update_back_why, why);
+    InterlockedExchange(&g_update_trial, TRIAL_BACK);
+    log_line("update: %s: going back to the version before %s", why, REKODR_VERSION);
+    g_app.quitting = true;
+    PostMessageW(g_app.msg_hwnd, WM_NULL, 0, 0); // main may be asleep
+    return true;
+}
+
+// From the supervisor, when a recorder ended: whether this version goes back for it, so no other recorder is started
+static bool update_recorder_ended(u32 code, bool last)
+{
+    if (g_update_trial != TRIAL_OPEN || g_update_works || g_app.quitting || GetSystemMetrics(SM_SHUTTINGDOWN)) return false;
+    if (!update_recorder_fails(code, last)) return false;
+    char why[160];
+    if (g_update_missing) snprintf(why, sizeof why, "its recorder couldn't load FFmpeg, which it records with (0x%08x)", code);
+    else snprintf(why, sizeof why, "its recorder kept crashing, whatever it recorded with (0x%08x)", code);
+    return update_back_begin(update_self(), why);
+}
+
+// What the player is told when this version can't run: `why`, and whether the version before it is back (`back`).
+// `fixable` is for what the player can put right, as a full drive.
+static void update_stuck_text(const char *why, bool back, bool fixable, char *out, i32 cap)
+{
+    if (back && !fixable)
+        snprintf(out, cap, APP_NAME " %s can't run on this PC, so the version before it is back and starts now. Your "
+                 "clips and settings are as they were before the update.\n\nWhy: %s.\n\n" APP_NAME " will offer the next "
+                 "version when it's out.", REKODR_VERSION, why);
+    else if (back)
         snprintf(out, cap, APP_NAME " %s couldn't be set up, so the version before it is back and starts now. Your "
                  "clips and settings are as they were.\n\nWhy: %s.\n\nOnce that's fixed, update again.", REKODR_VERSION, why);
     else
@@ -595,6 +748,34 @@ static void update_stuck_text(const char *why, bool back, char *out, i32 cap)
                  "clips and settings are as they were.\n\nWhy: %s.\n\nOnce that's fixed, start " APP_NAME " again, or "
                  "install it again with rekodr-setup.exe.", REKODR_VERSION, why);
 }
+
+static void update_back_text(const char *why, bool started, char *out, i32 cap)
+{
+    snprintf(out, cap, APP_NAME " %s couldn't record on this PC, so the version before it is back%s. Your clips are all "
+             "there, and your settings are as they were before the update.\n\nWhy: %s.\n\n" APP_NAME " will offer the next "
+             "version when it's out.", REKODR_VERSION,
+             started ? " and starts now" : ". It didn't start: start " APP_NAME " yourself", why);
+}
+
+// From main's end, with everything stopped, when it quit to go back (update_back_begin): the old version's files as it
+// left them, then it starts, and the player is told why. `single`, main's mutex, is let go first.
+static void update_back_finish(HANDLE single)
+{
+    update_undo();
+    ShowWindow(g_app.ui.hwnd, SW_HIDE);
+    DestroyWindow(g_app.msg_hwnd); // commands go to the old version's
+    CloseHandle(single);
+    Path self = {};
+    GetModuleFileNameW(0, self.s, MAX_PATH);
+    bool started = install_start(self.s, g_app.ui.shown ? L"open" : L"");
+    log_line("update: the exe this version replaced is back%s", started ? " and started" : ", but didn't start");
+    log_flush();
+    char text[1024];
+    update_back_text(g_update_back_why, started, text, sizeof text);
+    install_box(install_place(), text, MB_OK | MB_ICONERROR);
+}
+
+static bool g_update_no_ffmpeg; // why it can't run is update_ffmpeg_loads: checks pass this version by
 
 // From main, when it can't run because of `why`: the version before comes back and starts with `command`, when an
 // update left it. Either way the player is told and main ends (it never tries again by itself). `single`, main's
@@ -605,7 +786,10 @@ static void update_stuck(const char *why, const char *command, HANDLE single)
     Path self = {};
     GetModuleFileNameW(0, self.s, MAX_PATH);
     bool back = update_put_back(self);
-    g_update_started_ms = 0; // rolled back already, or there's nothing to go back to
+    // A trial an earlier start left open has changed files
+    if (back && g_update_kept_n && update_kept_restore()) install_delete_now(update_kept_dir(g_app.paths.local_dir).s);
+    if (back && g_update_no_ffmpeg) update_skip_write(g_app.paths.local_dir, REKODR_VERSION);
+    g_update_trial = TRIAL_NONE; // rolled back already, or there's nothing to go back to
     ReleaseMutex(single);
     CloseHandle(single);
     if (back) {
@@ -616,30 +800,56 @@ static void update_stuck(const char *why, const char *command, HANDLE single)
     }
     log_flush();
     char text[1024];
-    update_stuck_text(why, back, text, sizeof text);
+    update_stuck_text(why, back, !g_update_no_ffmpeg, text, sizeof text);
     install_box(install_place(), text, MB_OK | MB_ICONERROR);
 }
 
+// Whether every FFmpeg library loads: each is loaded at its first call, and one that can't be crashes there
+static bool update_ffmpeg_loads()
+{
+    __try {
+        return avutil_version() && avcodec_version() && avformat_version() && avfilter_version() && avdevice_version() &&
+               swscale_version() && swresample_version();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 // From main, before anything calls FFmpeg: this version's files are there, unpacked now if they weren't (the updater
-// of 0.3.1 and before leaves that to this start). The first minute counts from here: the unpack can take a while. A
-// start that had to unpack with the replaced exe still there is an update's first, whoever started it.
+// of 0.3.1 and before leaves that to this start), and on trial they load. The first minute counts from here: the
+// unpack can take a while. A start that had to unpack with the replaced exe still there is an update's first, whoever
+// started it; one that finds its trial open goes on with it.
 static bool update_files_ready(char *why, i32 cap)
 {
-    bool unpacked = false;
+    bool old = path_is_file(update_beside(L"rekodr.old.exe").s), unpacked = false;
+    Path data = {};
+    bool open = !g_update_started_ms && old &&
+                update_trial_read(g_app.paths.local_dir, REKODR_VERSION, now_us(), &g_update_since, &data);
+    if (open) {
+        update_kept_set(g_app.paths.config_dir, g_app.paths.local_dir, data);
+        log_line("update: %s is still on trial: the version before it is kept", REKODR_VERSION);
+    }
     if (!setup_files_ready(&unpacked, why, cap)) return false;
-    if (g_update_started_ms || (unpacked && path_is_file(update_beside(L"rekodr.old.exe").s)))
-        g_update_started_ms = GetTickCount64();
-    return true;
+    if (!g_update_started_ms && !open && !(unpacked && old)) return true;
+    g_update_started_ms = GetTickCount64();
+    g_update_trial = TRIAL_OPEN;
+    if (update_ffmpeg_loads()) return true;
+    g_update_no_ffmpeg = true;
+    snprintf(why, cap, "FFmpeg, which it records and plays with, couldn't be loaded");
+    return false;
 }
 
 // From main, with the settings read and nothing written yet: an update's first start copies what it changes
 static bool update_keep_start(char *why, i32 cap)
 {
-    if (!g_update_started_ms) return true;
+    if (g_update_trial != TRIAL_OPEN || g_update_kept_n) return true; // none, or an earlier start did
     const Config &c = g_app.config;
     const Path &local = g_app.paths.local_dir;
+    Path data = c.save_dir.s[0] ? save_data_dir(c.save_dir) : Path{};
     bool full = false;
-    if (update_keep(g_app.paths.config_dir, local, c.save_dir.s[0] ? save_data_dir(c.save_dir) : Path{}, &full))
+    g_update_since = now_us();
+    if (update_keep(g_app.paths.config_dir, local, data, &full) &&
+        update_trial_write(local, REKODR_VERSION, g_update_since, data))
         return true;
     snprintf(why, cap, "your settings and lists couldn't be copied first: %s%.2ls",
              full ? "there isn't enough free space on drive " : "the log says which file, in Rekodr's folder on drive ",

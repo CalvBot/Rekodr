@@ -15,7 +15,7 @@
 // buffer-move.txt in the local folder names the move while it runs. A Rekodr closed mid-copy carries on at the next
 // start; one closed after the switch deletes the old copies then. The old files stay until the switch is saved.
 //
-// In the first minute after an update no move starts by itself: a rollback in it (update_rollback) brings back the
+// While an update is on trial (update_trial) no move starts by itself: going back brings back the
 // settings with the old folder, where the version before looks for the footage. Once one has begun, nothing is renamed
 // or deleted.
 
@@ -56,7 +56,7 @@ struct BufMove {
     i32           left;        // BM_DELETE: old files a pass couldn't delete
     char          note_dir[MAX_PATH * 3]; // the folder the note names, after it, cut in the middle to fit
 };
-static bool    g_bm_later; // bm_start waits for an update's first minute to end (bm_tick)
+static bool    g_bm_later; // bm_start waits for an update's trial to end (bm_tick)
 static BufMove g_bm = {BM_IDLE, {}, {}, 0, 0, -1, false, 0, 0, "", "", 0, 0};
 
 static void bytes_text(i64 bytes, char *out, i32 cap); // options.cpp
