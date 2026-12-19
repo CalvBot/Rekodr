@@ -7720,7 +7720,7 @@ static void share_logs_window()
     ImGui::TextUnformatted("Share logs");
     ImGui::PopFont();
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
-    ImGui::TextUnformatted("All of what would be sent. Names, folders, file names, keys and links are blanked.");
+    ImGui::TextUnformatted("All of what would be sent. Names, file names, keys and links are blanked. Folders stay.");
     ImGui::PopStyleColor();
     // Unwrapped, so ImGui draws only the lines in view of a text of megabytes; long lines scroll sideways
     ImGui::BeginChild("##sharetext", ImVec2(w, kit_px(380)), 0, ImGuiWindowFlags_HorizontalScrollbar);
