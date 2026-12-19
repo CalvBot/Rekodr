@@ -982,6 +982,15 @@ static u32 held_fake(const char *method, const char *where, const char *query, c
     return 200;
 }
 
+static bool held_small_copy(const char *key) // whether the small copy of link `key` is in it
+{
+    char small_key[R2_KEY_MAX];
+    r2_social_key(key, small_key);
+    for (i32 i = 0; i < g_held.n; i++)
+        if (!strcmp(g_held.keys[i], small_key)) return true;
+    return false;
+}
+
 // One two-part link against that bucket, in a config folder of its own: its parts' uploads and its delete, run here as
 // the worker runs them. `ok` is false with no ffmpeg to make the clip.
 struct HeldLink {
@@ -1158,12 +1167,15 @@ TEST(test_share_quit_while_coming)
         return st;
     };
     auto clip = [&]() { return h.clip(); };
-    auto finish = [&]() { // what a start puts into it: the clip, in place (share_update_link)
+    // What a start puts into it, in place (share_update_link): the clip, and a small copy when cards can't play the
+    // clip itself
+    auto finish = [&](bool small_copy) {
         h.job();
         h.t.part = 0;
         h.t.keep = true;
         h.t.hours = -1;
         h.t.social = {};
+        if (small_copy) h.t.social = h.copy_of_made(L"social.mp4");
         h.t.file = h.copy_of_made(L"copy.mp4");
         str_set(h.t.key, s.key);
         str_set(h.t.replace, s.key);
@@ -1178,9 +1190,13 @@ TEST(test_share_quit_while_coming)
     T(r2_coming_list(keys, 4) == 1 && !strcmp(keys[0], s.key));
     h.restart();
     T(g_r2.count == 1 && r2_share_live(s));
-    T(quitting(finish) == R2_FAILED && r2_share_live(s) && r2_coming_list(keys, 4) == 1);
+    T(quitting([&]() { return finish(true); }) == R2_FAILED && r2_share_live(s) && r2_coming_list(keys, 4) == 1);
     h.restart();
-    T(finish() == R2_DONE && r2_share_live(s) && g_held.n == 4 && r2_coming_list(keys, 4) == 0);
+    i32 deletes = g_held.deletes;
+    T(finish(true) == R2_DONE && r2_share_live(s) && r2_coming_list(keys, 4) == 0);
+    T(s.social == 1 && g_held.n == 4 && held_small_copy(s.key) && g_held.deletes == deletes);
+    T(finish(false) == R2_DONE && r2_share_live(s)); // cards play the clip: the small copy goes
+    T(s.social == 0 && g_held.n == 3 && !held_small_copy(s.key) && g_held.deletes == deletes + 1);
     h.delete_link();
 
     // Cancelled as Rekodr quits: deleted
@@ -1226,8 +1242,9 @@ TEST(test_share_quit_while_coming)
 }
 
 // A clip shared, cut while it still uploads into its link, and shared again: the cut goes into the same link after the
-// first upload, so the link ends on it, and nothing is deleted. The copies go through Share's own queue and the
-// uploads through the worker's, each in the order it was asked for, with every copy made before any upload ends.
+// first upload, so the link ends on it. Only the first one's small copy is deleted, as cards play the cut itself. The
+// copies go through Share's own queue and the uploads through the worker's, each in the order it was asked for, with
+// every copy made before any upload ends.
 TEST(test_share_cut_while_coming)
 {
     HeldLink h(L"cut");
@@ -1323,7 +1340,8 @@ TEST(test_share_cut_while_coming)
 
     T(g_held.clips == 2 && g_held.clip_by[0] == job1 && g_held.clip_by[1] == job2); // the cut last
     T(g_r2.count == 1 && !strcmp(s.key, key) && s.version == 2 && s.lib_key == 9 && r2_share_live(s) && !s.coming);
-    T(fabs(s.seconds - 99) < 0.01 && g_held.n == 4 && !g_held.deletes);
+    T(fabs(s.seconds - 99) < 0.01);
+    T(s.social == 0 && g_held.n == 3 && !held_small_copy(s.key) && g_held.deletes == 1);
     T(share_job(first).state == SHARE_DONE && share_job(second).state == SHARE_DONE && !strcmp(copied, s.url));
 
     for (ShareJob &j : g_share.jobs) j = {};
