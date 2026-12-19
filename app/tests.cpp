@@ -22802,6 +22802,21 @@ TEST(test_update_goes_back)
     T(MoveFileW(data.s, off.s) && update_keep(config, local, data) && !path_exists(kept_edits.s));
     T(MoveFileW(off.s, data.s));
     put_file(edit, "old");
+    // So are those of a Data folder that's there and can't be listed, at its start or part way, or has an edit that can't
+    // be copied: the update goes on without them, and keeps no half of them
+    g_read_fail = read_fail_one;
+    for (i32 entry = 0; entry < 2; entry++) {
+        t_fail_path = data, t_fail_entry = entry, t_fail_times = 1;
+        T(update_keep(config, local, data) && !t_fail_times && !path_exists(kept_edits.s));
+        T(!path_exists(path_join(kept, L"edits.part").s) && file_is(path_join(kept, L"settings\\shares.tsv"), "late", 4));
+    }
+    g_read_fail = 0;
+    Path other_edit = path_join(data, L"Bee.edit.txt");
+    put_file(other_edit, "old");
+    HANDLE held_edit = CreateFileW(other_edit.s, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    T(update_keep(config, local, data) && !path_exists(kept_edits.s) && !path_exists(path_join(kept, L"edits.part").s));
+    CloseHandle(held_edit);
+    DeleteFileW(other_edit.s);
     LONG keep_trial = g_update_trial;
     g_update_trial = TRIAL_OPEN;
     g_read_fail = read_fail_one;

@@ -522,9 +522,20 @@ static void update_kept_set(const Path &config, const Path &local, const Path &d
     g_update_kept_n = COUNT(all);
 }
 
+// Copies the Data folder's edits (`k`), all or none. False when they couldn't be.
+static bool update_copy_edits(const UpdateKept &k, bool *full = 0)
+{
+    Path part = k.to;
+    wcscat_s(part.s, L".part");
+    install_delete_now(part.s); // one that a start before didn't finish
+    bool ok = !update_copy(k.from, part, k.pattern, full) && (!path_exists(part.s) || MoveFileW(part.s, k.to.s));
+    if (!ok) install_delete_now(part.s);
+    return ok;
+}
+
 // Copies what an update changes. False when a file couldn't be copied, with `full` set when that's for want of space.
-// A Data folder that can't be reached at all (its drive is off) is left out, as an update needn't wait for it: its edits
-// are copied once it's there (update_edits_kept).
+// A Data folder that isn't there (its drive is off) or can't be read is left out, as an update needn't wait for it: its
+// edits are copied before anything rewrites them (update_edits_kept).
 static bool update_keep(const Path &config, const Path &local, const Path &data, bool *full = 0)
 {
     Path kept = update_kept_dir(local);
@@ -532,8 +543,14 @@ static bool update_keep(const Path &config, const Path &local, const Path &data,
     update_kept_set(config, local, data);
     i32 failed = 0;
     for (const UpdateKept &k : g_update_kept) {
-        if (k.from.s[0] && !wcscmp(k.from.s, data.s) && GetFileAttributesW(data.s) == INVALID_FILE_ATTRIBUTES) {
-            log_line("update: %ls isn't there (%lu): its edits are copied once it is", data.s, GetLastError());
+        if (k.from.s[0] && !wcscmp(k.from.s, data.s)) {
+            bool no_room = false;
+            if (GetFileAttributesW(data.s) == INVALID_FILE_ATTRIBUTES)
+                log_line("update: %ls isn't there (%lu): its edits are copied once it is", data.s, GetLastError());
+            else if (!update_copy_edits(k, &no_room) && !no_room)
+                log_line("update: the edits in %ls are copied before they're rewritten", data.s);
+            if (no_room) failed++;
+            if (no_room && full) *full = true;
             continue;
         }
         failed += update_copy(k.from, k.to, k.pattern, full);
@@ -558,14 +575,7 @@ static bool update_edits_kept(const Path &data)
         const UpdateKept &k = g_update_kept[i];
         if (_wcsicmp(k.from.s, data.s) || path_exists(k.to.s)) continue;
         if (going_back()) return false;
-        Path part = k.to;
-        wcscat_s(part.s, L".part");
-        install_delete_now(part.s); // one that a start before didn't finish
-        if (update_copy(k.from, part, k.pattern)) {
-            install_delete_now(part.s);
-            return false;
-        }
-        if (path_exists(part.s) && !MoveFileW(part.s, k.to.s)) return false;
+        if (!update_copy_edits(k)) return false;
     }
     return true;
 }
