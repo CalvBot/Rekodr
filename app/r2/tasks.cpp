@@ -707,7 +707,7 @@ static DWORD WINAPI r2_thread(void *)
             WaitForSingleObject(g_r2.wake, INFINITE);
             continue;
         }
-        bool waits = r2_background(t.kind) && (r2_lost(t.conf.account, t.conf.bucket) || r2_removing());
+        bool waits = r2_background(t.kind) && r2_lost(t.conf.account, t.conf.bucket);
         if (!waits) switch (t.kind) {
         case R2_T_PROBE: {
             MediaInfo m;
@@ -743,7 +743,6 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_REMARK: r2_run_remark(t); break;
         case R2_T_RETITLE: r2_run_retitle(t); break;
         case R2_T_REEMOJI: r2_run_reemoji(t); break;
-        case R2_T_REMOVE: r2_run_remove(t); break;
         case R2_T_R2CHECK: r2_run_r2_check(t); break;
         case R2_T_WARM: r2_run_warm(t); break;
         case R2_T_DISCORD: r2_run_discord(t); break;

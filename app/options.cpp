@@ -4898,146 +4898,6 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
     if (st.state == R2_SETUP_BUSY || waiting) ui_wake();
 }
 
-// Removing Rekodr from Cloudflare (r2_remove), in one window: what goes and Remove; then each step as it goes, with
-// a bar for the ones that count files; where it stopped and Retry; or what stayed on the account. Opened by the
-// account row's trash button.
-static void r2_remove_popup()
-{
-    static i32 links;
-    static i64 bytes;
-    static bool save;
-    ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (!kit_modal_begin("r2 remove", 18)) return;
-    if (ImGui::IsWindowAppearing()) {
-        bool unsaved = false;
-        r2_remove_preview(&links, &bytes, &unsaved);
-        save = unsaved;
-    }
-    R2Removal rm = r2_removal();
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 w = ImGui::GetContentRegionAvail().x, isz = dp(20), bw = dp(120);
-    if (rm.state == R2_RM_NONE) {
-        kit_heading("Remove Rekodr from Cloudflare");
-        ImGui::Dummy(ImVec2(0, dp(6)));
-        char size[32], text[256];
-        bytes_text(bytes, size, sizeof size);
-        snprintf(text, sizeof text, "Every link stops working, and the %d clip%s (%s) in the storage bucket are deleted. This "
-                 "can't be undone.", links, links == 1 ? "" : "s", size);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
-        ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
-        ImGui::TextUnformatted(text);
-        ImGui::PopStyleColor();
-        ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, dp(8)));
-        static const struct { const char *icon, *what, *why; } ROWS[] = {
-            {ICON_SERVER, "Worker", "rekodr, which shows the clip pages"},
-            {ICON_FOLDER, "Storage bucket", "With its clips; one that holds other files keeps them"},
-            {ICON_SLIDERS, "Budget alert", "Rekodr's, not your own alerts"},
-            {ICON_LINK, "Key and sign-in", "Rekodr's key, and its sign-in to your account"},
-        };
-        f32 rh = dp(42);
-        for (const auto &r : ROWS) {
-            ImVec2 a = ImGui::GetCursorScreenPos();
-            dl->AddText(g_font_icon, isz, ImVec2(a.x, floorf(a.y + (rh - isz) / 2)), col32(COL_DIM), r.icon);
-            f32 tx = a.x + isz + dp(16);
-            f32 ty = floorf(a.y + (rh - g_font_bold->FontSize - dp(2) - g_font_small->FontSize) / 2);
-            opt_text_at(dl, g_font_bold, ImVec2(tx, ty), COL_TEXT, r.what, a.x + w);
-            opt_text_at(dl, g_font_small, ImVec2(tx, ty + g_font_bold->FontSize + dp(2)), COL_DIM, r.why, a.x + w);
-            ImGui::Dummy(ImVec2(w, rh));
-        }
-        ImGui::Dummy(ImVec2(0, dp(8)));
-        {
-            char where[600];
-            snprintf(where, sizeof where, "Clips that aren't on this PC go to %ls\\Cloudflare",
-                     g_app.config.save_dir.s);
-            ImVec2 a = ImGui::GetCursorScreenPos();
-            f32 th = g_font_bold->FontSize + dp(2) + g_font_small->FontSize, tx = a.x + kit_px(36) + dp(16);
-            ImGui::SetCursorScreenPos(ImVec2(a.x, floorf(a.y + (th - ImGui::GetFrameHeight()) / 2)));
-            if (kit_toggle("##r2rmsave", &save))
-                dev_click("options", save ? "r2 remove save on" : "r2 remove save off");
-            opt_text_at(dl, g_font_bold, ImVec2(tx, a.y), COL_TEXT, "Save the clips first", a.x + w);
-            opt_text_at(dl, g_font_small, ImVec2(tx, a.y + g_font_bold->FontSize + dp(2)), COL_DIM, where, a.x + w);
-            ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + th));
-            ImGui::Dummy(ImVec2(w, dp(14)));
-        }
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
-        if (kit_button("Cancel##r2rm", KIT_SECONDARY, ImVec2(bw, 0))) {
-            dev_click("options", "r2 remove cancel");
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine(0, dp(8));
-        if (kit_button("Remove##r2rm", KIT_DANGER, ImVec2(bw, 0))) {
-            log_line("options: R2 remove from Cloudflare%s", save ? ", saving the clips" : "");
-            r2_remove(save);
-        }
-        ImGui::EndPopup();
-        return;
-    }
-    kit_heading(rm.state == R2_RM_DONE      ? "Rekodr is off your Cloudflare"
-                : rm.state == R2_RM_STOPPED ? "Removing stopped"
-                                            : "Removing...");
-    ImGui::Dummy(ImVec2(0, dp(6)));
-    static const struct { const char *icon, *what; } STEPS[R2_RM_STEPS] = {
-        {ICON_SAVE, "Saving clips to this PC"}, {ICON_VIDEO, "Clips in the storage bucket"}, {ICON_SERVER, "Worker"},
-        {ICON_FOLDER, "Storage bucket"}, {ICON_SLIDERS, "Budget alert"}, {ICON_LINK, "Key and sign-in"},
-    };
-    f32 rh = dp(34);
-    for (i32 i = 0; i < R2_RM_STEPS; i++) {
-        bool done = rm.state == R2_RM_DONE || i < rm.step, here = !done && i == rm.step;
-        bool stopped = here && rm.state == R2_RM_STOPPED;
-        u32 col = stopped ? COL_WARN : done ? COL_ACCENT : here ? COL_TEXT : COL_DIM;
-        ImVec2 a = ImGui::GetCursorScreenPos();
-        dl->AddText(g_font_icon, isz, ImVec2(a.x, floorf(a.y + (rh - isz) / 2)), col32(col),
-                    done ? ICON_CHECK : stopped ? ICON_WARNING : STEPS[i].icon);
-        f32 tx = a.x + isz + dp(16), ty = floorf(a.y + (rh - g_font->FontSize) / 2);
-        opt_text_at(dl, g_font, ImVec2(tx, ty), here || done ? COL_TEXT : COL_DIM, STEPS[i].what, a.x + w * 0.5f);
-        if (here && rm.total > 0) {
-            char n[32];
-            snprintf(n, sizeof n, "%d of %d", rm.done, rm.total);
-            f32 nw = text_w(g_font_small, n), bx = a.x + w * 0.5f, bx1 = a.x + w - nw - dp(10), bh = dp(6);
-            f32 by = floorf(a.y + (rh - bh) / 2);
-            dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx1, by + bh), col32(COL_ACCENT, 0.2f), bh / 2);
-            dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + (bx1 - bx) * rm.done / rm.total, by + bh),
-                              col32(COL_ACCENT), bh / 2);
-            opt_text_at(dl, g_font_small, ImVec2(a.x + w - nw, floorf(a.y + (rh - g_font_small->FontSize) / 2)),
-                        COL_DIM, n, a.x + w);
-        }
-        ImGui::Dummy(ImVec2(w, rh));
-    }
-    ImGui::Dummy(ImVec2(0, dp(6)));
-    const char *note = rm.state == R2_RM_STOPPED ? rm.why : rm.state == R2_RM_DONE ? rm.left : "";
-    if (note[0]) {
-        if (rm.state == R2_RM_DONE) kit_label("STILL ON THE ACCOUNT");
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
-        ImGui::PushStyleColor(ImGuiCol_Text, rgb(rm.state == R2_RM_STOPPED ? COL_WARN : COL_DIM));
-        ImGui::TextUnformatted(note);
-        ImGui::PopStyleColor();
-        ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, dp(8)));
-    }
-    ImGui::Dummy(ImVec2(0, dp(6)));
-    // One slot for one button, two for Close and Retry, right-aligned so Close stays put
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
-    if (rm.state == R2_RM_STOPPED) {
-        if (kit_button("Close##r2rm", KIT_SECONDARY, ImVec2(bw, 0))) ImGui::CloseCurrentPopup();
-        ImGui::SameLine(0, dp(8));
-        if (kit_button("Retry##r2rm", KIT_DANGER, ImVec2(bw, 0))) {
-            log_line("options: R2 remove retry");
-            r2_remove(false);
-        }
-    } else {
-        ImGui::Dummy(ImVec2(bw, 0));
-        ImGui::SameLine(0, dp(8));
-        if (kit_button(rm.state == R2_RM_DONE ? "Close##r2rm" : "Hide##r2rm", KIT_SECONDARY, ImVec2(bw, 0))) {
-            if (rm.state == R2_RM_DONE) r2_removal_close();
-            ImGui::CloseCurrentPopup();
-        }
-        if (rm.state == R2_RM_RUNNING) ui_wake();
-    }
-    ImGui::EndPopup();
-}
-
 // A storage service's card, one per service under STORAGE at the end of Integrations, so opening or closing one
 // moves nothing above it. Its head row: a chevron (once the player is signed in), the service's mark and name with
 // its info link, the account line when there's one, and `right_w` at the right end for the service's buttons, where
@@ -5076,7 +4936,7 @@ static bool opt_storage_head(const char *id, LinkHost host, const char *name, co
 // Cloudflare: the player's own R2 storage bucket. Signed out, its card is the sign-in button and the beta notice under
 // it. Signed in, the head has Sign out (Cancel while the browser is out), and the card opens to the space, the
 // month's reads, today's page requests, the link name, clip page updates and, last, the Advanced rows: the reads
-// limit, links as pages or files, Change link name, Set up again and Remove Rekodr from Cloudflare.
+// limit, links as pages or files, Change link name, Set up again and Reinstall Worker.
 // The links' name, rekodr.<name>.workers.dev; changed in the Advanced rows
 static void opt_link_name_row()
 {
@@ -5129,15 +4989,6 @@ static void opt_r2_advanced_rows(const R2Status &st, bool in)
         ImGui::OpenPopup("r2 reinstall");
     }
     opt_pcs_rows(true);
-    R2RemoveState rs = r2_removal().state;
-    const char *rm = rs == R2_RM_NONE ? "Remove" : "Removing";
-    if (opt_r2_button_row("Remove Rekodr from Cloudflare", "Its bucket, Worker and keys, and every link", rm,
-                          "##r2remove", rs == R2_RM_STOPPED ? KIT_DANGER : KIT_SECONDARY,
-                          (in || rs != R2_RM_NONE) && (rs != R2_RM_NONE || (st.state != R2_SETUP_BUSY && !waiting)))) {
-        dev_click("options", "r2 remove");
-        ImGui::OpenPopup("r2 remove");
-    }
-    r2_remove_popup();
 }
 
 // Reinstall Worker: a sign-in that sets up again and puts the clip pages' Worker up again (r2_sign_in with

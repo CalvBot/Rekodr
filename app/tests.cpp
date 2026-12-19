@@ -14255,98 +14255,18 @@ TEST(test_recycle_restore)
 
 #include "tests/share.cpp"
 
-// Removing Rekodr from Cloudflare, against a made-up account and bucket: what is Rekodr's goes, nothing else does.
+// The sign-out's requests to Cloudflare's API, all answered yes
 static struct {
-    char keys[16][64]; // the bucket's files
-    i32  n;
-    char log[64][200]; // the API's requests, "<method> <path>"
+    char log[64][200]; // "<method> <path>"
     i32  calls;
-    const char *fail;  // a request whose path holds this answers 500, 0 = none
-    bool bound;        // the Worker is bound to the bucket
-    bool worker_gone, bucket_gone;
-    bool key_off;      // Rekodr's key is there but turned off
-    char rules[512];   // the last lifecycle PUT's body
 } g_rmf;
 
-static u32 rm_s3_fake(const char *method, const char *where, const char *query, const char *, R2Progress *,
-                      char *resp, i32 cap, char *etag, i32 etag_cap)
-{
-    if (cap) resp[0] = 0;
-    if (etag_cap) etag[0] = 0;
-    if (!strcmp(method, "GET") && !strcmp(query, "uploads=")) {
-        if (cap) snprintf(resp, cap, "<ListMultipartUploadsResult></ListMultipartUploadsResult>");
-        return 200;
-    }
-    if (!strcmp(method, "GET") && strstr(query, "list-type")) {
-        if (g_rmf.bucket_gone) return 404;
-        char prefix[64] = "";
-        const char *p = strstr(query, "prefix=");
-        if (p) str_set(prefix, p + 7);
-        if (char *e = strstr(prefix, "%2F")) e[0] = '/', e[1] = 0;
-        i32 max = atoi(strstr(query, "max-keys=") + 9), n = 0, at = 0;
-        at += snprintf(resp + at, cap - at, "<ListBucketResult>");
-        for (i32 i = 0; i < g_rmf.n && n < max; i++)
-            if (starts_with(g_rmf.keys[i], prefix)) {
-                at += snprintf(resp + at, cap - at, "<Contents><Key>%s</Key></Contents>", g_rmf.keys[i]);
-                n++;
-            }
-        snprintf(resp + at, cap - at, "</ListBucketResult>");
-        return 200;
-    }
-    i32 at = -1;
-    for (i32 i = 0; i < g_rmf.n; i++)
-        if (!strcmp(g_rmf.keys[i], where)) at = i;
-    if (!strcmp(method, "DELETE")) {
-        if (at >= 0) memmove(g_rmf.keys[at], g_rmf.keys[at + 1], sizeof g_rmf.keys[0] * (--g_rmf.n - at));
-        return 204;
-    }
-    if (!strcmp(method, "GET")) {
-        if (at < 0) return 404;
-        if (cap) snprintf(resp, cap, "clip bytes");
-        return 200;
-    }
-    return 500;
-}
-
-static u32 rm_api_fake(const char *method, const char *where, const char *body, char *resp, i32 cap)
+static u32 rm_api_fake(const char *method, const char *where, const char *, char *resp, i32 cap)
 {
     const char *path = strstr(where, "/client/v4");
     path = path ? path + 10 : where;
     if (g_rmf.calls < COUNT(g_rmf.log)) snprintf(g_rmf.log[g_rmf.calls++], sizeof g_rmf.log[0], "%s %s", method, path);
-    resp[0] = 0;
-    if (g_rmf.fail && strstr(path, g_rmf.fail)) return 500;
-    auto is = [&](const char *m, const char *p) { return !strcmp(method, m) && !strcmp(path, p); };
-    if (is("GET", "/user/tokens/key")) { // the sign-in asked for Rekodr's key by its id
-        snprintf(resp, cap, "{\"result\":{\"id\":\"key\",\"name\":\"Rekodr (bucket)\",\"status\":\"%s\"},"
-                 "\"success\":true}", g_rmf.key_off ? "disabled" : "active");
-    } else if (is("GET", "/accounts/acct/workers/scripts/rekodr/settings")) {
-        if (g_rmf.worker_gone) return 404;
-        snprintf(resp, cap, "{\"result\":{\"bindings\":[{\"type\":\"r2_bucket\",\"name\":\"BUCKET\",\"bucket_name\":"
-                 "\"%s\"}]}}", g_rmf.bound ? "bucket" : "theirs");
-    } else if (is("GET", "/accounts/acct/workers/domains?service=rekodr")) {
-        snprintf(resp, cap, "{\"result\":[{\"id\":\"d1\",\"hostname\":\"clips.example\",\"service\":\"rekodr\"},"
-                 "{\"id\":\"d2\",\"hostname\":\"shop.example\",\"service\":\"shop\"}]}");
-    } else if (is("DELETE", "/accounts/acct/workers/scripts/rekodr?force=true")) {
-        g_rmf.worker_gone = true;
-    } else if (is("DELETE", "/accounts/acct/r2/buckets/bucket")) {
-        g_rmf.bucket_gone = true;
-    } else if (is("GET", "/accounts/acct/r2/buckets/bucket/lifecycle")) {
-        snprintf(resp, cap, "{\"result\":{\"rules\":[{\"id\":\"%s\",\"enabled\":true},{\"id\":\"theirs\",\"enabled\":"
-                 "true}]}}", R2_RULE_ID);
-    } else if (is("PUT", "/accounts/acct/r2/buckets/bucket/lifecycle")) {
-        str_set(g_rmf.rules, body);
-    } else if (is("GET", "/accounts/acct/alerting/v3/policies")) {
-        snprintf(resp, cap, "{\"result\":[{\"id\":\"a1\",\"name\":\"%s\",\"description\":\"%s\"},{\"id\":\"a2\","
-                 "\"name\":\"Default\",\"description\":\"$10\"},{\"id\":\"a3\",\"name\":\"%s\",\"description\":"
-                 "\"My own\"}]}", R2_ALERT_NAME, R2_ALERT_DESC, R2_ALERT_NAME);
-    } else if (is("POST", "/user/tokens")) { // the budget alert's token, made for the alert step
-        snprintf(resp, cap, "{\"result\":{\"id\":\"alert\",\"value\":\"alert-token\"},\"success\":true}");
-    } else if (is("GET", "/user/tokens?per_page=100")) {
-        snprintf(resp, cap, "{\"result\":[{\"id\":\"key\",\"name\":\"Rekodr (bucket)\"},{\"id\":\"old\",\"name\":"
-                 "\"Rekodr (bucket)\"},{\"id\":\"t2\",\"name\":\"rekodr-batch\"},{\"id\":\"t3\",\"name\":"
-                 "\"Rekodr (other)\"}]}");
-    } else if (strcmp(method, "DELETE")) return 404;
-    if (!resp[0]) snprintf(resp, cap, "{\"success\":true}");
+    snprintf(resp, cap, "{\"success\":true}");
     return 200;
 }
 
@@ -14936,12 +14856,13 @@ TEST(test_r2_address)
     T(!strcmp(url, "https://dash.cloudflare.com/0123abcd/r2/checkout/payment"));
 }
 
-TEST(test_r2_remove)
+// The marker setup puts in a bucket it makes, and signing out of Cloudflare
+TEST(test_r2_mark_sign_out)
 {
     wchar_t temp[MAX_PATH], home[MAX_PATH], keep_home[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, temp);
     Paths keep = g_app.paths;
-    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-remove-%lu", temp, GetCurrentProcessId());
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-signout-%lu", temp, GetCurrentProcessId());
     CreateDirectoryW(g_app.paths.config_dir.s, 0);
     // The sign-in's refresh token is read from a test home's own Credential Manager entry, which is empty
     bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", keep_home, MAX_PATH) != 0;
@@ -14952,108 +14873,19 @@ TEST(test_r2_remove)
     i64 keep_until = g_r2.access_until_us;
     str_set(g_r2.access, "bearer");
     g_r2.access_until_us = now_us() + 3600ll * 1000000;
-    r2_net_fake = rm_s3_fake;
     r2_api_fake = rm_api_fake;
     g_r2.count = 0;
     g_r2.loaded = true;
     R2Task t = {};
-    t.kind = R2_T_REMOVE;
-    t.conf = {"acct", "key", "", "bucket", "https://clips.example"}; // as r2_setup_task makes it: no token in it
-    t.file = path_join(g_app.paths.config_dir, L"Cloudflare");
-    auto bucket = [](const char *k0, const char *k1 = 0, const char *k2 = 0, const char *k3 = 0, const char *k4 = 0) {
-        g_rmf = {};
-        g_rmf.bound = true;
-        const char *keys[] = {k0, k1, k2, k3, k4};
-        for (const char *k : keys)
-            if (k) str_set(g_rmf.keys[g_rmf.n++], k);
-    };
-    auto start = [&](bool save) {
-        g_r2.removal = {};
-        g_r2.removal_read = true;
-        r2_removing_mark(save ? R2_RM_SAVE : R2_RM_FILES, save, false);
-    };
-
-    // A bucket Rekodr made: everything of Rekodr's goes, the bucket too, and a clip not on this PC is saved first
-    bucket(R2_MARKER_KEY, "rekodr/a/clip.mp4", "rekodr/a/social.mp4", "rekodr/a", ".rekodr-lock");
-    R2Share s = {};
-    s.host = HOST_R2;
-    str_set(s.key, "rekodr/a/clip.mp4");
-    str_set(s.title, "Ace: clutch?");
-    s.uploaded_us = 1;
-    s.bytes = 10;
-    g_r2.shares[g_r2.count++] = s;
-    i32 links = 0;
-    i64 bytes = 0;
-    bool unsaved = false;
-    r2_remove_preview(&links, &bytes, &unsaved);
-    T(links == 1 && bytes == 10 && unsaved);
-    start(true);
-    T(r2_run_remove(t) && g_r2.removal.state == R2_RM_DONE && !g_r2.removal.left[0]);
-    T(g_rmf.n == 0 && g_rmf.worker_gone && g_rmf.bucket_gone);
-    // The key is checked through the sign-in, by its id; no token of the key's own is used or needed
-    T(rm_calls("GET /user/tokens/key") == 1 && !rm_calls("GET /user/tokens/verify"));
-    T(!strcmp(g_rmf.log[0], "GET /user/tokens/key"));
-    T(rm_calls("DELETE /accounts/acct/workers/domains/d1") == 1);
-    T(!rm_calls("DELETE /accounts/acct/workers/domains/d2"));
-    T(rm_calls("DELETE /accounts/acct/alerting/v3/policies/a1") == 1);
-    T(rm_calls("POST /user/tokens") == 1 && rm_calls("DELETE /user/tokens/alert") == 1); // its own token, then gone
-    T(!rm_calls("DELETE /accounts/acct/alerting/v3/policies/a2"));
-    T(!rm_calls("DELETE /accounts/acct/alerting/v3/policies/a3"));
-    T(rm_calls("DELETE /user/tokens/key") == 1 && rm_calls("DELETE /user/tokens/old") == 1);
-    T(!rm_calls("DELETE /user/tokens/t2") && !rm_calls("DELETE /user/tokens/t3"));
-    T(!rm_calls("PUT /accounts/acct/r2/buckets/bucket/lifecycle"));
-    T(GetFileAttributesW(r2_removing_file().s) == INVALID_FILE_ATTRIBUTES);
-    {
-        wchar_t name[300];
-        r2_rm_name(s.title, s.uploaded_us, name, COUNT(name));
-        Path saved = path_join(t.file, name);
-        i64 n = 0;
-        char *got = read_file(saved.s, &n);
-        T(got && !strcmp(got, "clip bytes") && !wcschr(name, L':') && !wcschr(name, L'?'));
-        free(got);
-        DeleteFileW(saved.s);
-        RemoveDirectoryW(t.file.s);
-    }
-
-    // A bucket with someone else's file and no marker: it stays, with its own lifecycle rule; only Rekodr's go
-    bucket("rekodr/b/clip.mp4", "photos/cat.jpg");
-    g_r2.count = 0;
-    start(false);
-    T(r2_run_remove(t) && g_r2.removal.state == R2_RM_DONE);
-    T(g_rmf.n == 1 && !strcmp(g_rmf.keys[0], "photos/cat.jpg") && !g_rmf.bucket_gone);
-    T(strstr(g_r2.removal.left, "The bucket bucket: it holds files that aren't Rekodr's"));
-    T(strstr(g_rmf.rules, "\"theirs\"") && !strstr(g_rmf.rules, R2_RULE_ID));
-    T(GetFileAttributesW(t.file.s) == INVALID_FILE_ATTRIBUTES); // nothing to save, no folder
-
-    // Stopped at the alert: the steps before are done; Retry goes on there, not from the start
-    bucket(R2_MARKER_KEY);
-    g_rmf.fail = "/alerting/";
-    start(false);
-    T(!r2_run_remove(t) && g_r2.removal.state == R2_RM_STOPPED && g_r2.removal.step == R2_RM_ALERT);
-    T(strstr(g_r2.removal.why, "500") && g_rmf.bucket_gone && rm_calls("DELETE /user/tokens/key") == 0);
-    bool save = true, marked = false;
-    T(r2_removing_step(&save, &marked) == R2_RM_ALERT && !save && marked);
-    g_rmf.fail = 0;
-    g_rmf.calls = 0;
-    T(r2_run_remove(t) && g_r2.removal.state == R2_RM_DONE);
-    T(!rm_calls("GET /accounts/acct/workers/scripts/rekodr/settings") && rm_calls("DELETE /user/tokens/key") == 1);
-
-    // No marker, but setup made the bucket (made-bucket.txt): it goes, and so does the file
-    bucket("rekodr/m/clip.mp4");
-    r2_made_set("acct", "bucket");
-    start(false);
-    T(r2_run_remove(t) && g_rmf.bucket_gone && g_rmf.n == 0 && !g_r2.removal.left[0]);
-    T(GetFileAttributesW(r2_made_file().s) == INVALID_FILE_ATTRIBUTES);
-    // Made for another account or bucket: not this one
-    bucket("rekodr/m/clip.mp4");
-    r2_made_set("acct", "other");
-    start(false);
-    T(r2_run_remove(t) && !g_rmf.bucket_gone && strstr(g_r2.removal.left, "Rekodr didn't make it"));
-    T(GetFileAttributesW(r2_made_file().s) == INVALID_FILE_ATTRIBUTES);
+    t.conf = {"acct", "key", "", "bucket", "https://clips.example"};
 
     // Setup's marker: written, and then the made-bucket file goes; one the bucket refused keeps the file
-    bucket(R2_MARKER_KEY);
-    g_rmf.n = 0;
+    r2_net_fake = [](const char *, const char *, const char *, const char *, R2Progress *, char *resp, i32 cap,
+                     char *etag, i32 etag_cap) -> u32 {
+        if (cap) resp[0] = 0;
+        if (etag_cap) etag[0] = 0;
+        return 500;
+    };
     r2_made_set("acct", "bucket");
     T(r2_made_here("acct", "bucket") && !r2_made_here("acct", "other") && !r2_made_here("other", "bucket"));
     T(!r2_mark_bucket(t.conf) && r2_made_here("acct", "bucket"));
@@ -15061,42 +14893,6 @@ TEST(test_r2_remove)
     g_net = {};
     T(r2_mark_bucket(t.conf) && net_count("PUT rekodr/.made-by-rekodr?") == 1 && !r2_made_here("acct", "bucket"));
     g_net = {};
-    r2_net_fake = rm_s3_fake;
-
-    // A Worker of that name the bucket isn't bound to is the player's: it stays
-    bucket(R2_MARKER_KEY);
-    g_rmf.bound = false;
-    start(false);
-    T(r2_run_remove(t) && !g_rmf.worker_gone && strstr(g_r2.removal.left, "The Worker rekodr"));
-    T(!rm_calls("DELETE /accounts/acct/workers/domains/d1"));
-
-    // A key that isn't Rekodr's own any more: nothing is touched, and it asks for a new sign-in
-    bucket(R2_MARKER_KEY, "rekodr/c/clip.mp4");
-    t.conf.access[0] = 'x';
-    start(false);
-    T(!r2_run_remove(t) && g_r2.removal.state == R2_RM_STOPPED && !strcmp(g_r2.removal.why, R2_RM_SIGN_IN));
-    T(g_rmf.n == 2 && g_rmf.calls == 1);
-    t.conf.access[0] = 'k';
-    // So does a key turned off, a setup with no key at all, and a removal with no sign-in
-    bucket(R2_MARKER_KEY, "rekodr/c/clip.mp4");
-    g_rmf.key_off = true;
-    start(false);
-    T(!r2_run_remove(t) && !strcmp(g_r2.removal.why, R2_RM_SIGN_IN) && g_rmf.n == 2 && g_rmf.calls == 1);
-    bucket(R2_MARKER_KEY, "rekodr/c/clip.mp4");
-    t.conf.access[0] = 0;
-    start(false);
-    T(!r2_run_remove(t) && !strcmp(g_r2.removal.why, R2_RM_SIGN_IN) && g_rmf.n == 2 && g_rmf.calls == 0);
-    t.conf.access[0] = 'k';
-    g_r2.access[0] = 0; // the sign-in is gone, and the test home holds no refresh token
-    start(false);
-    T(!r2_run_remove(t) && !strcmp(g_r2.removal.why, R2_RM_SIGN_IN) && g_rmf.n == 2 && g_rmf.calls == 0);
-    str_set(g_r2.access, "bearer");
-    // Stopped at the keys step: the key may be gone already, so it isn't asked for again
-    bucket(R2_MARKER_KEY);
-    g_r2.removal = {};
-    g_r2.removal_read = true;
-    r2_removing_mark(R2_RM_KEYS, false, false);
-    T(r2_run_remove(t) && g_r2.removal.state == R2_RM_DONE && !rm_calls("GET /user/tokens/key"));
 
     // Sign out (the sign-out command, Options' Sign out) with no refresh token: the access token deletes the key
     {
@@ -15162,13 +14958,10 @@ TEST(test_r2_remove)
         str_set(c.r2_public_url, keep_url);
     }
 
-    DeleteFileW(r2_removing_file().s);
     RemoveDirectoryW(g_app.paths.config_dir.s);
     T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
     r2_net_fake = 0;
     r2_api_fake = 0;
-    g_r2.removal = {};
-    g_r2.removal_read = false;
     g_r2.count = 0;
     g_r2.loaded = false;
     memcpy(g_r2.access, keep_access, sizeof keep_access);
@@ -21513,9 +21306,8 @@ TEST(test_uninstall_parts)
     T(!strcmp(t, "Your settings and replay buffer are kept. Your clips and saved sessions are kept. Installing "
                  APP_NAME " again picks up what was kept."));
     install_done_text(all, true, t, sizeof t);
-    T(strstr(t, " again picks up what was kept. Your shared links keep working. To remove everything from "
-                "Cloudflare, use Options > Integrations > Storage > Cloudflare > Advanced > Remove before "
-                "uninstalling.") != 0);
+    T(strstr(t, " again picks up what was kept. Your shared links keep working. To take them down, "
+                "delete the bucket and the Worker named rekodr in Cloudflare's dashboard.") != 0);
     install_done_text(none, false, t, sizeof t);
     T(strstr(t, "Your settings and replay buffer are deleted. Your clips and saved sessions are kept.") == t);
     static InstallView v;

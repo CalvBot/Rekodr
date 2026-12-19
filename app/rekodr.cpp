@@ -146,7 +146,6 @@ void imgui_debug_print(const char *fmt, ...)
 #include "r2/uploaders.cpp"
 #include "r2/cloudflare.cpp"
 #include "r2/account.cpp"
-#include "r2/remove.cpp"
 #include "r2/tasks.cpp"
 #include "r2/mainthread.cpp"
 #include "share.cpp"

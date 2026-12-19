@@ -34,7 +34,6 @@ Options: General first, a Storage page, Start with Windows and Reset all setting
 New clips and sessions have the month and day before the time in their names, and no year: change it in Options > Storage
 Getting help: copy a setup code or share your logs as a code, and every report has an ID to quote
 Crash reports are sent only if you turn them on
-Remove Rekodr from Cloudflare takes its bucket, clip pages and links off your account
 The uninstaller lists anything it couldn't delete
 Safer by default: Rekodr deletes only its own buffer files, only your Windows account can control it, and links from upload servers must be https
 Fixed saves of footage that changes size or format part way

@@ -18,7 +18,6 @@ static const char *r2_bucket_refuses()
     bool fresh = r2_usage_fresh(g_r2.usage_us, now), billed = r2_billing_fresh(g_r2.billing_us, now);
     bool ia = g_r2.ia, writes = r2_stopped_locked("writes"), today = r2_stopped_locked("readsToday");
     ReleaseSRWLockShared(&g_r2.lock);
-    if (r2_removing()) return "Rekodr is being removed from your Cloudflare";
     bool lost = r2_lost(g_app.config.r2_account, g_app.config.r2_bucket);
     return r2_refuses(keys, capped, fresh, billed, charged, lost, ia, writes, today);
 }
@@ -622,8 +621,6 @@ static void r2_connected(Config &c, const R2Conf &f)
     str_set(c.r2_public_url, f.public_url);
 }
 
-static void r2_removed_here();
-
 // The links' address on the new subdomain `sub`, when it is a workers.dev one.
 static void r2_address_apply(Config &c, const char *sub)
 {
@@ -666,10 +663,6 @@ static void r2_on_event(const Event &e)
         config_save(g_app.config, g_app.paths);
         log_line("r2: links now at %s", g_app.config.r2_public_url);
         r2_links_rebase();
-        return;
-    }
-    if (e.a == R2_EV_REMOVED) {
-        r2_removed_here();
         return;
     }
     if (e.a == R2_EV_UNDELETED) {
@@ -1141,15 +1134,15 @@ static void r2_wjob_sign_in()
 // Forgets the setup: the settings it made, the tokens, this PC's upload key and the usage read. A sign-in is revoked
 // at Cloudflare, with the token Rekodr made (with the refresh token, or the access token while it lasts), and the
 // PC's upload key is dropped at the Worker.
-static void r2_forget(bool revoke)
+static void r2_forget()
 {
     r2_sign_in_cancel();
     Config &c = g_app.config;
     static R2Task t;
     t = {};
-    bool refresh = revoke && r2_token_get(t.token, sizeof t.token);
-    bool key = revoke && r2_key_get(t.conf.secret, sizeof t.conf.secret);
-    if (refresh || key || (revoke && c.r2_access_key[0] && now_us() < g_r2.access_until_us)) {
+    bool refresh = r2_token_get(t.token, sizeof t.token);
+    bool key = r2_key_get(t.conf.secret, sizeof t.conf.secret);
+    if (refresh || key || (c.r2_access_key[0] && now_us() < g_r2.access_until_us)) {
         t.kind = R2_T_SIGNOUT;
         str_set(t.conf.account, c.r2_account);
         str_set(t.conf.access, c.r2_access_key);
@@ -1195,52 +1188,7 @@ static void r2_pcs_read(const char *drop = "")
 static void r2_sign_out()
 {
     log_line("r2: signed out");
-    r2_forget(true);
-}
-
-// After a removal: the settings and keys forgotten, and the links in the bucket out of the history. Main thread, or
-// the uninstall's.
-static void r2_removed_here()
-{
-    r2_forget(false);
-    AcquireSRWLockExclusive(&g_r2.lock);
-    r2_load_locked();
-    i32 n = 0;
-    for (i32 i = 0; i < g_r2.count; i++)
-        if (g_r2.shares[i].host != HOST_R2) g_r2.shares[n++] = g_r2.shares[i];
-    bool dropped = n != g_r2.count;
-    g_r2.count = n;
-    if (dropped) r2_save_locked();
-    ReleaseSRWLockExclusive(&g_r2.lock);
-    r2_found_again();
-    r2_post(R2_EV_HISTORY, 0);
-}
-
-// Starts removing Rekodr from Cloudflare (r2_run_remove), or goes on with a removal that stopped. `save` saves the
-// clips with no file on this PC into <save_dir>\Cloudflare first; a removal going on keeps its own choice.
-static void r2_remove(bool save)
-{
-    AcquireSRWLockShared(&g_r2.lock);
-    bool running = g_r2.removal.state == R2_RM_RUNNING;
-    ReleaseSRWLockShared(&g_r2.lock);
-    if (running) return;
-    if (r2_removing_step(0, 0) < 0) {
-        log_line("r2: removing from Cloudflare%s", save ? ", saving the clips first" : "");
-        r2_removing_mark(save ? R2_RM_SAVE : R2_RM_FILES, save, false);
-    }
-    r2_sign_in_cancel();
-    static R2Task t;
-    r2_setup_task(&t, R2_T_REMOVE);
-    t.file = path_join(g_app.config.save_dir, L"Cloudflare");
-    AcquireSRWLockExclusive(&g_r2.lock);
-    g_r2.removal_read = true;
-    u8 step = g_r2.removal.step;
-    g_r2.removal = {};
-    g_r2.removal.state = R2_RM_RUNNING;
-    g_r2.removal.step = step;
-    ReleaseSRWLockExclusive(&g_r2.lock);
-    if (!r2_queue(t)) r2_rm_fail("Busy: try again in a moment");
-    SecureZeroMemory(&t, sizeof t);
+    r2_forget();
 }
 
 // The address window's state, with the links a new name stops.
@@ -1349,24 +1297,6 @@ static bool r2_address_picked()
 static void r2_address_change_open()
 {
     r2_address_ask(true, r2_link_name(g_app.config.r2_public_url), true);
-}
-
-// Where a removal is.
-static R2Removal r2_removal()
-{
-    AcquireSRWLockExclusive(&g_r2.lock);
-    r2_removal_load_locked();
-    R2Removal r = g_r2.removal;
-    ReleaseSRWLockExclusive(&g_r2.lock);
-    return r;
-}
-
-// Done with a finished removal's panel.
-static void r2_removal_close()
-{
-    AcquireSRWLockExclusive(&g_r2.lock);
-    if (g_r2.removal.state == R2_RM_DONE) g_r2.removal = {};
-    ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
 // The shares, newest first. Returns how many were written.

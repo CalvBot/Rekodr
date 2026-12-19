@@ -806,9 +806,9 @@ static void install_done_text(const bool keep[PARTS], bool cloudflare, char *out
     install_keep_text(keep, out, cap);
     i32 len = (i32)strlen(out);
     snprintf(out + len, cap - len, " Your clips and saved sessions are kept. Installing " APP_NAME " again picks up "
-             "what was kept.%s", cloudflare ? " Your shared links keep working. To remove everything from Cloudflare, "
-                                              "use Options > Integrations > Storage > Cloudflare > Advanced > "
-                                              "Remove before uninstalling." : "");
+             "what was kept.%s", cloudflare ? " Your shared links keep working. To take them down, "
+                                              "delete the bucket and the Worker named rekodr in Cloudflare's "
+                                              "dashboard." : "");
 }
 
 static void install_size_text(const InstallView &v, i32 part, char *out, i32 cap)

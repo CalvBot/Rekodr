@@ -84,7 +84,7 @@ static bool scrub_word(char c) { return isalnum((u8)c) || c == '_' || c == '-'; 
 
 // The app's own files, kept by name.
 static const char *const SCRUB_FILES[] = {"worker.txt", "count.txt", "shares.tsv", "links-coming.txt",
-                                          "removing.txt", "clip.mp4", "thumb.jpg", "worker.js", "good.json",
+                                          "clip.mp4", "thumb.jpg", "worker.js", "good.json",
                                           "settings.txt", "rekodr-native.log", "record.log", "export.log"};
 
 // What a word is sent as: 0 to keep it, or the mark that replaces it.

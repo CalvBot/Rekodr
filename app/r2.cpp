@@ -24,8 +24,8 @@
 // order: pages.cpp (the preview pages and Discord's card), s3.cpp (the keys, request signing and the bucket's
 // requests), history.cpp (shares.tsv), jobs.cpp (the worker thread's link jobs), uploaders.cpp (ShareX
 // uploaders), cloudflare.cpp (Cloudflare's API, the sign-in and the clip pages' Worker), account.cpp (setup,
-// sign-in), remove.cpp (removing Rekodr from Cloudflare), tasks.cpp (the worker thread, its queue and its other
-// tasks) and mainthread.cpp (the main thread's side).
+// sign-in), tasks.cpp (the worker thread, its queue and its other tasks) and mainthread.cpp (the main thread's
+// side).
 
 #include <winsock2.h>
 #include "fonts/onest_latin.h"
@@ -173,7 +173,7 @@ static const i64 R2_PART = 64ll << 20;       // multipart part size
 static const i64 R2_SINGLE_MAX = 64ll << 20;  // larger files go up in parts (the Worker takes 96 MB at most)
 
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
-                         R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET, R2_EV_WJOB,
+                         R2_EV_ADDRESS, R2_EV_QUIET, R2_EV_WJOB,
                          R2_EV_SIGNIN, R2_EV_UNDELETED };
 // R2_EV_USAGE's id: 1 when the Worker has just stopped sharing (a toast says why)
 // R2_EV_SIGNIN: the join sign-in found no Worker to join; a full sign-in follows (id: its budget alert)
@@ -207,7 +207,7 @@ struct R2Conf {
 
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,
                         R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_CLEANUP, R2_T_REPAGE,
-                        R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_REMOVE, R2_T_ADDRESS,
+                        R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_ADDRESS,
                         R2_T_R2CHECK, R2_T_WARM, R2_T_DISCORD, R2_T_KEYS, R2_T_UNSTOP };
 
 struct R2Task {
@@ -263,18 +263,6 @@ struct R2Address {
     char        want[64]; // the name picked there, for the setup to give the account; "" none yet
     bool        picked;   // and setup's page is to move on (r2_address_picked)
     bool        dropped;  // setup's name window was cancelled: its setup stops at the name (r2_address_drop)
-};
-
-// Removing Rekodr from Cloudflare (r2_remove): its steps in order, and where it is.
-// The files go before the Worker: they're deleted through it.
-enum R2RemoveStep : u8 { R2_RM_SAVE, R2_RM_FILES, R2_RM_WORKER, R2_RM_BUCKET, R2_RM_ALERT, R2_RM_KEYS, R2_RM_STEPS };
-enum R2RemoveState : u8 { R2_RM_NONE, R2_RM_RUNNING, R2_RM_STOPPED, R2_RM_DONE };
-struct R2Removal {
-    R2RemoveState state;
-    u8   step;        // the step running, or stopped at
-    i32  done, total; // the step's files so far, 0 of 0 when it counts none
-    char why[256];    // stopped: what went wrong
-    char left[512];   // done: what stayed on the account, a line each ("" for nothing)
 };
 
 // One link job's own data (main thread, except `info`, which the probe fills under the lock).
@@ -350,8 +338,6 @@ static struct {
     HANDLE  thread, wake;
     volatile LONG stop;
     volatile LONG repage_queued; // an R2_T_REPAGE is waiting (r2_repage_all)
-    R2Removal removal;
-    bool      removal_read; // removal has been read from removing.txt (r2_removal_load_locked)
     R2Address address;
     u8        wjobs;        // the Worker changes waiting for a sign-in (R2_WJ_*)
     bool      wsigning;     // a sign-in for them is waiting on the browser or running

@@ -764,11 +764,6 @@ TEST(test_r2)
 
     // Cloudflare's answers
     char id[72], msg[128];
-    T(r2_parse_verify("{\"result\":{\"id\":\"0123456789abcdef0123456789abcd01\",\"status\":\"active\"},\"success\":true,"
-                      "\"errors\":[],\"messages\":[]}",
-                      id, sizeof id));
-    T(!strcmp(id, "0123456789abcdef0123456789abcd01"));
-    T(!r2_parse_verify("{\"result\":{\"id\":\"f267\",\"status\":\"disabled\"}}", id, sizeof id));
     T(r2_cf_error("{\"success\":false,\"errors\":[{\"code\":10006,\"message\":\"The specified bucket does not exist.\"}]}",
                   msg, sizeof msg) == CF_NO_SUCH_BUCKET);
     T(!strcmp(msg, "The specified bucket does not exist."));

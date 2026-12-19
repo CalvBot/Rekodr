@@ -598,10 +598,9 @@ static i64 r2_iso_us(const char *s)
 // Unfinished uploads in parts take space that counts against the free storage, and no listing of the files shows
 // them. One begun more than R2_STALE_UPLOAD_US before `now` is left from a crash or a lost network (another PC's
 // may still be going in the hours before) and is aborted. The bucket's lifecycle rule (r2_setup_steps) aborts them
-// after a day too. Removing from Cloudflare aborts every one under rekodr/ (`min_age` 0, `prefix`). Returns how many
-// went, -1 when they couldn't be listed.
+// after a day too. Returns how many went, -1 when they couldn't be listed.
 static const i64 R2_STALE_UPLOAD_US = 6 * 3600ll * 1000000;
-static i32 r2_abort_stale(const R2Conf &c, i64 now, i64 min_age = R2_STALE_UPLOAD_US, const char *prefix = "")
+static i32 r2_abort_stale(const R2Conf &c, i64 now)
 {
     static char resp[1 << 18];
     u32 status = r2_send(c, "GET", "", "uploads=", R2Body{}, 0, resp, sizeof resp);
@@ -619,7 +618,7 @@ static i32 r2_abort_stale(const R2Conf &c, i64 now, i64 min_age = R2_STALE_UPLOA
             !r2_xml(one, "Initiated", when, sizeof when))
             continue;
         i64 at = r2_iso_us(when);
-        if (!at || now - at < min_age || !starts_with(key, prefix)) continue;
+        if (!at || now - at < R2_STALE_UPLOAD_US) continue;
         if (strchr(key, '&')) { // an XML-escaped name, not sent as it is; the lifecycle rule takes it
             log_line("r2: an unfinished upload with an unusual name is left to the bucket's rule");
             continue;
@@ -636,14 +635,13 @@ static i32 r2_abort_stale(const R2Conf &c, i64 now, i64 min_age = R2_STALE_UPLOA
     return n;
 }
 
-// The file setup puts in a bucket it makes: Remove from Cloudflare deletes only a bucket that has it.
+// The file setup puts in a bucket it makes: it says the bucket is Rekodr's, and no file of the player's own.
 static const char R2_MARKER_KEY[] = "rekodr/.made-by-rekodr";
-static const char R2_MARKER_TEXT[] = APP_NAME " made this bucket. Removing " APP_NAME " from Cloudflare deletes it, "
-                                     "unless it holds other files.\n";
+static const char R2_MARKER_TEXT[] = APP_NAME " made this bucket for your clips.\n";
 
 // config_dir\made-bucket.txt: "<account> <bucket>" of a bucket setup made, kept until the marker is in it. A setup
 // that stopped after making the bucket, or couldn't write the marker, still knows the bucket is Rekodr's: the next
-// setup marks it, and Remove deletes it.
+// setup marks it.
 static Path r2_made_file() { return path_join(g_app.paths.config_dir, L"made-bucket.txt"); }
 
 static bool r2_made_here(const char *account, const char *bucket)

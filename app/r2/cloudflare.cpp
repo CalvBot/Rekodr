@@ -66,15 +66,6 @@ static i32 r2_cf_error(const char *resp, char *msg, i32 cap)
     return json_path(resp, len, "errors[0].code", code, sizeof code) ? atoi(code) : 0;
 }
 
-// /user/tokens/verify, /accounts/<id>/tokens/verify or /user/tokens/<id>: the token's id, while it's active.
-static bool r2_parse_verify(const char *resp, char *id, i32 cap)
-{
-    char status[32];
-    i64 len = (i64)strlen(resp);
-    return json_path(resp, len, "result.status", status, sizeof status) && !strcmp(status, "active") &&
-           json_path(resp, len, "result.id", id, cap);
-}
-
 // GET /accounts: their ids and names. Returns how many.
 static i32 r2_parse_accounts(const char *resp, char (*ids)[40], char (*names)[128], i32 max)
 {

@@ -34,8 +34,8 @@ It needs 64-bit Windows 11, or an up-to-date 64-bit Windows 10.
 To go back to the first settings, uninstall it from Windows Settings > Apps and tick **Also remove my settings**.
 Clips and saved sessions are never deleted, nor are the Library's names, folders, markers and tags. The replay
 buffer, with any session you haven't saved, is deleted unless you tick **Keep the replay buffer**. Your Cloudflare
-bucket and clip pages stay; remove them first with **Options > Integrations > Storage > Cloudflare > Advanced >
-Remove Rekodr from Cloudflare**.
+bucket and clip pages stay: to take them down, delete the bucket and the Worker named `rekodr` in Cloudflare's
+dashboard.
 
 ## Stream Deck
 **Options > Integrations > Stream Deck > Install keys** adds three keys to Stream Deck:

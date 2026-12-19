@@ -596,11 +596,27 @@ static void r2_pick_refused(u32 status, const char *resp, const char *want, cons
     r2_post(R2_EV_QUIET, R2_QUIET_NAME_REFUSED);
 }
 
+// Whether a Worker's settings (Cloudflare's answer) bind `bucket` as BUCKET, as Rekodr's Worker does (r2_worker_meta).
+static bool r2_worker_ours(const char *resp, const char *bucket)
+{
+    i64 len = (i64)strlen(resp);
+    for (i32 i = 0; i < 64; i++) {
+        char p[64], type[32], name[64], b[64];
+        snprintf(p, sizeof p, "result.bindings[%d].type", i);
+        if (!json_path(resp, len, p, type, sizeof type)) break;
+        snprintf(p, sizeof p, "result.bindings[%d].name", i);
+        if (!json_path(resp, len, p, name, sizeof name)) name[0] = 0;
+        snprintf(p, sizeof p, "result.bindings[%d].bucket_name", i);
+        if (!json_path(resp, len, p, b, sizeof b)) b[0] = 0;
+        if (!strcmp(type, "r2_bucket") && !strcmp(name, "BUCKET") && !strcmp(b, bucket)) return true;
+    }
+    return false;
+}
+
 // Reinstall Worker (setup with t.reinstall): the Worker goes up again over the old one, which keeps the Gate's
 // counts. One without Worker API 1's migration tag (R2_WORKER_TAG) can't take the upload, so it is deleted first,
 // its Gate with it (the new one lists the bucket), and its custom domains are put back after. A Worker of that name
 // not bound to this bucket is the player's own and stays: the reinstall stops. False once the status says why.
-static bool r2_worker_ours(const char *resp, const char *bucket);
 struct R2Reinstall {
     bool deleted;
     i32  n;                          // custom domains the deleted Worker had
