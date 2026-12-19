@@ -7074,6 +7074,8 @@ TEST(test_crash_reports)
     T(crash_scrub_line("[2026-11-20 22:45:37.574 t34340] game: C:\\Users\\Someone\\Games\\x.exe started", prof, out, sizeof out) &&
       !strcmp(out, "game: %USERPROFILE%\\Games\\x.exe started"));
     T(crash_scrub_line("open D:\\Clips\\My clip.mp4, failed (5)", prof, out, sizeof out) && !strcmp(out, "open <path>, failed (5)"));
+    T(crash_scrub_line("open \\\\NAS\\clips\\My clip.mp4, failed (5)", prof, out, sizeof out) &&
+      !strcmp(out, "open <path>, failed (5)"));
     T(crash_scrub_line("fetch https://a.example/c?d=1 done", prof, out, sizeof out) && !strcmp(out, "fetch <url> done"));
     T(crash_scrub_line("window \"Secret title\" exe 'game.exe'", prof, out, sizeof out) && !strcmp(out, "window \"<text>\" exe 'game.exe'"));
     T(crash_scrub_line("user 76561198000000000 ok, 1080p 60 fps", prof, out, sizeof out) && !strcmp(out, "user <id> ok, 1080p 60 fps"));
@@ -8976,6 +8978,19 @@ TEST(test_log_names)
     snprintf(want, sizeof want, "opening %s: No such file", log_tag("It's Sam: clip (with Bob), 2").s);
     log_hide_paths(msg, sizeof msg);
     T(!strcmp(msg, want));
+    // On the network: dots in the server or share, a name with no extension, and Windows' own "\\?\"
+    static const char *const NET[] = {"\\\\NAS\\clips\\", "\\\\nas.lan\\my.clips\\Clips\\", "\\\\192.168.1.5\\c$\\",
+                                      "\\\\?\\D:\\Clips\\", "\\\\?\\UNC\\nas.lan\\clips\\"};
+    for (const char *dir : NET) {
+        snprintf(msg, sizeof msg, "opening '%sIt's Sam: clip, 2.mp4': No such file", dir);
+        snprintf(want, sizeof want, "opening '%s': No such file", log_tag("It's Sam: clip, 2").s);
+        log_hide_paths(msg, sizeof msg);
+        T(!strcmp(msg, want));
+        snprintf(msg, sizeof msg, "opening %sSam won", dir);
+        snprintf(want, sizeof want, "opening %s", log_tag("Sam won").s);
+        log_hide_paths(msg, sizeof msg);
+        T(!strcmp(msg, want));
+    }
     str_set(msg, "fetch http://a.example/b at 1:2");
     log_hide_paths(msg, sizeof msg);
     T(!strcmp(msg, "fetch http://a.example/b at 1:2"));

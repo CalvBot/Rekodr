@@ -638,9 +638,10 @@ static bool crash_scrub_line(const char *in, const char *profile, char *out, i32
             while (*s && *s != ' ' && *s != '\r' && *s != '\n' && *s != '"' && *s != '\'' && *s != ')') s++;
             continue;
         }
-        if (isalpha((u8)s[0]) && s[1] == ':' && s[2] == '\\' && (s == in || !isalnum((u8)s[-1]))) {
+        bool net = log_path_net(s);
+        if (net || (isalpha((u8)s[0]) && s[1] == ':' && s[2] == '\\' && (s == in || !isalnum((u8)s[-1])))) {
             // A path, to the end of the line or what ends it: ", ", " (", a quote or ": "
-            const char *e = s + 3;
+            const char *e = s + (net ? 2 : 3);
             while (*e && *e != '\r' && *e != '\n' && *e != '"' && *e != '\'' && *e != ')' &&
                    !((e[0] == ',' || e[0] == ':') && e[1] == ' ') && !(e[0] == ' ' && e[1] == '('))
                 e++;

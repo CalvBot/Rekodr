@@ -407,15 +407,22 @@ static LogTag log_tag(const wchar_t *name_or_path)
     return log_tag(u);
 }
 
+// Whether a path on the network, or one for Windows' own "\\?\", starts at `p`: "\\NAS\clips"
+static bool log_path_net(const char *p) { return p[0] == '\\' && p[1] == '\\' && p[2] && p[2] != '\\' && p[2] != ' '; }
+
 // Each path in a message not written here (FFmpeg's) becomes its file's log_tag. A path ends after the last extension
-// in the rest of the message, or with the message: a file's name can hold anything, a quote or ": " too.
+// in the rest of the message, or with the message: a file's name can hold anything, a quote or ": " too. A dot in a
+// network path's server or share is no extension.
 static void log_hide_paths(char *msg, i32 cap)
 {
     for (char *p = msg; *p; p++) {
-        if (!isalpha((u8)p[0]) || p[1] != ':' || (p[2] != '\\' && p[2] != '/')) continue;
-        if (p > msg && isalnum((u8)p[-1])) continue; // "http://"
-        char *end = p + strlen(p), *file = end;
-        for (char *d = p + 3; *d; d++) {
+        bool net = log_path_net(p);
+        if (!net && (!isalpha((u8)p[0]) || p[1] != ':' || (p[2] != '\\' && p[2] != '/'))) continue;
+        if (!net && p > msg && isalnum((u8)p[-1])) continue; // "http://"
+        char *end = p + strlen(p), *file = end, *from = p + (net ? 2 : 3);
+        for (i32 parts = !net ? 0 : !_strnicmp(p, "\\\\?\\UNC\\", 8) ? 4 : 2; parts && *from; from++)
+            if (*from == '\\') parts--;
+        for (char *d = from; *d; d++) {
             i32 n = 0;
             while (d[0] == '.' && isalnum((u8)d[1 + n])) n++;
             if (n >= 2 && n <= 5 && isalpha((u8)d[1])) file = d + 1 + n;
