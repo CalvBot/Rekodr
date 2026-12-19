@@ -4242,7 +4242,8 @@ TEST(test_play_again_sound)
         if (!p) break;
         static f32 pcm[PLAY_RATE / 2 * 2];
         auto level = [&] { // of the next half second
-            play_test_pull(p, pcm, PLAY_RATE / 2);
+            for (i32 i = 0; i < PLAY_RATE / 2; i += 4800) // less than the feed keeps ready (PLAY_LEAD)
+                play_test_pull(p, pcm + i * 2, 4800);
             f64 sum = 0;
             for (i32 i = 0; i < PLAY_RATE / 2; i++) sum += pcm[i * 2] * (f64)pcm[i * 2];
             return sqrt(sum / (PLAY_RATE / 2));
@@ -4774,8 +4775,8 @@ TEST(test_timeline_left_playing)
         play_run(tl.eng, true);
         tl.playing = true;
         tl.playhead_us = tl.play_set_us = 2 * TL_SEC;
-        static f32 pcm[PLAY_RATE * 2];
-        play_test_pull(tl.eng, pcm, PLAY_RATE);
+        static f32 pcm[4800 * 2];
+        for (i32 i = 0; i < PLAY_RATE; i += 4800) play_test_pull(tl.eng, pcm, 4800); // less than PLAY_LEAD
         ui.screen = way == 0 ? SCREEN_LIBRARY : way == 1 ? SCREEN_OPTIONS : SCREEN_TIMELINE;
         ui.shown = way < 2;
         g_app.sessions.row_count = way == 0;
