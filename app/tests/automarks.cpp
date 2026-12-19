@@ -632,8 +632,9 @@ TEST(test_automarks)
     T(!strcmp(back, "bind f \"say hi\"\r\nfov_desired 90\n"));
 }
 
-// The games' own settings files while another program has them: they stay as they are, and what is to be turned off is
-// still known at the next try, which changes only Rekodr's lines
+// The games' own settings files while another program has them, so that they can't be read, or can be read but not
+// written: they stay as they are, and what is to be turned off is still known at the next try, which changes only
+// Rekodr's lines
 TEST(test_automarks_files_unread)
 {
     wchar_t temp[MAX_PATH], old_home[MAX_PATH] = {};
@@ -647,10 +648,10 @@ TEST(test_automarks_files_unread)
     g_app.paths.local_dir = dir;
     static void (*const set[])(bool) = {[](bool on) { am_tf2_cfg(L"", on); }, [](bool on) { am_rl_cfg(L"", on); },
                                         am_hs_cfg};
-    static const struct { const wchar_t *file; const char *own, *line; } games[] = {
-        {L"gsicfg\\tf2_autoexec.cfg", "bind f \"say hi\"\n", "con_logfile console.log"},
-        {L"gsicfg\\rl_DefaultStatsAPI.ini", "[Other]\nX=1\n", "PacketSendRate=30"},
-        {L"gsicfg\\hs_log.config", "[Zone]\nLogLevel=1\n", "[Power]"},
+    static const struct { const wchar_t *file; const char *own, *line; const wchar_t *flag; } games[] = {
+        {L"gsicfg\\tf2_autoexec.cfg", "bind f \"say hi\"\n", "con_logfile console.log", 0},
+        {L"gsicfg\\rl_DefaultStatsAPI.ini", "[Other]\nX=1\n", "PacketSendRate=30", RL_FLAG},
+        {L"gsicfg\\hs_log.config", "[Zone]\nLogLevel=1\n", "[Power]", L"hs_logconfig_on"},
     };
     g_read_fail = read_fail_one;
     t_fail_entry = 0;
@@ -668,8 +669,13 @@ TEST(test_automarks_files_unread)
             t_fail_times = 1;
             set[i](on != 0);
             T(!t_fail_times && has(g.own) && has(g.line) == !on);
+            HANDLE held = CreateFileW(t_fail_path.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+            T(held != INVALID_HANDLE_VALUE);
             set[i](on != 0);
-            T(has(g.own) && has(g.line) == (on != 0));
+            T(has(g.own) && has(g.line) == !on && (!g.flag || path_exists(path_join(dir, g.flag).s) == !on));
+            CloseHandle(held);
+            set[i](on != 0);
+            T(has(g.own) && has(g.line) == (on != 0) && (!g.flag || path_exists(path_join(dir, g.flag).s) == (on != 0)));
         }
     }
     g_read_fail = 0;

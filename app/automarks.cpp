@@ -1439,6 +1439,24 @@ static bool am_player_file(const Path &file, char **text, i64 *size)
     return false;
 }
 
+// Writes such a file, or deletes it when nothing is left in it. False when that can't be done: it's as it was then.
+static bool am_player_file_put(const Path &file, const char *text, i32 n)
+{
+    bool empty = true;
+    for (i32 i = 0; i < n; i++) empty &= text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n';
+    if (empty) {
+        if (DeleteFileW(file.s)) return true;
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) return true;
+        log_line("markers: couldn't delete %ls (%lu)", wcsrchr(file.s, L'\\') + 1, e);
+        return false;
+    }
+    FILE *f = file_new(file);
+    if (!f) return false;
+    fwrite(text, 1, n, f);
+    return file_new_done(f, file);
+}
+
 // Team Fortress 2's tf folder, "" when it isn't installed.
 static void tf2_dir(wchar_t *out)
 {
@@ -1504,15 +1522,7 @@ static bool am_tf2_cfg(const wchar_t *tf, bool on)
     i32 n = tf2_autoexec(text ? text : "", on, out, sizeof out);
     bool same = text && n == size && !memcmp(text, out, n);
     free(text);
-    if (same) return true;
-    bool empty = true;
-    for (i32 i = 0; i < n; i++) empty &= out[i] == ' ' || out[i] == '\t' || out[i] == '\r' || out[i] == '\n';
-    if (empty) {
-        DeleteFileW(cfg.s);
-    } else if (FILE *f = file_new(cfg)) {
-        fwrite(out, 1, n, f);
-        file_new_done(f, cfg);
-    }
+    if (same || !am_player_file_put(cfg, out, n)) return true;
     log_line("markers: Team Fortress 2's autoexec.cfg %s%s", on ? "has Rekodr's line" : "no longer has Rekodr's line", am_where());
     return true;
 }
@@ -1569,11 +1579,14 @@ static void rl_dir(wchar_t *out)
     FindClose(h);
 }
 
+static const wchar_t RL_FLAG[] = L"rl_statsapi_on"; // in local_dir: Rekodr turned the Stats API on
+
 // Turns the Stats API on or back off: the game's DefaultStatsAPI.ini, and the player's own TAStatsAPI.ini (Documents\My
 // Games), which the game reads first, when there is one. A file in local_dir says Rekodr turned it on, so only then
 // is it turned off. A test copy changes a copy in its own home. Returns the port the game sends on, 0 if the game
-// isn't installed. The game reads the files when it starts. One that can't be read is left, and so is the file in
-// local_dir then: what is left to turn off is still known at the next try. The port stays `port_was`, if known.
+// isn't installed. The game reads the files when it starts. When one can't be read or written, the file in local_dir
+// stays: what is left to turn off is still known at the next try. The port of one that can't be read stays `port_was`,
+// if known.
 static u16 am_rl_cfg(const wchar_t *dir, bool on, u16 port_was = 0)
 {
     Path files[2];
@@ -1594,15 +1607,15 @@ static u16 am_rl_cfg(const wchar_t *dir, bool on, u16 port_was = 0)
         }
         CoTaskMemFree(docs);
     }
-    Path flag = path_join(g_app.paths.local_dir, L"rl_statsapi_on");
+    Path flag = path_join(g_app.paths.local_dir, RL_FLAG);
     bool ours = GetFileAttributesW(flag.s) != INVALID_FILE_ATTRIBUTES;
     u16 port = 49123;
-    bool changed = false, unread = false;
+    bool changed = false, left = false; // left: one wasn't read or written
     for (i32 i = 0; i < nf; i++) {
         i64 size = 0;
         char *text;
         if (!am_player_file(files[i], &text, &size)) {
-            unread = true;
+            left = true;
             if (i == nf - 1 && port_was) port = port_was;
             continue;
         }
@@ -1614,10 +1627,8 @@ static u16 am_rl_cfg(const wchar_t *dir, bool on, u16 port_was = 0)
         if (on || ours) {
             i32 n = rl_ini(text ? text : "", on, out, sizeof out);
             if (!(text && n == size && !memcmp(text, out, n)) && (text || on)) {
-                if (FILE *f = file_new(files[i])) {
-                    fwrite(out, 1, n, f);
-                    changed = file_new_done(f, files[i]) || changed;
-                }
+                if (am_player_file_put(files[i], out, n)) changed = true;
+                else left = true;
             }
             if (i == nf - 1) port = rl_port(out);
         } else if (text && i == nf - 1) port = rl_port(text);
@@ -1626,7 +1637,7 @@ static u16 am_rl_cfg(const wchar_t *dir, bool on, u16 port_was = 0)
     if (on && changed && !ours) {
         if (FILE *f = _wfopen(flag.s, L"wb")) fclose(f);
         log_line("markers: Rocket League's Stats API turned on; the game reads it when it starts%s", am_where());
-    } else if (!on && ours && !unread) {
+    } else if (!on && ours && !left) {
         DeleteFileW(flag.s);
         log_line("markers: Rocket League's Stats API turned back off%s", am_where());
     }
@@ -1635,7 +1646,7 @@ static u16 am_rl_cfg(const wchar_t *dir, bool on, u16 port_was = 0)
 
 // Hearthstone writes its Power.log only with a [Power] section in %LOCALAPPDATA%\Blizzard\Hearthstone\log.config,
 // read when it starts. Rekodr adds the section when there is none, leaving a file in local_dir that says so, and
-// takes out only that section, only then.
+// takes out only that section, only then. That file stays until the section is out.
 static const char HS_SECTION[] = "[Power]";
 static const char HS_KEYS[] = "LogLevel=1\nFilePrinting=true\nConsolePrinting=false\nScreenPrinting=false\nVerbose=true\n";
 
@@ -1697,12 +1708,7 @@ static void am_hs_cfg(bool on)
     i32 n = hs_log_config(text ? text : "", on, out, sizeof out);
     bool same = text && n == size && !memcmp(text, out, n);
     free(text);
-    if (!same) {
-        bool empty = true;
-        for (i32 i = 0; i < n; i++) empty &= out[i] == ' ' || out[i] == '\t' || out[i] == '\r' || out[i] == '\n';
-        if (empty) DeleteFileW(cfg.s);
-        else if (FILE *f = file_new(cfg)) fwrite(out, 1, n, f), file_new_done(f, cfg);
-    }
+    if (!same && !am_player_file_put(cfg, out, n)) return;
     if (on && !same && !ours) {
         if (FILE *f = _wfopen(flag.s, L"wb")) fclose(f);
         log_line("markers: Hearthstone's log.config has Rekodr's [Power] section; the game reads it when it starts%s", am_where());
@@ -2564,7 +2570,8 @@ static void automarks_apply_now()
     }
     g_am.gsi_on = gsi;
 
-    // The log games: where their logs are, and Team Fortress 2's autoexec line
+    // The log games: where their logs are, and the lines in their own settings files. What Rekodr put in and couldn't
+    // take out, in this run or one before, is tried again at each apply.
     static const i32 poe_games[] = {AMG_POE, AMG_POE2};
     static const u32 poe_apps[] = {238960, 2694490};
     static const wchar_t *const poe_dirs[] = {L"Path of Exile", L"Path of Exile 2"};
@@ -2578,29 +2585,23 @@ static void automarks_apply_now()
     bool tf2 = g_am.events[AMG_TF2] != 0;
     wchar_t tf[MAX_PATH];
     tf2_dir(tf);
-    if (tf2 || g_am.gsi_applied[AMG_TF2] || !c.auto_marks_on[AMG_TF2]) {
-        bool found = am_tf2_cfg(tf, tf2);
-        g_am.gsi_applied[AMG_TF2] = tf2 || g_am_unread; // what couldn't be taken out is tried again
-        InterlockedExchange(&g_am.state[AMG_TF2], !tf2 ? AM_OFF : found ? AM_READY : AM_NOT_FOUND);
-    }
+    bool tf2_found = am_tf2_cfg(tf, tf2);
+    InterlockedExchange(&g_am.state[AMG_TF2], !tf2 ? AM_OFF : tf2_found ? AM_READY : AM_NOT_FOUND);
     wcscpy_s(g_am.tf2_dir, tf2 ? tf : L"");
     bool rl_on = g_am.events[AMG_ROCKET_LEAGUE] != 0;
-    if (rl_on || g_am.gsi_applied[AMG_ROCKET_LEAGUE] || !c.auto_marks_on[AMG_ROCKET_LEAGUE]) {
+    u16 port = 0;
+    if (rl_on || path_exists(path_join(g_app.paths.local_dir, RL_FLAG).s)) {
         wchar_t rd[MAX_PATH];
         rl_dir(rd);
-        u16 port = am_rl_cfg(rd, rl_on, (u16)g_am.rl_port);
+        port = am_rl_cfg(rd, rl_on, (u16)g_am.rl_port);
         if (port) InterlockedExchange(&g_am.rl_port, port);
-        g_am.gsi_applied[AMG_ROCKET_LEAGUE] = rl_on || g_am_unread;
-        InterlockedExchange(&g_am.state[AMG_ROCKET_LEAGUE], !rl_on ? AM_OFF : port ? AM_READY : AM_NOT_FOUND);
     }
+    InterlockedExchange(&g_am.state[AMG_ROCKET_LEAGUE], !rl_on ? AM_OFF : port ? AM_READY : AM_NOT_FOUND);
     bool hs = g_am.events[AMG_HEARTHSTONE] != 0;
     wchar_t hd[MAX_PATH] = L"";
     if (hs) hs_dir(hd);
-    if (hs || g_am.gsi_applied[AMG_HEARTHSTONE] || !c.auto_marks_on[AMG_HEARTHSTONE]) {
-        if (hd[0] || !hs) am_hs_cfg(hs);
-        g_am.gsi_applied[AMG_HEARTHSTONE] = hs || g_am_unread;
-        InterlockedExchange(&g_am.state[AMG_HEARTHSTONE], !hs ? AM_OFF : hd[0] ? AM_READY : AM_NOT_FOUND);
-    }
+    if (hd[0] || !hs) am_hs_cfg(hs);
+    InterlockedExchange(&g_am.state[AMG_HEARTHSTONE], !hs ? AM_OFF : hd[0] ? AM_READY : AM_NOT_FOUND);
     if (!g_am_unread) g_am_unread_told = false;
     wcscpy_s(g_am.hs_dir, hd);
     wchar_t ed[MAX_PATH] = L"";
