@@ -745,7 +745,8 @@ static bool install_is_test_safe(const InstallPlace &p)
 }
 
 // What uninstall deletes, in parts: the caches always, the settings when the player ticks Also remove my settings,
-// the buffer unless they tick Keep the replay buffer. The library (clips, sessions, footage) is in none of them.
+// the buffer unless they tick Keep the replay buffer. The library (clips, saved
+// sessions and their lists) is in none of them.
 enum InstallPart { PART_CACHE, PART_SETTINGS, PART_BUFFER, PARTS };
 
 // The window: one page at a time, in Rekodr's look. Uninstall's ask page has a line saying what is kept, and a
@@ -804,10 +805,10 @@ static void install_done_text(const bool keep[PARTS], bool cloudflare, char *out
 {
     install_keep_text(keep, out, cap);
     i32 len = (i32)strlen(out);
-    snprintf(out + len, cap - len, " Your clips, sessions and footage are kept. Installing " APP_NAME " again picks up "
+    snprintf(out + len, cap - len, " Your clips and saved sessions are kept. Installing " APP_NAME " again picks up "
              "what was kept.%s", cloudflare ? " Your shared links keep working. To remove everything from Cloudflare, "
-                                              "use Options > Integrations > Cloudflare > Advanced > Remove before "
-                                              "uninstalling." : "");
+                                              "use Options > Integrations > Storage > Cloudflare > Advanced > "
+                                              "Remove before uninstalling." : "");
 }
 
 static void install_size_text(const InstallView &v, i32 part, char *out, i32 cap)
@@ -1862,7 +1863,7 @@ static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_comman
     install_keep_defaults(v.keep);
     snprintf(v.title, sizeof v.title, "Uninstall " APP_NAME);
     snprintf(v.text, sizeof v.text, APP_NAME ", its Start menu entry and its caches, logs and FFmpeg are deleted. "
-             "Your clips, sessions and footage are kept.");
+             "Your clips and saved sessions are kept.");
     v.go = "Uninstall##installgo";
     bool win = !install_scripted(p) && install_ui_open(p, L"Uninstall " APP_NAME, c.accent, INSTALL_WIN_H);
     if (win) {

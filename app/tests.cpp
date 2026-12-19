@@ -20864,13 +20864,14 @@ TEST(test_uninstall_parts)
     install_keep_text(buffer_only, t, sizeof t);
     T(!strcmp(t, "Your replay buffer is kept; your settings are deleted."));
     install_done_text(all, false, t, sizeof t);
-    T(!strcmp(t, "Your settings and replay buffer are kept. Your clips, sessions and footage are kept. Installing "
+    T(!strcmp(t, "Your settings and replay buffer are kept. Your clips and saved sessions are kept. Installing "
                  APP_NAME " again picks up what was kept."));
     install_done_text(all, true, t, sizeof t);
     T(strstr(t, " again picks up what was kept. Your shared links keep working. To remove everything from "
-                "Cloudflare, use Options > Integrations > Cloudflare > Advanced > Remove before uninstalling.") != 0);
+                "Cloudflare, use Options > Integrations > Storage > Cloudflare > Advanced > Remove before "
+                "uninstalling.") != 0);
     install_done_text(none, false, t, sizeof t);
-    T(strstr(t, "Your settings and replay buffer are deleted. Your clips, sessions and footage are kept.") == t);
+    T(strstr(t, "Your settings and replay buffer are deleted. Your clips and saved sessions are kept.") == t);
     static InstallView v;
     v = {};
     v.bytes[PART_BUFFER] = 4200000000LL;

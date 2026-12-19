@@ -12,6 +12,8 @@ Four switches decide what Rekodr tells its service by itself about your games an
 
 Each section says how long the service keeps what it is sent. Deleted data can stay in the service's backups for up to seven months, until those backups are deleted too.
 
+To stop floods, the service also counts reports, feedback, shared logs and new raw file links per network. The network is kept only as part of a hash, apart from what was sent, and deleted after about two days.
+
 ## Look up games online
 
 What it does: gives your games their names, icons and art.
@@ -42,7 +44,7 @@ What is sent: once a day, Rekodr's version, your Windows build, the encoder, fps
 - use: saves made with a hotkey or from Rekodr's window, editor opens, Shares as files or links, your Max size setting, the usual clip length as a range, and the buffer's length.
 Never names, paths, window titles, games' or clips' names, accounts or links. Your settings when they change, at most weekly: values only. For folders, keys, hotkeys, sounds, names and anything else you typed, only whether you set or changed it. No paths or files.
 
-With sharing set up, the same switch sends one report when Cloudflare charges your account or one of Rekodr's limits stops sharing: what was charged and for what, your clip pages' counters, limits and last decisions, and Rekodr's sharing log lines from the 15 minutes before. Your bucket, links, clip names, files, keys and IP addresses are taken out, and the account id goes only as a scrambled code that can't be turned back into it. At most once per stop, two a day and eight a month. Options > Integrations > Cloudflare says whether one was sent. It is kept 30 days, then deleted.
+With sharing set up, the same switch sends one report when Cloudflare charges your account or one of Rekodr's limits stops sharing: what was charged and for what, your clip pages' counters, limits and last decisions, and Rekodr's sharing log lines from the 15 minutes before. Your bucket, links, clip names, files, keys and IP addresses are taken out, and the account id goes only as a scrambled code that can't be turned back into it. At most once per stop, two a day and eight a month. While sharing is stopped, Options > Integrations > Storage > Cloudflare says whether one was sent. It is kept 30 days, then deleted.
 
 Where it goes: Rekodr's service.
 
@@ -60,7 +62,7 @@ Where it goes: Rekodr's service.
 
 How long it is kept: 30 days, then deleted.
 
-How to turn it off: Keep them here on the setup's "Help development?" page, or Options > General > Privacy > "Send crash reports". Crash reports are then kept only on your PC, and graphics reports only as a line in its log.
+How to turn it on or off: it is off until you turn it on, with "Send crash reports" on the setup's "Help development?" page or in Options > General > Privacy. While it is off, crash reports are kept only on your PC, and graphics reports only as a line in its log.
 
 ## Report clip page update failures
 
@@ -77,6 +79,9 @@ How to turn it on or off: it is off until you turn it on, in Options > General >
 Sharing by link with your own Cloudflare account (Options > Integrations > Storage > Cloudflare) works inside that account:
 
 - Signing in puts a bucket for your clips and a Worker named rekodr on the account. The Worker is code from Rekodr that shows your clip pages. Rekodr puts it there while you are signed in. The key it keeps can't change the Worker, so an update asks you to sign in again.
+- For each PC that shares, the Worker keeps the PC's name and a scrambled form of its upload key. It also has a key that can only read your usage and charges, and it checks them by itself every few minutes.
+- Setting up sharing also sets a Cloudflare budget alert: Cloudflare emails your billing address if a charge appears.
+- A shared clip stays in your bucket until you delete it or its link runs out. A link lasts forever unless you pick a time. When the free space is full, the oldest links are deleted first.
 - Rekodr reads the account's storage, request and charge counts and its Workers plan from Cloudflare, to keep your sharing inside the free tier and stop links if a charge appears.
 - Rekodr asks its service for the newest clip page code 2 minutes after start and every 4 hours. With "Clip page updates" on Automatic it asks you to sign in, and then installs it; on Only with app updates it shows a notice when there is a fix. Either way it installs only code whose Rekodr signature checks out. The request says nothing about your account. With the service off, nothing is asked.
 - Your bucket, its keys and these counts stay between your PC, that Worker and Cloudflare. The one exception is the report about a charge or a stop under "Send usage stats" above, which has the counts but never the bucket or its keys.
@@ -112,6 +117,8 @@ These services see your IP address when Rekodr reaches them, under their own pol
 - Google, for one of the servers that find your address for Share raw file: https://policies.google.com/privacy
 - Steam, for pictures and achievements: https://store.steampowered.com/privacy_agreement/
 - GitHub, for updates: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+
+The other player opens a Share raw file link on rekodr.app. Their browser asks the same Cloudflare and Google servers for its own address.
 
 ## Questions
 
