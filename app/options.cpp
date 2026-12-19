@@ -2306,6 +2306,7 @@ static void hotkey_remove(i32 i)
 // up), set as the keys when they're all let go.
 static u32 g_capture_pad;
 static bool g_capture_pad_up;
+static bool g_capture_unfocused; // the window is without the focus while a hotkey's keys are being set
 
 static void capture_start(i32 i, bool added)
 {
@@ -2314,6 +2315,7 @@ static void capture_start(i32 i, bool added)
     o.capture_added = added;
     g_capture_pad = 0;
     g_capture_pad_up = false;
+    g_capture_unfocused = false;
     // Our own hotkeys would fire on the keys being pressed (RegisterHotKey takes them before the window does).
     recorder_hotkeys(false);
     // Nothing keeps the keyboard focus, so Enter or Space set the hotkey rather than press a button.
@@ -2327,6 +2329,17 @@ static void capture_end(bool cancelled)
     o.capture_slot = 0;
     if (cancelled && o.capture_added && i < g_app.config.hotkey_count) hotkey_remove(i);
     options_apply(APPLY_HOTKEYS);
+}
+
+// The window lost the focus or has it again. Without it the hotkeys work, so a game gone to can be clipped, and the
+// wait for keys goes on: a key being set can take the focus itself (Print Screen with the screen capture).
+static void capture_focus(bool has)
+{
+    if (!g_app.options.capture_slot) return;
+    g_capture_unfocused = !has;
+    g_capture_pad = 0;
+    g_capture_pad_up = false;
+    recorder_hotkeys(!has);
 }
 
 static void capture_set(const char *keys)
@@ -2370,7 +2383,9 @@ static void capture_keys()
             capture_set(keys);
             return;
         }
-    // Controller: buttons already held when this began count only once they've all been let go
+    // Controller: buttons already held when this began count only once they've all been let go. They are read whatever
+    // has the focus, so a game's own are left alone
+    if (g_capture_unfocused) return;
     u32 pad = hotkey_pads_now();
     if (!g_capture_pad_up) {
         g_capture_pad_up = pad == 0;

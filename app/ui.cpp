@@ -711,7 +711,8 @@ static void tl_zoom_key_message(UINT msg, WPARAM wp, LPARAM lp); // timeline.cpp
 // Timeline or the editor, whichever is shown; each takes it in its frame, and what's left is dropped as the
 // frame's screen is done
 static i32 g_tl_backslash;
-static void capture_watch(bool left); // setup.cpp
+static void capture_focus(bool has);    // options.cpp
+static void capture_watch(bool closed); // setup.cpp
 
 static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -724,7 +725,7 @@ static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_ACTIVATE: // a frame on getting the focus, for what checks again then (r2_off_watch)
         if (LOWORD(wp) != WA_INACTIVE) ui_wake();
-        else capture_watch(true); // into a game: its hotkeys work again
+        capture_focus(LOWORD(wp) != WA_INACTIVE);
         break;
     case WM_SIZE: {
         gpu_resize(LOWORD(lp), HIWORD(lp));

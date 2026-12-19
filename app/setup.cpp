@@ -157,12 +157,12 @@ static bool capture_on_show()
 }
 
 // Every hotkey is off while one's new keys are waited for (capture_start), so the wait ends as Esc ends it once
-// nobody can see it: the window closed, hidden or minimised, or another page shown. Main thread, once a second, as a
-// window not on show draws nothing; `left` is the window closing or losing the focus, when it ends at once.
-static void capture_watch(bool left)
+// nobody can see it: the window closed (`closed`, at once), hidden or minimised, or another page shown. Main thread,
+// once a second, as a window not on show draws nothing. Without the focus alone it goes on (capture_focus).
+static void capture_watch(bool closed)
 {
-    if (!g_app.options.capture_slot || (!left && capture_on_show())) return;
-    log_line("options: the wait for a hotkey's keys ended: %s", left ? "the window was left" : "it isn't on show");
+    if (!g_app.options.capture_slot || (!closed && capture_on_show())) return;
+    log_line("options: the wait for a hotkey's keys ended: %s", closed ? "the window was closed" : "it isn't on show");
     capture_end(true);
     g_setup_key_listen = false;
     g_setup_key_hover_show = false;
