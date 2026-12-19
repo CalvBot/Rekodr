@@ -947,14 +947,16 @@ static const u64 MAIN_HANG_AGAIN_MS = 10 * 60 * 1000; // stuck again within this
 
 // The window's graphics device was lost (gpu_check): this copy quits and starts a new one, which makes its own.
 // The recorder isn't stopped: it records on without a main, as through a hang restart, and the new copy connects to
-// it, so a driver reset in a game keeps the buffer. A copy that loses its device within a minute of such a start
-// carries on without a picture rather than going round again.
+// it, so a driver reset in a game keeps the buffer. A copy that loses its device within a minute of such a start, or
+// of one after a crash, carries on without a picture until the minute is over. So the two kinds of restart can't take
+// turns for ever, and a crash in this one's quitting always starts Rekodr again (restart_after_crash).
 static void main_gpu_lost()
 {
     if (!g_gpu.lost || g_app.quitting || g_gpu_restart) return;
-    if (!main_restart_allowed(g_after_gpu, g_started_ms, GetTickCount64(), MAIN_GPU_AGAIN_MS)) {
+    if (!main_restart_allowed(g_after_gpu || g_after_crash, g_started_ms, GetTickCount64(), MAIN_GPU_AGAIN_MS)) {
         static bool said;
-        if (!said) log_line("main: not restarting for a new graphics device: this copy started for one a moment ago");
+        if (!said) log_line("main: not restarting for a new graphics device: this copy was a restart itself, "
+                            "under a minute ago");
         said = true;
         return;
     }
@@ -1012,7 +1014,9 @@ static void main_recorder_ask()
 
 static void main_recorder_stop()
 {
-    if (!g_gpu_restart) recorder_stop();
+    if (!g_gpu_restart) return recorder_stop();
+    // The recorder goes on: it gets the marker changes told last (sup_marker_tell) before this copy ends
+    for (i32 i = 0; i < 50 && InterlockedCompareExchange(&g_markers_unsent, 0, 0); i++) Sleep(10);
 }
 
 // The last word of a main that ends without "main: quitting". ExitProcess, called from anywhere (exit(), a library),

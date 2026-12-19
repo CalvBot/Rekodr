@@ -590,6 +590,38 @@ TEST(test_main_restart_allowed)
     // A crash while quitting starts nothing, but in the restart for a new graphics device or a rollback it does
     T(crash_restarts(false, false, false) && !crash_restarts(true, false, false));
     T(crash_restarts(true, true, false) && crash_restarts(true, false, true));
+    // main_gpu_lost with the device gone: whether it quits for a new one
+    u64 started = g_started_ms;
+    bool crash = g_after_crash, gpu = g_after_gpu, lost = g_gpu.lost, quitting = g_app.quitting;
+    auto restarts = [](bool after_crash, bool after_gpu, u64 ran_ms) {
+        g_after_crash = after_crash, g_after_gpu = after_gpu, g_gpu.lost = true, g_app.quitting = false;
+        g_started_ms = GetTickCount64() - ran_ms;
+        main_gpu_lost();
+        bool yes = g_gpu_restart;
+        MSG quit;
+        while (PeekMessageW(&quit, 0, WM_QUIT, WM_QUIT, PM_REMOVE)) {}
+        g_gpu_restart = false;
+        return yes;
+    };
+    T(restarts(false, false, 0));
+    T(!restarts(false, true, 0) && restarts(false, true, MAIN_GPU_AGAIN_MS));
+    // Nor just after a crash: one more crash while it quits would leave the recorder without a main
+    T(!restarts(true, false, 0) && restarts(true, false, MAIN_GPU_AGAIN_MS));
+    g_started_ms = started, g_after_crash = crash, g_after_gpu = gpu, g_gpu.lost = lost, g_app.quitting = quitting;
+    // It waits for the recorder to get the marker changes told last
+    g_gpu_restart = true;
+    LONG unsent = InterlockedExchange(&g_markers_unsent, 1);
+    HANDLE sent = thread_start([](void *) -> DWORD {
+        Sleep(60);
+        InterlockedDecrement(&g_markers_unsent);
+        return 0;
+    }, 0);
+    main_recorder_stop();
+    T(g_markers_unsent == 0);
+    g_gpu_restart = false;
+    WaitForSingleObject(sent, INFINITE);
+    CloseHandle(sent);
+    InterlockedExchange(&g_markers_unsent, unsent);
     T(MAIN_HANG_AGAIN_MS > (u64)DIAG_RESTART_MS); // a copy stuck from its start never restarts twice
 }
 
