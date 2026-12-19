@@ -49,7 +49,7 @@ Fixed a click at the start of shared clips
 Fixed most leftovers after a crash or a full disk, and nothing is recorded before setup is finished
 Fixed settings, markers, unsaved sessions, Library folders, clip edits and notes lost when a drive is full or another program has their file open
 Fixed F-key and mouse button hotkeys doing nothing while Shift or Ctrl is held
-Fixed recording restarting when the screen locks
+While the PC is locked the mic, webcam and apps' sound stop too, and recording no longer restarts over and over
 Rekodr restarts itself if it loses the graphics card or stays frozen, as can happen after sleep
 Fixed games picked from a search losing their pictures after a restart
 Fixed new clips missing from a Library of more than 4,096
