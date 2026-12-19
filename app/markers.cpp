@@ -15,8 +15,17 @@
 // The recorder writes markers.tsv: it runs the `mark` command and its toast, and keeps plugins' markers, main up or
 // not. Main changes its own copy and tells the recorder each change as a line (g_markers_tell, "marker <op> <line>",
 // markers_apply), and reads the file again when the recorder has written it (markers_pickup).
+//
+// While markers.tsv is there but can't be read (another program holds it), what it holds isn't known: nothing is
+// written, and the markers made meanwhile, and the changes to ones not read yet, are kept in memory until it can be.
 
 enum { MARKER_MAX = 2048 };
+static const u32 MARKERS_RETRY_MS = 500;  // how often an unread markers.tsv is tried again
+static const u32 MARKERS_QUIT_MS = 2000;  // and for how long as the recorder ends
+struct MarkerChange {
+    char   op[8]; // "set", "colour" or "detail"
+    Marker m;
+};
 struct Markers {
     SRWLOCK  lock;
     bool     loaded;
@@ -24,6 +33,10 @@ struct Markers {
     Marker   items[MARKER_MAX]; // oldest first
     i64      file_size;         // markers.tsv as last read (main)
     FILETIME file_written;
+    bool     unread;            // markers.tsv couldn't be read: items are only the markers made since
+    u64      try_ms;            // GetTickCount64 from which it's tried again
+    MarkerChange *later;        // changes to markers not in items, made once it is read; grown as needed
+    i32      later_count, later_cap;
 };
 static Markers g_markers;
 static void (*g_markers_tell)(const char *line); // main: its changes go to the recorder, which writes the file
@@ -191,30 +204,103 @@ static bool markers_file_stat(i64 *size, FILETIME *written)
     return true;
 }
 
-// Reads markers.tsv into ms, noting its size and time first, so a write meanwhile is read again.
-static void markers_read(Markers *ms)
+// Reads markers.tsv into ms, noting its size and time first, so a write meanwhile is read again. False when it's
+// there but couldn't be read.
+static bool markers_read(Markers *ms)
 {
     ms->count = 0;
     markers_file_stat(&ms->file_size, &ms->file_written);
-    FILE *f = _wfopen(path_join(g_app.paths.local_dir, L"markers.tsv").s, L"rb");
-    if (!f) return;
-    char line[1024];
+    DWORD err = 0;
+    char *text = read_file(path_join(g_app.paths.local_dir, L"markers.tsv").s, 0, &err);
     Marker m;
-    while (fgets(line, sizeof line, f))
+    for (char *line = text, *next; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
         if (marker_from_line(line, &m)) markers_insert(ms, m);
-    fclose(f);
+    }
+    free(text);
+    return !err || err == ERROR_PATH_NOT_FOUND; // with no folder there is nothing to write over
 }
 
+// Makes the change `op` ("set": colour and note, "colour", "detail": each key it doesn't have yet) to the marker of
+// `to`'s time. False when there's none; *changed is whether it made a difference.
+static bool markers_change(Markers *ms, const char *op, const Marker &to, bool *changed)
+{
+    *changed = false;
+    for (i32 i = 0; i < ms->count; i++) {
+        Marker &m = ms->items[i];
+        if (m.t_us != to.t_us) continue;
+        if (!strcmp(op, "set")) {
+            m.colour = to.colour;
+            str_set(m.note, to.note);
+            *changed = true;
+        } else if (!strcmp(op, "colour")) {
+            *changed = m.colour != to.colour;
+            m.colour = to.colour;
+        } else {
+            char k[64], v[256], have[256];
+            for (const char *at = to.detail; marker_detail_next(&at, k, sizeof k, v, sizeof v);) {
+                if (marker_detail_get(m.detail, k, have, sizeof have)) continue;
+                marker_detail_add(m.detail, k, v);
+                *changed = true;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static void markers_write_locked();
+
+// The list is read at its first use. A file that can't be read is tried again every MARKERS_RETRY_MS, and then what was
+// made meanwhile is added to it: by the recorder into the file too, by main only what the file doesn't have yet.
 static void markers_load_locked()
 {
-    if (g_markers.loaded) return;
-    g_markers.loaded = true;
-    markers_read(&g_markers);
+    Markers &g = g_markers;
+    if (g.loaded || (g.unread && GetTickCount64() < g.try_ms)) return;
+    g.try_ms = GetTickCount64() + MARKERS_RETRY_MS;
+    Markers *read = (Markers *)calloc(1, sizeof *read);
+    if (!read || !markers_read(read)) {
+        free(read);
+        if (!g.unread) {
+            g.count = 0;
+            log_line("markers: markers.tsv can't be read: it's left as it is, and new markers wait until it can");
+        }
+        g.unread = true;
+        return;
+    }
+    bool write = false;
+    if (g.unread) {
+        log_line("markers: markers.tsv is read now: %d markers, %d made meanwhile", read->count, g.count);
+        for (i32 i = 0; i < g.count; i++) {
+            const Marker &m = g.items[i];
+            Marker there;
+            if (g_markers_tell && markers_range(read, m.t_us, m.t_us, &there, 1)) continue;
+            markers_insert(read, m);
+            write = true;
+        }
+        for (i32 i = 0; i < g.later_count; i++) {
+            bool changed;
+            markers_change(read, g.later[i].op, g.later[i].m, &changed);
+            write |= changed;
+        }
+        free(g.later);
+        g.later = 0;
+        g.later_count = g.later_cap = 0;
+    }
+    g.count = read->count;
+    memcpy(g.items, read->items, (size_t)read->count * sizeof read->items[0]);
+    g.file_size = read->file_size, g.file_written = read->file_written;
+    free(read);
+    g.loaded = true;
+    g.unread = false;
+    if (write && !g_markers_tell) markers_write_locked();
 }
 
-// Writes markers.tsv whole, through a temp file. Called with the lock held.
+// Writes markers.tsv whole, through a temp file, unless it couldn't be read. Called with the lock held.
 static void markers_write_locked()
 {
+    if (g_markers.unread) return;
     Path file = path_join(g_app.paths.local_dir, L"markers.tsv"), tmp = file;
     wcscat_s(tmp.s, L".tmp");
     FILE *f = _wfopen(tmp.s, L"wb");
@@ -261,63 +347,68 @@ static i64 markers_add(i64 t_us, u8 colour, const char *note, const char *detail
     return m.t_us;
 }
 
+// Makes a change (markers_change) to the list, and writes or tells it. With the file unread, one to a marker that may
+// be in it is kept until it is read.
+static void markers_change_now(const char *op, const Marker &to)
+{
+    Markers &g = g_markers;
+    AcquireSRWLockExclusive(&g.lock);
+    markers_load_locked();
+    bool changed, found = markers_change(&g, op, to, &changed);
+    if (!found && g.unread && buf_grow(g.later, g.later_cap, g.later_count + 1)) {
+        MarkerChange &l = g.later[g.later_count++];
+        str_set(l.op, op);
+        l.m = to;
+        changed = true;
+    }
+    if (changed) markers_changed_locked(op, to);
+    ReleaseSRWLockExclusive(&g.lock);
+}
+
 // Gives the marker made at t_us a colour and a note.
 static void markers_set(i64 t_us, u8 colour, const char *note)
 {
-    AcquireSRWLockExclusive(&g_markers.lock);
-    markers_load_locked();
-    for (i32 i = 0; i < g_markers.count; i++) {
-        Marker &m = g_markers.items[i];
-        if (m.t_us != t_us) continue;
-        m.colour = colour < COUNT(MARKER_COLOURS) ? colour : 0;
-        marker_note_set(m.note, note);
-        Marker told = m;
-        told.detail[0] = 0;
-        markers_changed_locked("set", told);
-        break;
-    }
-    ReleaseSRWLockExclusive(&g_markers.lock);
+    Marker to = {};
+    to.t_us = t_us;
+    to.colour = colour < COUNT(MARKER_COLOURS) ? colour : 0;
+    marker_note_set(to.note, note);
+    markers_change_now("set", to);
 }
 
 // Adds key=value to the detail of the marker made at t_us, unless it has that key already. Any thread.
 static void markers_detail_put(i64 t_us, const char *key, const char *value)
 {
-    char have[256];
-    AcquireSRWLockExclusive(&g_markers.lock);
-    markers_load_locked();
-    for (i32 i = 0; i < g_markers.count; i++) {
-        Marker &m = g_markers.items[i];
-        if (m.t_us != t_us) continue;
-        if (!marker_detail_get(m.detail, key, have, sizeof have)) {
-            marker_detail_add(m.detail, key, value);
-            Marker told = {};
-            told.t_us = t_us;
-            marker_detail_add(told.detail, key, value);
-            markers_changed_locked("detail", told);
-        }
-        break;
-    }
-    ReleaseSRWLockExclusive(&g_markers.lock);
+    Marker to = {};
+    to.t_us = t_us;
+    marker_detail_add(to.detail, key, value);
+    markers_change_now("detail", to);
 }
 
 // Gives the marker made at t_us a colour. Any thread.
 static void markers_colour_set(i64 t_us, u8 colour)
 {
-    AcquireSRWLockExclusive(&g_markers.lock);
-    markers_load_locked();
-    for (i32 i = 0; i < g_markers.count; i++) {
-        Marker &m = g_markers.items[i];
-        if (m.t_us != t_us) continue;
-        u8 c = colour < COUNT(MARKER_COLOURS) ? colour : 0;
-        if (m.colour != c) {
-            m.colour = c;
-            Marker told = {};
-            told.t_us = t_us, told.colour = c;
-            markers_changed_locked("colour", told);
+    Marker to = {};
+    to.t_us = t_us, to.colour = colour < COUNT(MARKER_COLOURS) ? colour : 0;
+    markers_change_now("colour", to);
+}
+
+// The recorder: an unread markers.tsv is tried again, once a second, and as it ends until it's read or for `wait_ms`.
+static void markers_retry(u32 wait_ms = 0)
+{
+    for (u64 until = GetTickCount64() + wait_ms;; Sleep(50)) {
+        bool last = GetTickCount64() >= until;
+        AcquireSRWLockExclusive(&g_markers.lock);
+        if (g_markers.unread) {
+            if (wait_ms) g_markers.try_ms = 0;
+            markers_load_locked();
         }
-        break;
+        i32 lost = g_markers.unread ? g_markers.count : -1;
+        ReleaseSRWLockExclusive(&g_markers.lock);
+        if (lost < 0) return;
+        if (!last) continue;
+        if (wait_ms) log_line("markers: markers.tsv still can't be read: %d new markers aren't kept", lost);
+        return;
     }
-    ReleaseSRWLockExclusive(&g_markers.lock);
 }
 
 // A marker made after its moment (from a game's replay, read once the match is over): on the timeline, and in the
@@ -387,9 +478,19 @@ static void markers_pickup()
     bool same = g_markers.loaded && size == g_markers.file_size && !CompareFileTime(&written, &g_markers.file_written);
     ReleaseSRWLockShared(&g_markers.lock);
     if (same) return;
+    AcquireSRWLockExclusive(&g_markers.lock);
+    bool was_unread = g_markers.unread;
+    if (was_unread) markers_load_locked();
+    bool now_read = was_unread && g_markers.loaded;
+    ReleaseSRWLockExclusive(&g_markers.lock);
+    if (now_read) ui_wake();
+    if (was_unread) return;
     Markers *read = (Markers *)calloc(1, sizeof *read);
     if (!read) return;
-    markers_read(read);
+    if (!markers_read(read)) { // the list stays as it is, and the next look tries again
+        free(read);
+        return;
+    }
     AcquireSRWLockExclusive(&g_markers.lock);
     g_markers.loaded = true;
     bool differs = read->count != g_markers.count;

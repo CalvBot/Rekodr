@@ -17105,6 +17105,105 @@ TEST(test_markers)
     T(ms.count == MARKER_MAX && ms.items[0].t_us == 1000 && ms.items[MARKER_MAX - 1].t_us == 1000 + MARKER_MAX - 1); // the oldest went
 }
 
+// markers.tsv held by another program at the first read, and at a later one: nothing is written over it, what is made
+// meanwhile is kept, and once it can be read the file has both. Main's list isn't emptied by a read that fails.
+TEST(test_markers_held_file)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path local_before = g_app.paths.local_dir;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-markers-held-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    Path file = path_join(g_app.paths.local_dir, L"markers.tsv");
+    static KeepState keep;
+    keep = g_keep;
+    g_keep = {};
+    void (*tell)(const char *) = g_markers_tell;
+    auto fresh = [] {
+        g_markers.loaded = g_markers.unread = false, g_markers.count = g_markers.later_count = 0;
+        g_markers.file_size = 0, g_markers.file_written = {};
+    };
+    auto hold = [&] {
+        HANDLE h = CreateFileW(file.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+        T(h != INVALID_HANDLE_VALUE);
+        return h;
+    };
+    const i64 T0 = 1765000000000000;
+    const char *two = "1765000000000000\tred\tfirst\n1765000001000000\tnone\tsecond\n";
+    auto whole = [&](const char *want) {
+        char *now = read_file(file.s, 0);
+        bool same = now && !strcmp(now, want);
+        free(now);
+        return same;
+    };
+    Marker got[8];
+
+    // The recorder: a new marker, one changed, and a change to one that is only in the file
+    g_markers_tell = 0;
+    put_file(file, two);
+    fresh();
+    HANDLE held = hold();
+    T(markers_add(T0 + 5000000, 2, "made meanwhile") == T0 + 5000000);
+    markers_colour_set(T0 + 5000000, 3);
+    markers_detail_put(T0 + 1000000, "killer", "x");
+    T(g_markers.unread && !g_markers.loaded);
+    T(markers_in(T0, T0 + 9000000, got, 8) == 1 && got[0].colour == 3);
+    CloseHandle(held);
+    T(whole(two)); // not written over
+    g_markers.try_ms = 0;
+    markers_retry();
+    T(g_markers.loaded && !g_markers.unread && !g_markers.later_count);
+    for (i32 again = 0; again < 2; again++) { // in memory, then from the file
+        T(markers_in(T0, T0 + 9000000, got, 8) == 3 && !strcmp(got[0].note, "first"));
+        T(!strcmp(got[1].detail, "killer=x") && !strcmp(got[2].note, "made meanwhile") && got[2].colour == 3);
+        fresh();
+    }
+
+    // As the recorder ends it waits for the file, no longer than it is told to
+    put_file(file, two);
+    fresh();
+    held = hold();
+    T(markers_add(T0 + 5000000, 0, "late") != 0);
+    u64 t = GetTickCount64();
+    markers_retry(200);
+    T(GetTickCount64() - t < 5000 && g_markers.unread);
+    CloseHandle(held);
+    T(whole(two));
+    markers_retry(200);
+    T(!g_markers.unread && !whole(two));
+
+    // Main: the list stays when the file, written since, can't be read, and follows it when it can
+    g_markers_tell = [](const char *) {};
+    g_markers_unsent = 0, g_markers_settle_ms = 0;
+    put_file(file, two);
+    fresh();
+    T(markers_in(T0, T0 + 9000000, got, 8) == 2);
+    put_file(file, "1765000000000000\tred\tthe only one\n");
+    held = hold();
+    markers_pickup();
+    T(markers_in(T0, T0 + 9000000, got, 8) == 2);
+    CloseHandle(held);
+    markers_pickup();
+    T(markers_in(T0, T0 + 9000000, got, 8) == 1 && !strcmp(got[0].note, "the only one"));
+    // Held at main's first read: its own new marker isn't there twice once the recorder has written it
+    fresh();
+    held = hold();
+    T(markers_add(T0 + 5000000, 0, "mine") == T0 + 5000000);
+    CloseHandle(held);
+    put_file(file, "1765000000000000\tred\tthe only one\n1765000005000000\tnone\tmine\n");
+    g_markers.try_ms = 0;
+    markers_pickup();
+    T(markers_in(T0, T0 + 9000000, got, 8) == 2 && !strcmp(got[1].note, "mine"));
+
+    fresh();
+    g_markers.loaded = true;
+    g_markers_tell = tell;
+    g_keep = keep;
+    DeleteFileW(file.s);
+    T(RemoveDirectoryW(g_app.paths.local_dir.s));
+    g_app.paths.local_dir = local_before;
+}
+
 // markers.tsv has one writer, the recorder. Main changes its own copy and tells each change as a line, which the
 // recorder makes in the file; main reads the file again only when it was written since, and wakes the UI only when
 // what it holds differs.

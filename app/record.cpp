@@ -777,7 +777,7 @@ static void rr_marker(const Event &e)
     markers_add_late(e.a, (u8)e.b, note, tab);
 }
 
-// Once a second: the Front window's line, seen.txt and the plugins
+// Once a second: the Front window's line, seen.txt, the plugins and an unread markers.tsv
 static void rr_tick()
 {
     static u64 last;
@@ -788,6 +788,7 @@ static void rr_tick()
     plugins_tick();
     rr_tell_plugins();
     rr_tell_am();
+    markers_retry();
 }
 
 // Sleep and the end of the Windows session are told only to top-level windows: a hidden one hears them, and the
@@ -1067,6 +1068,8 @@ static int record_main(const char *args)
     step("automarks");
     achievements_stop();
     step("achievements");
+    markers_retry(MARKERS_QUIT_MS);
+    step("markers");
     layers_close_held(now_us());
     step("layers");
     log_line("recorder: stopped in %llu ms", GetTickCount64() - q0);
