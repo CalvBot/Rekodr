@@ -5779,6 +5779,14 @@ static FILEOP_FLAGS lib_undo_flag()
     return is_test_copy() && GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) ? 0 : FOF_ALLOWUNDO;
 }
 
+// How a card's files are deleted, alone or in a selection: without the shell's own "are you sure", but it asks before
+// one too big for the Recycle Bin, or with the bin off, goes for good. Off screen (`off`) there's no box at all.
+static FILEOP_FLAGS lib_recycle_flags(bool off)
+{
+    return (FILEOP_FLAGS)(lib_undo_flag() | FOF_NOCONFIRMATION | FOF_SILENT |
+                          (off ? FOF_NOERRORUI : FOF_WANTNUKEWARNING));
+}
+
 // Sends `files` (n, empty ones left out) to the Recycle Bin with `flags`; 0 when they went, else SHFileOperation's
 // answer. As with a rename, the scrub workers let go first, and for up to 2 s it waits until each file can be opened
 // to be deleted. Then it is one SHFileOperation with `flags` as given, so its boxes (one too big for the Recycle Bin
@@ -5850,9 +5858,7 @@ static bool lib_recycle(const LibItem &it, bool *undo, Path *sent = 0, i32 *sent
     Path went[LIB_ITEM_FILES]; // lib_recycle_files empties those already gone
     memcpy(went, files, sizeof went);
     i64 when = now_us();
-    int r = lib_recycle_files(files, count, g_app.ui.hwnd,
-                              lib_undo_flag() | FOF_NOCONFIRMATION | FOF_SILENT | // off screen: no box if it can't go
-                                  (off_screen() ? FOF_NOERRORUI : FOF_WANTNUKEWARNING));
+    int r = lib_recycle_files(files, count, g_app.ui.hwnd, lib_recycle_flags(off_screen()));
     // A drive with no Recycle Bin (a network share, some USB drives) deletes for good: no Ctrl+Z then
     const wchar_t *first = 0; // lib_recycle_files left only those it sent
     for (i32 i = 0; i < count && !first; i++)
@@ -6107,8 +6113,8 @@ static DWORD WINAPI lib_delete_thread(void *arg)
     for (i32 i = 0; i < job->count; i++) {
         Path went[LIB_ITEM_FILES]; // lib_recycle_files empties those already gone
         memcpy(went, job->files + LIB_ITEM_FILES * i, sizeof went);
-        int r = lib_recycle_files(job->files + LIB_ITEM_FILES * i, LIB_ITEM_FILES, 0,
-                                  lib_undo_flag() | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT);
+        int r = lib_recycle_files(job->files + LIB_ITEM_FILES * i, LIB_ITEM_FILES, g_app.ui.hwnd,
+                                  lib_recycle_flags(off_screen()));
         job->went[i] = r == 0;
         if (!job->went[i]) {
             log_line("library: a file didn't go to the Recycle Bin (%d)", r);

@@ -15848,6 +15848,9 @@ TEST(test_lib_side_files)
 // The log says a delete went to the Recycle Bin only when its files are there: a drive with none deletes for good
 TEST(test_recycle_said)
 {
+    // A card alone or in a selection: the shell asks before a file goes for good, and never off screen
+    T(lib_recycle_flags(false) & FOF_WANTNUKEWARNING && !(lib_recycle_flags(false) & FOF_NOERRORUI));
+    T(!(lib_recycle_flags(true) & FOF_WANTNUKEWARNING) && lib_recycle_flags(true) & FOF_NOERRORUI);
     T(!strcmp(lib_recycle_said(0, true, true), "went to the Recycle Bin"));
     T(!strcmp(lib_recycle_said(0, false, true), "was deleted: its drive has no Recycle Bin"));
     T(!strcmp(lib_recycle_said(0, false, false), "was deleted (a test copy deletes outright)"));
