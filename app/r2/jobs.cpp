@@ -448,7 +448,6 @@ static void r2_upload_held(const R2Task &t)
     str_set(w.title, g_r2.work[t.slot].title);
     str_set(w.game, g_r2.work[t.slot].game);
     w.src = g_r2.work[t.slot].src;
-    w.lib_key = g_r2.work[t.slot].lib_key;
     ReleaseSRWLockExclusive(&g_r2.lock);
 
     if (t.social.s[0] && r2_cancelled(job)) DeleteFileW(t.social.s);
@@ -590,7 +589,7 @@ static void r2_upload_held(const R2Task &t)
     s.host = HOST_R2;
     s.bytes = bytes + extra;
     s.uploaded_us = now_us();
-    s.lib_key = w.lib_key;
+    s.lib_key = g_r2.work[t.slot].lib_key; // as known now (r2_source_known)
     str_set(s.title, g_r2.work[t.slot].title); // as named now, by a name typed while it uploaded too (r2_retitle)
     str_set(s.game, w.game);
     wide_to_utf8(g_r2.work[t.slot].src.s, s.path, sizeof s.path);
@@ -719,7 +718,6 @@ static void r2_upload_first(const R2Task &t)
     str_set(w.title, g_r2.work[t.slot].title);
     str_set(w.game, g_r2.work[t.slot].game);
     w.src = g_r2.work[t.slot].src;
-    w.lib_key = g_r2.work[t.slot].lib_key;
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (r2_cancelled_before(job, t.social)) return;
     WIN32_FILE_ATTRIBUTE_DATA fa = {};
@@ -788,7 +786,7 @@ static void r2_upload_first(const R2Task &t)
     s.host = HOST_R2;
     s.bytes = social_bytes + pic_len + 4096;
     s.uploaded_us = now_us();
-    s.lib_key = w.lib_key;
+    s.lib_key = g_r2.work[t.slot].lib_key; // as known now (r2_source_known)
     str_set(s.title, g_r2.work[t.slot].title);
     str_set(s.game, g_r2.work[t.slot].game);
     wide_to_utf8(g_r2.work[t.slot].src.s, s.path, sizeof s.path);

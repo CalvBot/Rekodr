@@ -951,12 +951,15 @@ static void share_log_end(const ShareJob &j)
              methods[0] ? methods : j.v.reused ? "nothing made" : "no copy");
 }
 
+static u64 lib_card_key(const wchar_t *file); // library.cpp
+
 // Starts a Share. A clip with a ready link (share_ready_link) gets that link on the clipboard at once, whatever the
 // kind, unless a host is picked; so does one whose link is out with the clip still uploading, also with the bucket
 // picked: its Share goes on and no other is started. A link Share of a clip whose bucket link plays but was made from
 // it as it was before puts the clip as it is now into that link (one update at a time per clip; after the clip still
 // uploading into it, as copies and uploads go in the order they were asked for) and gives that link. `quiet`
 // (share_update_link) does only that update, with nothing on the clipboard; with no playing link it does nothing.
+// With no `lib_key` no link is looked up by card, but what's made still counts as its card's (lib_card_key).
 static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, const EditRecord *edit,
                        const char *name, const char *game, u64 lib_key, const char *host, bool quiet, const char *from)
 {
@@ -997,7 +1000,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     j.v.kind = kind == SHARE_LINK ? SHARE_LINK : SHARE_AS_IS;
     j.v.state = SHARE_MAKING;
     str_set(j.name, name && name[0] ? name : "clip");
-    j.lib_key = lib_key;
+    j.lib_key = lib_key ? lib_key : lib_card_key(path);
     j.source = source;
     j.quiet = quiet;
     j.press = press;
@@ -1045,6 +1048,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
             share_end(j, false, "", "Too many links are under way: try again in a moment");
             return j.v.id;
         }
+        if (!lib_key) r2_source_known(j.r2, path, j.name, j.lib_key);
     } else {
         static EditJob e;
         e = {};
@@ -1189,8 +1193,9 @@ static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaIn
 }
 
 // The clip Share `id` of the buffer came from is saved as `clip`, read as `m`: what the Share made counts as made from
-// it (a Share of the clip gives it again, share_made_find), now or as the Share ends, and a link's copy hands its
-// place as the link's source to the clip (r2_retitle).
+// it (a Share of the clip gives it again, share_made_find) and as its library card's, so it goes with the clip
+// (share_clip_delete), now or as the Share ends; and a link's copy hands its place as the link's source to the clip
+// (r2_retitle).
 static void share_range_saved(u32 id, const wchar_t *clip, const MediaInfo &m)
 {
     for (ShareJob &j : g_share.jobs) {
@@ -1198,6 +1203,7 @@ static void share_range_saved(u32 id, const wchar_t *clip, const MediaInfo &m)
         bool link = j.v.kind == SHARE_LINK;
         const EditRecord *edit = share_sized(m, j.height);
         j.source = share_source_hash(clip, edit);
+        j.lib_key = lib_card_key(clip);
         j.hash = share_aims(link, clip, m, edit, j.host[0] ? j.host : 0, j.as_is).hash;
         if (j.v.state == SHARE_DONE && !j.v.reused)
             share_made_add(j.hash, j.lib_key, j.source, link ? j.v.url : j.v.path);
@@ -1209,9 +1215,9 @@ static void share_range_saved(u32 id, const wchar_t *clip, const MediaInfo &m)
         if (link && v && v->path[0]) {
             wchar_t from[MAX_PATH];
             utf8_to_wide(v->path, from, MAX_PATH);
-            r2_retitle(from, clip, title);
+            r2_retitle(from, clip, title, j.lib_key);
         }
-        if (link && j.r2) r2_source_known(j.r2, clip, title); // the copy still being made
+        if (link && j.r2) r2_source_known(j.r2, clip, title, j.lib_key); // the copy still being made
         log_line("share %u: its clip is saved: what it made counts as made from it", j.v.id);
     }
 }

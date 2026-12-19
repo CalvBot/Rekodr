@@ -328,7 +328,6 @@ static void r2_run_uploader(const R2Task &t)
     str_set(w.title, g_r2.work[t.slot].title);
     str_set(w.game, g_r2.work[t.slot].game);
     w.src = g_r2.work[t.slot].src;
-    w.lib_key = g_r2.work[t.slot].lib_key;
     ReleaseSRWLockExclusive(&g_r2.lock);
 
     if (r2_cancelled_before(job, t.file)) return;
@@ -416,7 +415,7 @@ static void r2_run_uploader(const R2Task &t)
     s.version = 1;
     s.bytes = size.QuadPart;
     s.uploaded_us = now_us();
-    s.lib_key = w.lib_key;
+    s.lib_key = g_r2.work[t.slot].lib_key; // as known now (r2_source_known)
     s.seconds = t.seconds;
     s.preview = t.preview;
     str_set(s.url, url);

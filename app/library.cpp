@@ -6155,6 +6155,17 @@ static u64 lib_file_key(const char *path)
     return lib_file_key_w(w);
 }
 
+// The card of the file at `file`: the listed item's, else for a file in the save folder (a clip just saved, not listed
+// yet) the one it will get (lib_file_key). 0 for any other file.
+static u64 lib_card_key(const wchar_t *file)
+{
+    char path[MAX_PATH * 3];
+    wide_to_utf8(file, path, sizeof path);
+    i32 i = lib_find_file(path);
+    if (i >= 0) return g_app.library.items[i].key;
+    return path_within(file, g_app.config.save_dir.s) ? lib_file_key_w(file) : 0;
+}
+
 // The selection's Delete dialog: "Delete 3 clips?" over the first names.
 static void lib_sel_delete_modal()
 {

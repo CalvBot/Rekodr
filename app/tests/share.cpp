@@ -1343,6 +1343,195 @@ TEST(test_share_cut_while_coming)
     g_app.config = keep_config;
 }
 
+static char g_held_copied[512]; // what Share put on the clipboard
+
+// Clips shared, in a config folder of its own: the bucket set up, Share's queue and the link worker
+// held, so nothing is copied or uploaded, and nothing reaches the clipboard (g_held_copied).
+struct HeldShares {
+    Paths     keep = g_app.paths;
+    R2Share  *keep_shares = (R2Share *)malloc(sizeof g_r2.shares);
+    Saving   *keep_saving = (Saving *)malloc(sizeof(Saving));
+    Config   *keep_config = (Config *)malloc(sizeof(Config));
+    i32       keep_count = g_r2.count, keep_tasks = g_r2.task_count;
+    bool      keep_loaded = g_r2.loaded;
+    i64       keep_usage = g_r2.usage_us, keep_billing = g_r2.billing_us;
+    i8        keep_has = g_r2.has_key;
+    u32       from = g_r2.next_id;
+    ImGuiContext *had = ImGui::GetCurrentContext(), *ctx = ImGui::CreateContext();
+    MediaInfo m = {};
+
+    HeldShares(const wchar_t *name)
+    {
+        T(!g_r2.thread);
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-%s-%lu", temp, name, GetCurrentProcessId());
+        CreateDirectoryW(g_app.paths.config_dir.s, 0);
+        g_app.paths.local_dir = g_app.paths.config_dir;
+        g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.ini");
+        save_stop();
+        memcpy(keep_shares, g_r2.shares, sizeof g_r2.shares);
+        *keep_saving = g_app.saving;
+        *keep_config = g_app.config;
+        g_share_q.thread = GetCurrentThread(); // a pseudo handle: save_queue starts no worker
+        g_share_q.count = 0;
+        g_r2.thread = (HANDLE)(intptr_t)-2; // nor does r2_queue
+        g_r2.task_count = 0;
+        g_r2.loaded = true;
+        g_r2.count = 0;
+        g_r2.usage_us = g_r2.billing_us = now_us();
+        r2_key_store("k");
+        Config &c = g_app.config;
+        str_set(c.r2_account, "acct");
+        str_set(c.r2_bucket, "bucket");
+        str_set(c.r2_public_url, "https://clips.example");
+        c.save_dir = g_app.paths.config_dir;
+        c.share_link_page = true;
+        c.share_link_hours = 24;
+        for (auto &e : c.sounds) e.on = false;
+        ImGui::SetCurrentContext(ctx);
+        g_held_copied[0] = 0;
+        ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext *, const char *u) {
+            str_set(g_held_copied, u);
+        };
+        for (ShareJob &j : g_share.jobs) j = {};
+        g_made = {};
+        g_made.loaded = true;
+        g_share_link_hours = -1;
+        m.duration = 10, m.width = 1280, m.height = 720, m.fps = 30, m.track_count = 1;
+    }
+    ~HeldShares()
+    {
+        for (ShareJob &j : g_share.jobs) j = {};
+        g_made = {};
+        g_share_link_hours = -1;
+        for (i32 i = 0; i < COUNT(g_r2.jobs); i++)
+            if (g_r2.jobs[i].id > from) g_r2.jobs[i] = {}, g_r2.work[i] = {}, g_r2.cancel[i] = 0;
+        ImGui::SetCurrentContext(had);
+        ImGui::DestroyContext(ctx);
+        r2_key_store("");
+        g_r2.has_key = keep_has;
+        g_r2.thread = 0;
+        SecureZeroMemory(g_r2.tasks, sizeof g_r2.tasks);
+        g_r2.task_count = keep_tasks;
+        g_r2.usage_us = keep_usage;
+        g_r2.billing_us = keep_billing;
+        g_share_q.thread = 0;
+        g_share_q.count = 0;
+        install_delete_now(g_app.paths.config_dir.s);
+        memcpy(g_r2.shares, keep_shares, sizeof g_r2.shares);
+        g_app.saving = *keep_saving;
+        g_app.config = *keep_config;
+        free(keep_shares);
+        free(keep_saving);
+        free(keep_config);
+        g_r2.count = keep_count;
+        g_r2.loaded = keep_loaded;
+        g_app.paths = keep;
+    }
+
+    Path file(const wchar_t *name, const char *text)
+    {
+        Path p = path_join(g_app.paths.config_dir, name);
+        FILE *f = _wfopen(p.s, L"wb");
+        T(f);
+        if (f) fputs(text, f), fclose(f);
+        return p;
+    }
+    ShareJob *job(u32 id)
+    {
+        for (ShareJob &j : g_share.jobs)
+            if (id && j.v.id == id) return &j;
+        return 0;
+    }
+    R2Work *work(u32 id) // the link job of Share `id`
+    {
+        ShareJob *j = job(id);
+        for (i32 i = 0; j && j->r2 && i < COUNT(g_r2.jobs); i++)
+            if (g_r2.jobs[i].id == j->r2) return &g_r2.work[i];
+        return 0;
+    }
+    R2Share &link(const char *id, const wchar_t *path) // a bucket link in the history that plays
+    {
+        R2Share &s = g_r2.shares[g_r2.count++];
+        s = {};
+        snprintf(s.key, sizeof s.key, "rekodr/%s/clip.mp4", id);
+        snprintf(s.url, sizeof s.url, "https://clips.example/%s", id);
+        wide_to_utf8(path, s.path, sizeof s.path);
+        s.host = HOST_R2;
+        s.version = 1;
+        s.uploaded_us = now_us();
+        return s;
+    }
+};
+
+// What's shared from the Timeline, the Clip saved popup and the pipe, none of which know the clip's card, counts as the
+// clip's: deleting the clip counts its links, stops those on their way and deletes the rest. A file outside the save
+// folder has no card.
+TEST(test_share_clip_card)
+{
+    HeldShares h(L"card");
+    Path clip = h.file(L"clip.mp4", "one"), copy = h.file(L"copy.mp4", "a copy"), small = h.file(L"small.mp4", "two 2");
+    u64 card = lib_file_key_w(clip.s), other = lib_file_key_w(small.s);
+    T(card && other && card != other);
+
+    // The clip's file shared: its link is on its way
+    u32 id = share_clip(clip.s, h.m, "", 0, "bucket", 0, SHARE_AS_IS, "test");
+    ShareJob *j = h.job(id);
+    R2Work *w = h.work(id);
+    T(j && w && j->v.state < SHARE_DONE && j->lib_key == card && w->lib_key == card);
+    share_clip_delete(card);
+    T(j && j->cancelled && j->v.state == SHARE_FAILED);
+
+    // A Share of the buffer, the link up before its clip is saved
+    static const char url[] = "https://clips.example/AAAAAAAAAAAAAAAA";
+    g_r2.task_count = 0;
+    h.link("AAAAAAAAAAAAAAAA", copy.s);
+    SaveJobView &save = g_app.saving.jobs[0];
+    save = {};
+    save.id = 900001;
+    save.state = SAVE_DONE;
+    wide_to_utf8(copy.s, save.path, sizeof save.path);
+    ShareJob &b = g_share.jobs[COUNT(g_share.jobs) - 1];
+    b = {};
+    b.v.id = ++g_share.next_id, b.v.kind = SHARE_LINK, b.v.state = SHARE_DONE;
+    b.copy = save.id;
+    str_set(b.v.url, url);
+    share_range_saved(b.v.id, clip.s, h.m);
+    T(g_r2.shares[0].lib_key == card && g_made.count == 1 && g_made.items[0].lib_key == card);
+
+    // Another, its small copy and the link out, its clip's copy still being made
+    R2Share &s = h.link("BBBBBBBBBBBBBBBB", L"");
+    s.coming = true;
+    i32 slot = r2_new_job();
+    g_r2.jobs[slot].state = R2_UPLOADING;
+    str_set(g_r2.work[slot].key, s.key);
+    save.state = SAVE_RUNNING;
+    save.path[0] = 0;
+    b.v.id = ++g_share.next_id, b.v.state = SHARE_UPLOADING;
+    b.handed = true;
+    b.r2 = g_r2.jobs[slot].id;
+    share_range_saved(b.v.id, small.s, h.m);
+    char path[MAX_PATH * 3];
+    wide_to_utf8(small.s, path, sizeof path);
+    T(s.lib_key == other && !strcmp(s.path, path) && g_r2.work[slot].lib_key == other && b.lib_key == other);
+
+    // Each clip deleted takes its own link
+    char cant[128];
+    T(share_clip_delete_preview(card, cant, sizeof cant) == 1 && !cant[0]);
+    T(share_clip_delete_preview(other, cant, sizeof cant) == 1);
+    share_clip_delete(card);
+    T(g_r2.shares[0].deleting && !s.deleting && g_made.count == 0 && b.v.state == SHARE_UPLOADING);
+    share_clip_delete(other);
+    T(s.deleting && b.cancelled && g_r2.cancel[slot]);
+
+    // Not in the save folder
+    g_app.config.save_dir = path_join(g_app.paths.config_dir, L"clips");
+    g_r2.task_count = 0;
+    j = h.job(share_clip(clip.s, h.m, "", 0, "bucket", 0, SHARE_AS_IS, "test"));
+    T(j && j->v.state < SHARE_DONE && !j->lib_key);
+}
+
 // A bucket that stores or moves files as Infrequent Access (no free tier: a single write bills) stops an upload
 // after the room check and before anything is written to it; one whose class can't be read stops it too. A
 // Standard one lets it go.

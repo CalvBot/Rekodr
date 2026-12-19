@@ -261,14 +261,24 @@ static u32 r2_share_copy(u32 save, const MediaInfo &info, const char *hosts, i64
     return g_r2.jobs[slot].id;
 }
 
-// The clip of link job `job`'s buffer copy (r2_share_copy) is saved as `clip`, named `title`, while the copy is
-// still being made: the link is named after it and made from it, as r2_retitle does once the copy is done.
-static void r2_source_known(u32 job, const wchar_t *clip, const char *title)
+// The clip link job `job` is made from is `clip`, on the library card `lib_key`: the link counts as that card's, also
+// one that is out already with its clip still to go up. While the copy of a Share of the buffer (r2_share_copy) is
+// still being made, its link is named `title` after the clip and made from it, as r2_retitle does once the copy is
+// done.
+static void r2_source_known(u32 job, const wchar_t *clip, const char *title, u64 lib_key)
 {
     AcquireSRWLockExclusive(&g_r2.lock);
     for (i32 i = 0; i < COUNT(g_r2.work); i++) {
         R2Work &w = g_r2.work[i];
-        if (!job || g_r2.jobs[i].id != job || w.src.s[0]) continue;
+        if (!job || g_r2.jobs[i].id != job) continue;
+        w.lib_key = lib_key;
+        i32 at = w.key[0] ? r2_find_locked(w.key) : -1;
+        if (at >= 0) {
+            g_r2.shares[at].lib_key = lib_key;
+            wide_to_utf8(clip, g_r2.shares[at].path, sizeof g_r2.shares[at].path);
+            r2_save_locked();
+        }
+        if (w.src.s[0]) continue;
         str_set(w.title, title);
         wcsncpy(w.src.s, clip, COUNT(w.src.s) - 1);
     }

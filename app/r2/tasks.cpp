@@ -388,9 +388,9 @@ static void r2_run_wjobs(const R2Task &t, const char *bearer)
 }
 
 // A clip renamed: its file moved from `from` to `to` (the same path for a new display name), and `title` the name its
-// links show. Every link made from it and every share of it still on its way take them, and the pages of those
-// links are written again on the worker (r2_run_retitle). UI thread.
-static void r2_retitle(const wchar_t *from, const wchar_t *to, const char *title)
+// links show. Every link made from it and every share of it still on its way take them, with the library card
+// `lib_key` unless it's 0, and the pages of those links are written again on the worker (r2_run_retitle). UI thread.
+static void r2_retitle(const wchar_t *from, const wchar_t *to, const char *title, u64 lib_key = 0)
 {
     char was[1040], now[1040];
     wide_to_utf8(from, was, sizeof was);
@@ -402,12 +402,14 @@ static void r2_retitle(const wchar_t *from, const wchar_t *to, const char *title
         if (!g_r2.jobs[i].id || _wcsicmp(w.src.s, from)) continue;
         str_set(w.title, title);
         wcsncpy(w.src.s, to, COUNT(w.src.s) - 1);
+        if (lib_key) w.lib_key = lib_key;
     }
     bool changed = false;
     for (i32 i = 0; i < g_r2.count; i++) {
         R2Share &s = g_r2.shares[i];
         if (!s.path[0] || _stricmp(s.path, was)) continue;
         str_set(s.path, now);
+        if (lib_key) s.lib_key = lib_key;
         if (strcmp(s.title, title)) str_set(s.title, title), changed = true;
         pages |= r2_in_bucket(s) && s.page_w;
     }
