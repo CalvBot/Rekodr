@@ -948,8 +948,9 @@ static const u64 MAIN_HANG_AGAIN_MS = 10 * 60 * 1000; // stuck again within this
 // The window's graphics device was lost (gpu_check): this copy quits and starts a new one, which makes its own.
 // The recorder isn't stopped: it records on without a main, as through a hang restart, and the new copy connects to
 // it, so a driver reset in a game keeps the buffer. A copy that loses its device within a minute of such a start, or
-// of one after a crash, carries on without a picture until the minute is over. So the two kinds of restart can't take
-// turns for ever, and a crash in this one's quitting always starts Rekodr again (restart_after_crash).
+// of one after a crash, carries on without a picture until the minute is over, drawing nothing (main_draw_now). So the
+// two kinds of restart can't take turns for ever, and a crash in this one's quitting always starts Rekodr again
+// (restart_after_crash).
 static void main_gpu_lost()
 {
     if (!g_gpu.lost || g_app.quitting || g_gpu_restart) return;
@@ -1003,6 +1004,15 @@ static void main_hang_restart()
     main_restart_start(L"hang");
     TerminateProcess(GetCurrentProcess(), 4);
 }
+
+// Whether the window has a frame to draw now, and whether one comes at a known time (ui.frame_due). Never on a lost
+// device: it shows nothing, the textures made on it fail, and Present doesn't wait for the screen.
+static bool main_draw_now(const Ui &ui)
+{
+    if (!ui.shown || g_gpu.lost) return false;
+    return ui.frames_left > 0 || ui.animating || (ui.frame_due && now_us() >= ui.frame_due);
+}
+static bool main_draw_later(const Ui &ui) { return ui.shown && !g_gpu.lost && ui.frame_due; }
 
 // Quitting stops the recorder, except for a restart for a new graphics device (main_gpu_lost): the new copy takes it
 // over as it runs. It's asked to before anything else stops, so that a main that crashes while it quits, which isn't
@@ -1309,10 +1319,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     HANDLE frame_timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     while (!g_app.quitting) {
         Ui &ui = g_app.ui;
-        bool due = ui.frame_due && now_us() >= ui.frame_due;
-        bool draw = ui.shown && (ui.frames_left > 0 || ui.animating || due);
+        bool draw = main_draw_now(ui);
         diag_beat();
-        if (!draw && ui.shown && ui.frame_due && frame_timer) {
+        if (!draw && main_draw_later(ui) && frame_timer) {
             LARGE_INTEGER at;
             i64 left = ui.frame_due - now_us(); // at most a frame's gap: the clock's anchor can move (clock_anchor)
             if (left > 250000) left = 250000;
@@ -1344,8 +1353,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
         main_gpu_lost();
         if (g_app.quitting) break;
-        due = ui.frame_due && now_us() >= ui.frame_due;
-        if (ui.shown && (ui.frames_left > 0 || ui.animating || due)) {
+        if (main_draw_now(ui)) {
             u64 t0 = GetTickCount64();
             ui.frame_due = 0; // the players that play on set it again
             ui_frame();

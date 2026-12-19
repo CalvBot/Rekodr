@@ -748,8 +748,8 @@ static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // While an edge is dragged Windows runs its own loop and ours doesn't get to draw, which would leave the
         // last picture stretched until the mouse lets go. Draw here, at the new size.
         static bool drawing;
-        if (!drawing && g_app.ui.shown && g_gpu.target && wp != SIZE_MINIMIZED && ImGui::GetCurrentContext() &&
-            !ImGui::GetCurrentContext()->WithinFrameScope) {
+        if (!drawing && g_app.ui.shown && g_gpu.target && !g_gpu.lost && wp != SIZE_MINIMIZED &&
+            ImGui::GetCurrentContext() && !ImGui::GetCurrentContext()->WithinFrameScope) {
             drawing = true;
             ui_frame();
             drawing = false;

@@ -607,6 +607,23 @@ TEST(test_main_restart_allowed)
     T(!restarts(false, true, 0) && restarts(false, true, MAIN_GPU_AGAIN_MS));
     // Nor just after a crash: one more crash while it quits would leave the recorder without a main
     T(!restarts(true, false, 0) && restarts(true, false, MAIN_GPU_AGAIN_MS));
+    // While it waits, nothing is drawn on the lost device, and the loop doesn't wait for a frame that is never drawn
+    Ui &ui = g_app.ui;
+    bool shown = ui.shown;
+    u32 animating = ui.animating;
+    i32 frames = ui.frames_left;
+    i64 frame_due = ui.frame_due;
+    for (i32 why = 0; why < 4; why++) { // frames asked for, something animates, a video's frame is due, or will be
+        ui.shown = true;
+        ui.frames_left = why == 0 ? 2 : 0;
+        ui.animating = why == 1;
+        ui.frame_due = why == 2 ? now_us() - 1000 : why == 3 ? now_us() + 60000000 : 0;
+        g_gpu.lost = false;
+        T(main_draw_now(ui) == (why < 3) && main_draw_later(ui) == (why >= 2));
+        g_gpu.lost = true;
+        T(!main_draw_now(ui) && !main_draw_later(ui));
+    }
+    ui.shown = shown, ui.animating = animating, ui.frames_left = frames, ui.frame_due = frame_due;
     g_started_ms = started, g_after_crash = crash, g_after_gpu = gpu, g_gpu.lost = lost, g_app.quitting = quitting;
     // It waits for the recorder to get the marker changes told last
     g_gpu_restart = true;
