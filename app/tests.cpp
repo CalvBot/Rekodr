@@ -17007,6 +17007,27 @@ TEST(test_markers_recorder_writes)
     g_markers_settle_ms = 0;
     markers_pickup();
     T(markers_in(T0 - 1, T0 + 9000000, got, 4) == 1 && !strcmp(got[0].note, "later")); // the file is what counts
+    // Quitting: changes the recorder ended without are written by main, beside what the recorder wrote last, and so is
+    // one made after that
+    g_markers_tell = sup_marker_tell;
+    T(markers_add(T0 + 1000000, 1, "kill") == T0 + 1000000);
+    markers_detail_put(T0 + 1000000, "killer", "B");
+    T(g_sup_tell.count == 2 && g_markers_unsent == 2);
+    {
+        Path tmp = file;
+        wcscat_s(tmp.s, L".tmp");
+        FILE *f = _wfopen(tmp.s, L"wb");
+        fprintf(f, "%lld\tred\tlater\n%lld\tred\tlast\n", (long long)(T0 + 7000000), (long long)(T0 + 8000000));
+        fclose(f);
+        T(MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING));
+    }
+    sup_tell_rest();
+    T(!g_sup_tell.count && !g_markers_unsent && !g_markers_tell);
+    T(markers_add(T0 + 2000000, 1, "after") == T0 + 2000000);
+    fresh();
+    T(markers_in(T0 - 1, T0 + 9000000, got, 4) == 4);
+    T(!strcmp(got[0].note, "kill") && marker_detail_get(got[0].detail, "killer", v, sizeof v) && !strcmp(v, "B"));
+    T(!strcmp(got[1].note, "after") && !strcmp(got[2].note, "later") && !strcmp(got[3].note, "last"));
     g_markers_tell = 0;
     fresh();
     g_markers.loaded = true;

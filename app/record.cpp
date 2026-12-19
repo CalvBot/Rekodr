@@ -1809,12 +1809,32 @@ static void recorder_stop_ask()
     if (g_sup.thread) SetEvent(g_sup.stop);
 }
 
+// The recorder has ended: the marker changes it didn't get (one a game's log gave while Rekodr quits) main writes
+// itself, into the file as the recorder left it. So are those made after.
+static void sup_tell_rest()
+{
+    AcquireSRWLockExclusive(&g_markers.lock); // a change is told under it, so none comes after this
+    bool told = g_markers_tell != 0;
+    g_markers_tell = 0;
+    if (told) g_markers.loaded = false; // read again: it has what the recorder made
+    ReleaseSRWLockExclusive(&g_markers.lock);
+    i32 n = 0;
+    for (; g_sup_tell.count > 0; n++) {
+        markers_apply(g_sup_tell.lines[g_sup_tell.from] + strlen("marker "));
+        g_sup_tell.from = (g_sup_tell.from + 1) % SUP_TELL_MAX;
+        g_sup_tell.count--;
+        InterlockedDecrement(&g_markers_unsent);
+    }
+    if (n) log_line("markers: %d changes the recorder didn't get, written by main", n);
+}
+
 // Waits until the recorder has ended, asked to if it wasn't yet
 static void recorder_stop()
 {
     if (!g_sup.thread) return;
     recorder_stop_ask();
-    if (WaitForSingleObject(g_sup.thread, 20000) != WAIT_OBJECT_0) log_line("recorder: didn't stop in time");
+    if (WaitForSingleObject(g_sup.thread, 20000) == WAIT_OBJECT_0) sup_tell_rest();
+    else log_line("recorder: didn't stop in time");
 }
 
 // Something the recorder follows changed (the hold, keep.cpp's state): the supervisor sends it within 250 ms.
