@@ -1422,6 +1422,23 @@ static void poe_log_path(u32 app, const wchar_t *dir, wchar_t *out)
     if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) swprintf(out, MAX_PATH, L"%s\\Client.txt", p);
 }
 
+// A game's own settings file couldn't be read, so it was left as it is. The apply thread looks again in AM_UNREAD_MS.
+static bool g_am_unread, g_am_unread_told; // told: logged, until every such file is read
+static const DWORD AM_UNREAD_MS = 30000;
+
+// A game's own settings file, which Rekodr adds lines to and the player may have written in: its text, to free, 0 when
+// there's none. False when it's there but can't be read (another program has it): it must not be written then.
+static bool am_player_file(const Path &file, char **text, i64 *size)
+{
+    DWORD err;
+    *text = read_file(file.s, size, &err);
+    if (!err || err == ERROR_PATH_NOT_FOUND) return true; // no such file, or no such folder
+    if (!g_am_unread_told)
+        log_line("markers: %ls can't be read (%lu): it's left as it is and tried again", wcsrchr(file.s, L'\\') + 1, err);
+    g_am_unread = g_am_unread_told = true;
+    return false;
+}
+
 // Team Fortress 2's tf folder, "" when it isn't installed.
 static void tf2_dir(wchar_t *out)
 {
@@ -1475,7 +1492,8 @@ static bool am_tf2_cfg(const wchar_t *tf, bool on)
         swprintf(cfg.s, COUNT(cfg.s), L"%s\\cfg\\autoexec.cfg", tf);
     }
     i64 size = 0;
-    char *text = read_file(cfg.s, &size);
+    char *text;
+    if (!am_player_file(cfg, &text, &size)) return true;
     if (!text && !on) return true;
     static char out[256 * 1024];
     if (size >= (i64)sizeof out - 256) {
@@ -1554,8 +1572,9 @@ static void rl_dir(wchar_t *out)
 // Turns the Stats API on or back off: the game's DefaultStatsAPI.ini, and the player's own TAStatsAPI.ini (Documents\My
 // Games), which the game reads first, when there is one. A file in local_dir says Rekodr turned it on, so only then
 // is it turned off. A test copy changes a copy in its own home. Returns the port the game sends on, 0 if the game
-// isn't installed. The game reads the files when it starts.
-static u16 am_rl_cfg(const wchar_t *dir, bool on)
+// isn't installed. The game reads the files when it starts. One that can't be read is left, and so is the file in
+// local_dir then: what is left to turn off is still known at the next try. The port stays `port_was`, if known.
+static u16 am_rl_cfg(const wchar_t *dir, bool on, u16 port_was = 0)
 {
     Path files[2];
     i32 nf = 0;
@@ -1578,10 +1597,15 @@ static u16 am_rl_cfg(const wchar_t *dir, bool on)
     Path flag = path_join(g_app.paths.local_dir, L"rl_statsapi_on");
     bool ours = GetFileAttributesW(flag.s) != INVALID_FILE_ATTRIBUTES;
     u16 port = 49123;
-    bool changed = false;
+    bool changed = false, unread = false;
     for (i32 i = 0; i < nf; i++) {
         i64 size = 0;
-        char *text = read_file(files[i].s, &size);
+        char *text;
+        if (!am_player_file(files[i], &text, &size)) {
+            unread = true;
+            if (i == nf - 1 && port_was) port = port_was;
+            continue;
+        }
         static char out[64 * 1024];
         if (size >= (i64)sizeof out - 256) {
             free(text);
@@ -1602,7 +1626,7 @@ static u16 am_rl_cfg(const wchar_t *dir, bool on)
     if (on && changed && !ours) {
         if (FILE *f = _wfopen(flag.s, L"wb")) fclose(f);
         log_line("markers: Rocket League's Stats API turned on; the game reads it when it starts%s", am_where());
-    } else if (!on && ours) {
+    } else if (!on && ours && !unread) {
         DeleteFileW(flag.s);
         log_line("markers: Rocket League's Stats API turned back off%s", am_where());
     }
@@ -1663,7 +1687,8 @@ static void am_hs_cfg(bool on)
     bool ours = GetFileAttributesW(flag.s) != INVALID_FILE_ATTRIBUTES;
     if (!on && !ours) return;
     i64 size = 0;
-    char *text = read_file(cfg.s, &size);
+    char *text;
+    if (!am_player_file(cfg, &text, &size)) return;
     static char out[64 * 1024];
     if (size >= (i64)sizeof out - 256) {
         free(text);
@@ -2518,6 +2543,7 @@ static void automarks_apply_now()
         eftkills_apply(ed);
         return;
     }
+    g_am_unread = false;
     bool any_gsi = false;
     for (i32 i = 0; i < COUNT(AM_GSI); i++) any_gsi |= g_am.events[AM_GSI[i].game] != 0;
     if (any_gsi) am_gsi_token();
@@ -2554,7 +2580,7 @@ static void automarks_apply_now()
     tf2_dir(tf);
     if (tf2 || g_am.gsi_applied[AMG_TF2] || !c.auto_marks_on[AMG_TF2]) {
         bool found = am_tf2_cfg(tf, tf2);
-        g_am.gsi_applied[AMG_TF2] = tf2;
+        g_am.gsi_applied[AMG_TF2] = tf2 || g_am_unread; // what couldn't be taken out is tried again
         InterlockedExchange(&g_am.state[AMG_TF2], !tf2 ? AM_OFF : found ? AM_READY : AM_NOT_FOUND);
     }
     wcscpy_s(g_am.tf2_dir, tf2 ? tf : L"");
@@ -2562,9 +2588,9 @@ static void automarks_apply_now()
     if (rl_on || g_am.gsi_applied[AMG_ROCKET_LEAGUE] || !c.auto_marks_on[AMG_ROCKET_LEAGUE]) {
         wchar_t rd[MAX_PATH];
         rl_dir(rd);
-        u16 port = am_rl_cfg(rd, rl_on);
+        u16 port = am_rl_cfg(rd, rl_on, (u16)g_am.rl_port);
         if (port) InterlockedExchange(&g_am.rl_port, port);
-        g_am.gsi_applied[AMG_ROCKET_LEAGUE] = rl_on;
+        g_am.gsi_applied[AMG_ROCKET_LEAGUE] = rl_on || g_am_unread;
         InterlockedExchange(&g_am.state[AMG_ROCKET_LEAGUE], !rl_on ? AM_OFF : port ? AM_READY : AM_NOT_FOUND);
     }
     bool hs = g_am.events[AMG_HEARTHSTONE] != 0;
@@ -2572,9 +2598,10 @@ static void automarks_apply_now()
     if (hs) hs_dir(hd);
     if (hs || g_am.gsi_applied[AMG_HEARTHSTONE] || !c.auto_marks_on[AMG_HEARTHSTONE]) {
         if (hd[0] || !hs) am_hs_cfg(hs);
-        g_am.gsi_applied[AMG_HEARTHSTONE] = hs;
+        g_am.gsi_applied[AMG_HEARTHSTONE] = hs || g_am_unread;
         InterlockedExchange(&g_am.state[AMG_HEARTHSTONE], !hs ? AM_OFF : hd[0] ? AM_READY : AM_NOT_FOUND);
     }
+    if (!g_am_unread) g_am_unread_told = false;
     wcscpy_s(g_am.hs_dir, hd);
     wchar_t ed[MAX_PATH] = L"";
     if (g_am.events[AMG_TARKOV]) eft_dir(ed);
@@ -2619,7 +2646,8 @@ static DWORD WINAPI am_apply_thread(void *)
             event_post(e);
             continue;
         }
-        WaitForSingleObject(g_am_apply.wake, INFINITE);
+        if (WaitForSingleObject(g_am_apply.wake, g_am_unread ? AM_UNREAD_MS : INFINITE) == WAIT_TIMEOUT)
+            InterlockedExchange(&g_am_apply.again, 1);
     }
     return 0;
 }

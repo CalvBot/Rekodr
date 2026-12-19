@@ -632,6 +632,53 @@ TEST(test_automarks)
     T(!strcmp(back, "bind f \"say hi\"\r\nfov_desired 90\n"));
 }
 
+// The games' own settings files while another program has them: they stay as they are, and what is to be turned off is
+// still known at the next try, which changes only Rekodr's lines
+TEST(test_automarks_files_unread)
+{
+    wchar_t temp[MAX_PATH], old_home[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    Path keep_local = g_app.paths.local_dir, dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-tests-amunread-%lu", temp, GetCurrentProcessId());
+    remove_tree(dir);
+    SHCreateDirectoryExW(0, path_join(dir, L"gsicfg").s, 0);
+    bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", old_home, MAX_PATH) > 0;
+    SetEnvironmentVariableW(L"REKODR_HOME", dir.s); // a test copy's files are in its own home
+    g_app.paths.local_dir = dir;
+    static void (*const set[])(bool) = {[](bool on) { am_tf2_cfg(L"", on); }, [](bool on) { am_rl_cfg(L"", on); },
+                                        am_hs_cfg};
+    static const struct { const wchar_t *file; const char *own, *line; } games[] = {
+        {L"gsicfg\\tf2_autoexec.cfg", "bind f \"say hi\"\n", "con_logfile console.log"},
+        {L"gsicfg\\rl_DefaultStatsAPI.ini", "[Other]\nX=1\n", "PacketSendRate=30"},
+        {L"gsicfg\\hs_log.config", "[Zone]\nLogLevel=1\n", "[Power]"},
+    };
+    g_read_fail = read_fail_one;
+    t_fail_entry = 0;
+    for (i32 i = 0; i < COUNT(games); i++) {
+        const auto &g = games[i];
+        t_fail_path = path_join(dir, g.file);
+        put_file(t_fail_path, g.own);
+        auto has = [&](const char *what) {
+            char *text = read_file(t_fail_path.s, 0);
+            bool is = text && strstr(text, what);
+            free(text);
+            return is;
+        };
+        for (i32 on = 1; on >= 0; on--) {
+            t_fail_times = 1;
+            set[i](on != 0);
+            T(!t_fail_times && has(g.own) && has(g.line) == !on);
+            set[i](on != 0);
+            T(has(g.own) && has(g.line) == (on != 0));
+        }
+    }
+    g_read_fail = 0;
+    g_am_unread = g_am_unread_told = false;
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
+    g_app.paths.local_dir = keep_local;
+    remove_tree(dir);
+}
+
 // Writes `n` lines "<16 hex key>\t<time>", keys 1 to n, at time `t`, after `first` (a line before them, or "").
 static void seen_file(const Path &file, i32 n, i64 t, const char *first)
 {
