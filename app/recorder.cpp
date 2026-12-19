@@ -122,8 +122,21 @@ static void capture_filter_scaled(i32 vendor, i32 w, i32 h, char *out, i32 cap)
 // A monitor's refresh rate as Windows reports it, in whole Hz: 59.94 Hz reports as 59, so it counts as 60.
 static i32 display_hz(DWORD reported) { return reported > 1 && (reported + 1) % 10 == 0 ? (i32)reported + 1 : (i32)reported; }
 
+enum { MONITOR_ADAPTERS = 8 }; // how many adapters are looked at
+
+// Whether the monitors of adapter `a` count, by every adapter's DXGI flags. Windows' software adapter only has
+// the monitors when no graphics driver is installed, as on some virtual machines, so its monitors count when there
+// is no other adapter. With one whose monitor is only switched off, that monitor is waited for.
+static bool monitors_on_adapter(const UINT *flags, i32 n, i32 a)
+{
+    if (!(flags[a] & DXGI_ADAPTER_FLAG_SOFTWARE)) return true;
+    for (i32 i = 0; i < n; i++)
+        if (!(flags[i] & DXGI_ADAPTER_FLAG_SOFTWARE)) return false;
+    return true;
+}
+
 // The monitors on every GPU, in one list: the first GPU's outputs first (as ddagrab's output_idx counts them, so a PC
-// with one GPU numbers them as it always has), then each other GPU's, software adapters and a monitor already listed
+// with one GPU numbers them as it always has), then each other GPU's (monitors_on_adapter), a monitor already listed
 // left out. `visit` gets each one's DXGI adapter, its output index on that adapter and its description, and stops
 // the walk by returning false.
 template <class F> static void monitors_each(F visit)
@@ -133,12 +146,18 @@ template <class F> static void monitors_each(F visit)
     HMONITOR seen[32];
     i32 seen_n = 0;
     bool go = true;
-    IDXGIAdapter1 *adapter = 0;
-    for (UINT a = 0; go && a < 8 && factory->EnumAdapters1(a, &adapter) == S_OK; a++) {
+    IDXGIAdapter1 *adapters[MONITOR_ADAPTERS];
+    UINT flags[MONITOR_ADAPTERS];
+    i32 n = 0;
+    while (n < MONITOR_ADAPTERS && factory->EnumAdapters1((UINT)n, &adapters[n]) == S_OK) {
         DXGI_ADAPTER_DESC1 ad = {};
-        adapter->GetDesc1(&ad);
+        adapters[n]->GetDesc1(&ad);
+        flags[n++] = ad.Flags;
+    }
+    for (i32 a = 0; a < n; a++) {
         IDXGIOutput *out = 0;
-        for (UINT o = 0; go && !(ad.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && adapter->EnumOutputs(o, &out) == S_OK; o++) {
+        bool counts = monitors_on_adapter(flags, n, a);
+        for (UINT o = 0; go && counts && adapters[a]->EnumOutputs(o, &out) == S_OK; o++) {
             DXGI_OUTPUT_DESC d = {};
             out->GetDesc(&d);
             out->Release();
@@ -146,9 +165,9 @@ template <class F> static void monitors_each(F visit)
             for (i32 k = 0; k < seen_n && !again; k++) again = seen[k] == d.Monitor;
             if (again) continue;
             if (seen_n < COUNT(seen)) seen[seen_n++] = d.Monitor;
-            go = visit((i32)a, (i32)o, d);
+            go = visit(a, (i32)o, d);
         }
-        adapter->Release();
+        adapters[a]->Release();
     }
     factory->Release();
 }

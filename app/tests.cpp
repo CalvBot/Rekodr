@@ -10445,6 +10445,13 @@ static void test_colours_true(const Path &file, const char *what)
 // A second GPU's own encoders are tested there: on a PC with an AMD GPU beside the first, AMF's H.264 works on it.
 TEST(test_monitors_every_gpu)
 {
+    { // Windows' software adapter counts only where it's all there is
+        const UINT soft = DXGI_ADAPTER_FLAG_SOFTWARE;
+        const UINT pc[] = {0, 0, soft}, first[] = {soft, 0}, bare[] = {soft}, both[] = {soft, soft};
+        T(monitors_on_adapter(pc, 3, 0) && monitors_on_adapter(pc, 3, 1) && !monitors_on_adapter(pc, 3, 2));
+        T(!monitors_on_adapter(first, 2, 0) && monitors_on_adapter(first, 2, 1));
+        T(monitors_on_adapter(bare, 1, 0) && monitors_on_adapter(both, 2, 0) && monitors_on_adapter(both, 2, 1));
+    }
     HMONITOR first[16];
     i32 nf = 0;
     IDXGIFactory1 *factory = 0;
@@ -10458,6 +10465,7 @@ TEST(test_monitors_every_gpu)
             out->Release();
             first[nf++] = d.Monitor;
         }
+        a0->Release();
     }
     i32 n = 0;
     bool order = true;
@@ -10466,9 +10474,7 @@ TEST(test_monitors_every_gpu)
         n++;
         return true;
     });
-    DXGI_ADAPTER_DESC1 d0 = {}; // a monitor on Windows' software adapter isn't in Rekodr's list
-    if (a0) a0->GetDesc1(&d0), a0->Release();
-    T(order && (n >= nf || (d0.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)));
+    T(order && n >= nf);
     for (i32 i = 0; i < n; i++) {
         i32 w, h, hz, adapter = -1, output = -1;
         u64 hmon;
