@@ -8568,6 +8568,90 @@ static DWORD read_fail_one(const wchar_t *path, i32 entry)
     return ERROR_NETNAME_DELETED;
 }
 
+// sessions.txt held by another program at start, or read only part way: nothing is loaded and the file stays as it is
+// until it can be read; then its sessions are there beside one made by hand meanwhile, whose id they don't take. The
+// layers of a session in another folder are kept while it can't be read, by main and by the recorder.
+TEST(test_sessions_unread)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static Paths keep_paths;
+    static Config keep_config;
+    static Recorder keep_recorder;
+    keep_paths = g_app.paths, keep_config = g_app.config, keep_recorder = g_app.recorder;
+    i64 keep_since = g_ses_rec_since_us;
+    bool keep_wait = g_ses_wait_recorder;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-sesunread-%lu", temp, GetCurrentProcessId());
+    remove_tree(g_app.paths.local_dir);
+    g_app.config.buffer_dir = path_join(g_app.paths.local_dir, L"buffer");
+    SHCreateDirectoryExW(0, g_app.config.buffer_dir.s, 0);
+    g_app.recorder.oldest_us = 0;
+    g_ses_rec_since_us = 0, g_ses_wait_recorder = false;
+    const i64 M = 60000000, now = now_us(), t = now - 100 * M;
+    const Path file = path_join(g_app.paths.local_dir, L"sessions.txt");
+    auto text = [&](const wchar_t *folder, char (&out)[2048]) {
+        char buffer[MAX_PATH * 3];
+        wide_to_utf8(folder, buffer, sizeof buffer);
+        snprintf(out, sizeof out,
+                 "written_us\t%lld\nnext_id\t1\n"
+                 "session\t1\tnot_saved\t1\t%lld\t%lld\t\tKept\t\t\t\t0\t0\t%s\n",
+                 (long long)now, (long long)t, (long long)(t + 10 * M), buffer);
+    };
+    Sessions &ss = g_app.sessions;
+    char was[2048];
+    for (i32 part = 0; part < 2; part++) {
+        memset(&ss, 0, sizeof ss);
+        text(g_app.config.buffer_dir.s, was);
+        T(write_whole_file(file.s, was));
+        const DWORD all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        HANDLE held = CreateFileW(file.s, GENERIC_READ, part ? all : 0, 0, OPEN_EXISTING, 0, 0);
+        T(held != INVALID_HANDLE_VALUE);
+        if (part) T(LockFile(held, (DWORD)strlen(was) - 1, 0, 1, 0)); // it opens, and its end can't be read
+        sessions_load();
+        T(!ss.loaded);
+        T(sessions_layers_from(now) == 0);
+        Session *made = session_new("", "Made", t + 20 * M, t + 30 * M);
+        T(made && made->id == 1);
+        if (made) made->state = SES_NOT_SAVED;
+        sessions_tick();
+        sessions_stop();
+        CloseHandle(held);
+        char *same = read_file(file.s, 0);
+        T(same && !strcmp(same, was));
+        free(same);
+        sessions_tick();
+        sessions_stop();
+        T(ss.loaded);
+        const Session *a = 0, *b = 0;
+        i32 n = 0;
+        for (const Session &s : ss.items) {
+            if (s.state == SES_FREE) continue;
+            n++;
+            if (!strcmp(s.name, "Kept")) a = &s;
+            if (!strcmp(s.name, "Made")) b = &s;
+        }
+        T(n == 2 && a && b && b->id == 1 && a->id == 2 && a->start_us == t && ss.next_id == 2);
+        char *both = read_file(file.s, 0);
+        T(both && strstr(both, "\tKept\t") && strstr(both, "\tMade\t"));
+        free(both);
+    }
+
+    // The recorder's reading of it, for a session in another folder
+    text(L"D:\\Old buffer", was);
+    T(write_whole_file(file.s, was));
+    g_read_fail = read_fail_one;
+    t_fail_path = file, t_fail_entry = 0, t_fail_times = 1;
+    T(sessions_file_layers_from(now) == 0 && !t_fail_times);
+    g_read_fail = 0;
+    T(sessions_file_layers_from(now) == t); // the file is the same: the read that failed isn't remembered
+
+    sessions_away_reset();
+    memset(&ss, 0, sizeof ss);
+    remove_tree(g_app.paths.local_dir);
+    g_app.paths = keep_paths, g_app.config = keep_config, g_app.recorder = keep_recorder;
+    g_ses_rec_since_us = keep_since, g_ses_wait_recorder = keep_wait;
+}
+
 // Each session keeps the buffer folder its footage is in. Only those in the recorder's folder expire with it; one
 // in another folder goes only when its footage there is gone, and waits while that folder's drive isn't there. A
 // buffer move takes along only the sessions in the folder it moved.

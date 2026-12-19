@@ -310,22 +310,42 @@ static void sessions_expire()
     }
 }
 
-static void sessions_load();
+static bool sessions_load();
 
 // How far back the layers are kept: the buffer's oldest footage, or the start of a session in another folder, whose
-// footage nothing trims. Main thread.
+// footage nothing trims. 0, which keeps them all, while sessions.txt can't be read. Main thread.
 static i64 sessions_layers_from(i64 oldest)
 {
     Sessions &ss = g_app.sessions;
-    if (!ss.loaded) sessions_load();
+    if (!ss.loaded && !sessions_load()) return 0;
     for (const Session &s : ss.items)
         if (s.state != SES_FREE && s.start_us < oldest && _wcsicmp(s.buffer.s, g_app.config.buffer_dir.s))
             oldest = s.start_us;
     return oldest;
 }
 
+// The next line of sessions.txt's text from *at, cut off there without its line end; 0 at the end.
+static char *sessions_line(char **at)
+{
+    char *line = *at;
+    if (!line || !*line) return 0;
+    size_t len = strcspn(line, "\n");
+    *at = line + len + (line[len] ? 1 : 0);
+    while (len && line[len - 1] == '\r') len--;
+    line[len] = 0;
+    return line;
+}
+
+// sessions.txt's text, to free, 0 when there's none. False when it's there but can't be read: another program has it.
+static bool sessions_text(char **text, DWORD *err)
+{
+    *text = read_file(path_join(g_app.paths.local_dir, L"sessions.txt").s, 0, err);
+    return !*err || *err == ERROR_PATH_NOT_FOUND;
+}
+
 // The recorder's sessions_layers_from: main writes sessions.txt, so the recorder reads it, again only when it was
-// written since, and takes the starts of the sessions in another folder than the buffer. The recorder's thread.
+// written since, and takes the starts of the sessions in another folder than the buffer. While it can't be read, 0:
+// every layer is kept, and the next call tries again. The recorder's thread.
 static i64 sessions_file_layers_from(i64 oldest)
 {
     static i64 size = -1, from_file = INT64_MAX;
@@ -338,20 +358,20 @@ static i64 sessions_file_layers_from(i64 oldest)
     char buffer[MAX_PATH * 3];
     wide_to_utf8(g_app.config.buffer_dir.s, buffer, sizeof buffer);
     if (now_size != size || CompareFileTime(&a.ftLastWriteTime, &written) || strcmp(buffer, was_buffer)) {
+        DWORD err;
+        char *text;
+        if (!sessions_text(&text, &err)) return 0;
         size = now_size, written = a.ftLastWriteTime, from_file = INT64_MAX;
         str_set(was_buffer, buffer);
-        FILE *f = _wfopen(file.s, L"rb");
-        char line[2048];
-        while (f && fgets(line, sizeof line, f)) {
-            size_t len = strlen(line);
-            while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+        char *at = text;
+        while (char *line = sessions_line(&at)) {
             char *fl[16];
             i32 n = split_tabs(line, fl, COUNT(fl));
             if ((n != 14 && n != 16) || strcmp(fl[0], "session") || !_stricmp(fl[13], buffer)) continue;
             i64 start = strtoll(fl[4], 0, 10);
             if (start > 0 && start < from_file) from_file = start;
         }
-        if (f) fclose(f);
+        free(text);
     }
     return from_file < oldest ? from_file : oldest;
 }
@@ -835,33 +855,46 @@ static void sessions_stopped(i64 now, bool on)
     }
 }
 
-static void sessions_load()
+// False while sessions.txt is there but can't be read (another program has it): nothing is loaded, and as only loaded
+// sessions are written, the file stays as it is until a later call reads it. Sessions made by hand meanwhile stay.
+static bool sessions_load()
 {
     Sessions &ss = g_app.sessions;
+    static bool told;
+    DWORD err;
+    char *text;
+    if (!sessions_text(&text, &err)) {
+        if (!told) log_line("sessions: sessions.txt can't be read (%lu): it's left as it is and tried again", err);
+        told = true;
+        return false;
+    }
+    if (told) log_line("sessions: sessions.txt can be read again");
+    told = false;
     ss.loaded = true;
     i64 alive_until = 0; // Rekodr was watching at least until then
     i32 loaded = 0;
-    FILE *f = _wfopen(path_join(g_app.paths.local_dir, L"sessions.txt").s, L"rb");
-    if (f) {
-        char line[2048];
-        while (fgets(line, sizeof line, f)) {
-            size_t len = strlen(line);
-            while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+    if (text) {
+        char *at = text;
+        while (char *line = sessions_line(&at)) {
             char *fl[16];
             i32 n = split_tabs(line, fl, COUNT(fl));
             if (n == 2 && !strcmp(fl[0], "written_us")) {
                 alive_until = strtoll(fl[1], 0, 10);
             } else if (n == 2 && !strcmp(fl[0], "next_id")) {
-                ss.next_id = (u32)strtoul(fl[1], 0, 10);
+                u32 next = (u32)strtoul(fl[1], 0, 10);
+                if (next > ss.next_id) ss.next_id = next;
             } else if ((n == 16 || n == 14 || n == 12) && !strcmp(fl[0], "session")) {
                 // 12: 0.3.1's, with no picked or buffer
                 SessionState st = SES_FREE;
                 for (i32 i = 1; i < COUNT(STATE_NAMES); i++)
                     if (!strcmp(fl[2], STATE_NAMES[i])) st = (SessionState)i;
                 if (st == SES_FREE || st == SES_SAVING) continue;
+                u32 id = (u32)strtoul(fl[1], 0, 10);
+                if (id > ss.next_id) ss.next_id = id;
+                if (session_find(id)) id = ++ss.next_id; // one made by hand before the file could be read has it
                 Session *s = session_slot();
                 if (!s) break;
-                s->id = (u32)strtoul(fl[1], 0, 10);
+                s->id = id;
                 s->state = st;
                 s->custom = atoi(fl[3]) != 0;
                 s->start_us = strtoll(fl[4], 0, 10);
@@ -877,11 +910,10 @@ static void sessions_load()
                     utf8_to_wide(fl[13], s->buffer.s, MAX_PATH);
                     if (n == 16) s->off_us = strtoll(fl[14], 0, 10), s->stopped_us = strtoll(fl[15], 0, 10);
                 } else s->buffer = g_app.config.buffer_dir; // 0.3.1 had the one buffer
-                if (s->id > ss.next_id) ss.next_id = s->id;
                 loaded++;
             }
         }
-        fclose(f);
+        free(text);
     }
     if (loaded) log_line("sessions: %d carried over from the last run", loaded);
     sessions_away_start();
@@ -897,6 +929,7 @@ static void sessions_load()
         if (s->state == SES_OPEN && !s->custom && is_java_exe(s->exe)) s->carried_us = s->end_us ? s->end_us : 1;
     }
     ss.dirty = true;
+    return true;
 }
 
 // Is the window in front a game's, by the Games category recording goes by? Its exe (lower case) in `exe`, else "".
@@ -1009,7 +1042,7 @@ static void sessions_tick()
     if (!ss.loaded && g_ses_wait_recorder && !InterlockedCompareExchange64(&g_ses_rec_since_us, 0, 0) &&
         GetTickCount64() - first < 10000)
         return;
-    if (!ss.loaded) sessions_load();
+    if (!ss.loaded && !sessions_load()) return; // the next tick tries again
     i64 now = now_us();
     // While recording is off nothing is played (keep.cpp): turned off by the player or in Games only, the open sessions
     // end once the gap has passed with no game.
@@ -1073,7 +1106,7 @@ static void sessions_game_renamed(const char *exe, bool other_game)
 static void sessions_pause(i64 now)
 {
     Sessions &ss = g_app.sessions;
-    if (!ss.loaded) sessions_load();
+    if (!ss.loaded && !sessions_load()) return; // the load that works goes by whether recording is off
     for (Session &s : ss.items) {
         if (s.state != SES_OPEN || s.custom || s.stopped_us) continue;
         s.stopped_us = now;
@@ -1084,15 +1117,15 @@ static void sessions_pause(i64 now)
 // The player is turning recording on again.
 static void sessions_resume(i64 now)
 {
-    if (!g_app.sessions.loaded) sessions_load();
+    if (!g_app.sessions.loaded && !sessions_load()) return;
     sessions_stopped(now, true);
 }
 
 static void sessions_on_game(const char *exe)
 {
     Sessions &ss = g_app.sessions;
-    if (!ss.loaded) sessions_load();
     ss.game_known = true;
+    if (!ss.loaded && !sessions_load()) return; // the tick after the load sees the game
     if (keep_on()) sessions_observe(now_us(), exe, g_app.audio.game_pid);
 }
 
