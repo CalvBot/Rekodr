@@ -3205,8 +3205,8 @@ static void options_recording()
         i32 mode = c.record_mode == RECORD_GAMES ? 1 : 0;
         opt_wrap();
         opt_row_begin("What is recorded",
-                      "Games only records nothing outside games. A game Rekodr doesn't recognise isn't recorded until you mark "
-                      "it as a game in Apps.",
+                      "Games only waits until a game is in front, then records the monitor picked here. A game Rekodr "
+                      "doesn't recognise isn't recorded until you mark it as a game in Apps.",
                       2 * dp(140) + kit_px(6));
         if (kit_segmented("##recmode", modes, 2, &mode, dp(140))) {
             c.record_mode = mode == 1 ? RECORD_GAMES : RECORD_ALL;
