@@ -24503,6 +24503,11 @@ TEST(test_recorder_commands)
     T(!strcmp(heard(far_end[0], text, sizeof text), "do hotkey\tsave 20s\n"));
     rr_wndproc_body(hwnd, WM_HOTKEY, 3, 0);
     T(!strcmp(heard(far_end[0], text, sizeof text), "do hotkey\tquick\n"));
+    // With Ctrl and Shift on top it is the same hotkey; a key only tried for (hotkeys_retry) runs nothing
+    rr_wndproc_body(hwnd, WM_HOTKEY, 3 * HOTKEY_MAX + 1, 0);
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do hotkey\tsave 20s\n"));
+    rr_wndproc_body(hwnd, WM_HOTKEY, HOTKEY_TRY_ID, 0);
+    T(!heard(far_end[0], text, sizeof text)[0]);
     Event from_pipe = {};
     from_pipe.kind = EV_COMMAND;
     from_pipe.a = CMD_FROM_PIPE;

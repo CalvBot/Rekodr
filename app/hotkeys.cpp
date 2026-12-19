@@ -233,9 +233,10 @@ static void hotkey_input_set(const InputBind *binds, i32 n, HWND hwnd)
     for (i32 i = 0; i < 50 && g_input.tid && !PostThreadMessageW(g_input.tid, INPUT_SET, 0, 0); i++) Sleep(2);
 }
 
-// A bind's id as a Windows hotkey, and the hotkey a WM_HOTKEY's id is of
+// A bind's id as a Windows hotkey, and the hotkey a WM_HOTKEY's id is of: -1 for hotkeys_retry's
+enum { HOTKEY_TRY_ID = HOTKEY_BINDS + 1 };
 static i32 hotkey_id(const InputBind &b) { return b.held * HOTKEY_MAX + b.index + 1; }
-static i32 hotkey_of(WPARAM id) { return ((i32)id - 1) % HOTKEY_MAX; }
+static i32 hotkey_of(WPARAM id) { return id < 1 || id > HOTKEY_BINDS ? -1 : ((i32)id - 1) % HOTKEY_MAX; }
 
 static bool hotkey_same(const HotkeyKeys &a, const HotkeyKeys &b)
 {
@@ -369,12 +370,11 @@ static void hotkeys_retry(const Config &c, HWND hwnd, const char *game, u64 now_
 {
     if (!g_hotkeys_refused.count || now_ms - g_hotkeys_refused.tried < HOTKEY_RETRY_MS) return;
     g_hotkeys_refused.tried = now_ms;
-    static const i32 TRY_ID = HOTKEY_BINDS + 1; // no bind's
     bool freed = false;
     for (i32 i = g_hotkeys_refused.count - 1; i >= 0; i--) {
         HotkeyRefused r = g_hotkeys_refused.k[i];
-        if (!g_hotkey_take(hwnd, TRY_ID, r.keys.mods, r.keys.vk)) continue;
-        g_hotkey_free(hwnd, TRY_ID);
+        if (!g_hotkey_take(hwnd, HOTKEY_TRY_ID, r.keys.mods, r.keys.vk)) continue;
+        g_hotkey_free(hwnd, HOTKEY_TRY_ID); // a press meanwhile runs nothing
         hotkey_refused_set(r.keys, r.text.s, false, 0);
         freed = true;
     }
