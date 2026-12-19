@@ -3901,6 +3901,8 @@ TEST(test_edit_run)
 
     SaveWork *w = &g_save_work;
     w->cfg = {};
+    Paths keep_paths = g_app.paths;
+    g_app.paths.local_dir = root; // parts.txt lists the held file there
     w->cfg.work_dir = root;
     w->cfg.save_dir = path_join(root, L"none");
     w->cfg.vendor = VENDOR_CPU;
@@ -4048,7 +4050,9 @@ TEST(test_edit_run)
     RemoveDirectoryW(e.out_dir.s);
     DeleteFileW(src.s);
     DeleteFileW(meta.s);
+    DeleteFileW(path_join(root, L"parts.txt").s);
     RemoveDirectoryW(root.s);
+    g_app.paths = keep_paths;
 }
 
 // Stops a save that outgrows its clip, so a test of one ends: its job `id` is cancelled (its export worker with it)
