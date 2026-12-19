@@ -13557,7 +13557,7 @@ TEST(test_sound_before_end)
         w.away_count = g_away_count;
     };
     auto takes = [&](i64 at, u64 ms, bool timed = true) { return worker_takes(&w, timed, at, 480, ms, &by, &over); };
-    auto notice = [](WPARAM what) { rr_power_proc(0, WM_WTSSESSION_CHANGE, what, 0); };
+    auto notice = [](WPARAM what) { if (away_notice(&g_away, what, GetTickCount64())) rr_away_apply(); }; // now
 
     start(AUDIO_APP);
     i64 now = qpc_100ns();
@@ -13616,6 +13616,55 @@ TEST(test_sound_before_end)
     start(AUDIO_MIC);
     T(!worker_ending(&w) && takes(qpc_100ns(), 1000) == 480 && !over);
 
+    g_away = keep_away;
+    rr_away_apply();
+}
+
+// The moment of a lock is when Windows posted its notice, also when that is handled later, unless its time can't be
+// right. A lock and unlock handled together still cut a stream's sound at the lock.
+TEST(test_away_moment)
+{
+    const i64 now = 1000000000000, ms = 10000, tick = AWAY_TICK_MS * ms;
+    T(away_moment(now, 50000, 48000, 0) == now - 2000 * ms - tick); // 2 s late
+    T(away_moment(now, 50000, 50000, 0) == now);
+    T(away_moment(now, 500, 0xffffff00u, 0) == now - 756 * ms - tick); // GetTickCount started over in between
+    T(away_moment(now, 50000, 50000 - AWAY_LATE_MS, 0) == now - AWAY_LATE_MS * ms - tick);
+    T(away_moment(now, 50000, 50000 - AWAY_LATE_MS - 1, 0) == now); // too old
+    T(away_moment(now, 50000, 50001, 0) == now); // to come
+    T(away_moment(now, 50000, 0, 0) == now);     // none
+    T(away_moment(now, 50000, 48000, now - 1000 * ms) == now); // before the last notice
+    T(away_moment(now, 50000, 48000, now - 2000 * ms) == now - 2000 * ms); // as the last one, but for the rounding
+    T(away_moment(now, 50000, 48000, now - 1985 * ms) == now - 1985 * ms); // just after it, both times a tick behind
+
+    AwayState keep_away = g_away;
+    g_away = {};
+    g_away_told = {};
+    rr_away_apply();
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = rr_power_proc;
+    wc.hInstance = GetModuleHandleW(0);
+    wc.lpszClassName = L"rekodr-test-away";
+    RegisterClassW(&wc);
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, 0, wc.hInstance, 0);
+    T(hwnd != 0);
+    AudioWorker w = {};
+    w.kind = AUDIO_MIC;
+    w.away_count = g_away_count;
+    i64 before = qpc_100ns();
+    PostMessageW(hwnd, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 0);
+    i64 after = qpc_100ns();
+    Sleep(300);
+    PostMessageW(hwnd, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, 0);
+    Sleep(300);
+    MSG msg;
+    while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    bool away = false;
+    i64 cut = worker_cut(&w, &away);
+    T(!away_mics() && away && cut >= before - 3 * tick && cut <= after);
+
+    DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    g_away_told = {};
     g_away = keep_away;
     rr_away_apply();
 }

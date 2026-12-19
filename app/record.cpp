@@ -862,16 +862,44 @@ static void rr_marker(const Event &e)
     markers_add_late(e.a, (u8)e.b, note, tab);
 }
 
+// Windows' notice being handled, for rr_away_apply
+static struct {
+    i64  at;   // the moment of the notice being handled (away_moment), 0 for none
+    i64  last; // of the last one
+    i32  late; // how old it is by its own time, ms
+    bool timed, used; // whether it has one, and it counted
+} g_away_told;
+
+// A notice is being handled, maybe late: this thread also reads and writes files
+static void rr_away_told()
+{
+    i64 now = qpc_100ns();
+    bool sent = InSendMessageEx(0) != ISMEX_NOSEND; // only a posted one has a time
+    u32 ticks = GetTickCount(), posted = sent ? 0 : (u32)GetMessageTime();
+    g_away_told.at = away_moment(now, ticks, posted, g_away_told.last);
+    g_away_told.last = g_away_told.at;
+    g_away_told.late = (i32)(ticks - posted);
+    g_away_told.timed = posted != 0;
+    g_away_told.used = posted && (g_away_told.at != now || ticks == posted);
+}
+
 // Nobody of this account at the PC (keep.cpp): what it changes is said in the log and looked at by the sound's and the
 // webcam's threads at once.
 static void rr_away_apply()
 {
     LONG off = g_away.locked || g_away.gone;
+    i64 at = g_away_told.at;
+    g_away_told.at = 0;
     if (off && !g_away_off) {
         InterlockedIncrement(&g_away_count);
-        InterlockedExchange64(&g_away_at, qpc_100ns());
+        InterlockedExchange64(&g_away_at, at ? at : qpc_100ns());
     }
     if (InterlockedExchange(&g_away_off, off) == off) return;
+    if (at && g_away_told.timed)
+        log_line("recorder: Windows' notice was %d ms old by its own time%s", g_away_told.late,
+                 g_away_told.used ? "" : ", which can't be right: the moment it's handled counts");
+    else if (at)
+        log_line("recorder: Windows' notice has no time of its own: the moment it's handled counts");
     if (off)
         log_line("recorder: %s: no mic, webcam%s until that ends",
                  g_away.gone ? "this account isn't on screen" : "the PC is locked",
@@ -929,6 +957,8 @@ static void rr_tick()
 // before it can still be turned down by another program. It hears the lock and a switch to another account too.
 static LRESULT rr_power_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    AwayState what = g_away;
+    if (msg == WM_WTSSESSION_CHANGE && away_notice(&what, wp, 0)) rr_away_told();
     if (msg == WM_POWERBROADCAST && wp == PBT_APMSUSPEND) log_line("recorder: going to sleep");
     if (msg == WM_POWERBROADCAST && wp == PBT_APMRESUMEAUTOMATIC) log_line("recorder: woke up");
     if ((msg == WM_POWERBROADCAST && wp == PBT_APMSUSPEND) || (msg == WM_ENDSESSION && wp))

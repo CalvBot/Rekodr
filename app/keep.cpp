@@ -108,6 +108,8 @@ static void keep_set(KeepWhy why, bool set)
 
 static const bool AWAY_STOPS_APPS = true; // false: the apps' sound is recorded all the same
 static const u64 AWAY_SETTLE_MS = 10000;  // after a notice, how long until Windows' answer can end it
+static const u32 AWAY_LATE_MS = 10000;    // how old a notice can be by its own time for that to count
+static const u32 AWAY_TICK_MS = 16;       // how far GetTickCount is behind at most
 
 struct AwayState {
     bool locked;  // the session is locked
@@ -134,6 +136,20 @@ static bool away_notice(AwayState *a, WPARAM what, u64 now)
     }
     a->told_ms = now;
     return true;
+}
+
+// When a notice handled at `now` was posted (qpc_100ns): its own time (`posted`, 0 for none, as `ticks` is GetTickCount
+// now), rounded to the early side. A time that can't be right counts for nothing, and the moment is `now`: one to come,
+// one more than AWAY_LATE_MS old, or one before the last notice (`last`). Both times can be a tick behind, so a right
+// one comes out up to two ticks early.
+static i64 away_moment(i64 now, u32 ticks, u32 posted, i64 last)
+{
+    u32 late = ticks - posted; // a time to come makes it huge
+    if (!posted || late > AWAY_LATE_MS) return now;
+    if (!late) return now > last ? now : last;
+    i64 at = now - (i64)(late + AWAY_TICK_MS) * 10000;
+    if (at < last - 2 * (i64)AWAY_TICK_MS * 10000) return now;
+    return at > last ? at : last;
 }
 
 // Windows' own answer (away_ask). `set`: it says both ways, as at the start and while no notices come. Otherwise the
