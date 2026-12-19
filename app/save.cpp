@@ -920,9 +920,28 @@ static Path work_file(const Path &dir, const wchar_t *fmt, i32 n)
 // a name ("(2)") or sits in a folder for good. Only these files are deleted, never another program's .part.
 // A finished file that can't get its name, as a virus scanner has it open, is listed as "whole<TAB><path>": it gets
 // the name later (parts_name_waiting).
-static SRWLOCK g_parts_lock = SRWLOCK_INIT;
 static const char PART_WHOLE_MARK[] = "whole\t";
 enum { PART_GONE, PART_WRITING, PART_WHOLE }; // how a .part is listed: not at all, half-written, finished
+
+// Held while parts.txt is read or changed. Main and the recorder both keep it: one writing over the other's line could
+// leave a finished file listed as half-written. Waits 5 s at most, then goes on without it.
+struct PartsLock {
+    HANDLE turn;
+    bool   mine;
+    PartsLock()
+    {
+        wchar_t name[64]; // of the list's own folder, so a test copy has its own
+        swprintf(name, COUNT(name), L"Local\\rekodr.parts.%08x", home_hash(g_app.paths.local_dir.s));
+        turn = CreateMutexW(0, FALSE, name);
+        DWORD got = turn ? WaitForSingleObject(turn, 5000) : WAIT_FAILED;
+        mine = got == WAIT_OBJECT_0 || got == WAIT_ABANDONED; // abandoned: the process that had it died
+    }
+    ~PartsLock()
+    {
+        if (mine) ReleaseMutex(turn);
+        if (turn) CloseHandle(turn);
+    }
+};
 
 // The path in a line of parts.txt, and whether the file is finished
 static char *parts_line(char *line, bool *whole)
@@ -937,7 +956,7 @@ static bool parts_note(const Path &part, i32 state)
     char p8[MAX_PATH * 3];
     wide_to_utf8(part.s, p8, sizeof p8);
     Path list = path_join(g_app.paths.local_dir, L"parts.txt");
-    AcquireSRWLockExclusive(&g_parts_lock);
+    PartsLock lock;
     DWORD err = 0;
     char *text = read_file(list.s, 0, &err);
     bool ok = false;
@@ -969,7 +988,6 @@ static bool parts_note(const Path &part, i32 state)
     }
     free(out);
     free(text);
-    ReleaseSRWLockExclusive(&g_parts_lock);
     if (!ok) log_line("save: couldn't note %s in parts.txt", log_tag(p8).s);
     return ok;
 }
@@ -1053,9 +1071,11 @@ static void save_waits_text(const PartNote &n, DWORD err, char *out, i32 cap)
 // still can't, or whose folder is away, stays listed. At the start, and before each job of the saves' worker.
 static void parts_name_waiting()
 {
-    AcquireSRWLockShared(&g_parts_lock);
-    char *text = read_file(path_join(g_app.paths.local_dir, L"parts.txt").s, 0);
-    ReleaseSRWLockShared(&g_parts_lock);
+    char *text;
+    {
+        PartsLock lock;
+        text = read_file(path_join(g_app.paths.local_dir, L"parts.txt").s, 0);
+    }
     for (char *line = text, *next; line && *line; line = next) {
         next = strchr(line, '\n');
         if (next) *next++ = 0;
@@ -1098,6 +1118,7 @@ static void parts_name_waiting()
 static void parts_sweep()
 {
     parts_name_waiting();
+    PartsLock lock; // to the end: what the recorder finishes meanwhile is noted after it
     char *text = read_file(path_join(g_app.paths.local_dir, L"parts.txt").s, 0);
     for (char *line = text, *next; line && *line; line = next) {
         next = strchr(line, '\n');

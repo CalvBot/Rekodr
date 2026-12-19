@@ -28213,6 +28213,39 @@ TEST(test_parts_sweep)
     g_app.paths = keep;
 }
 
+// Main and the recorder both write parts.txt: one waits while the other does, so neither loses the other's line
+TEST(test_parts_two_processes)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-parts2-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(root.s, 0);
+    g_app.paths.local_dir = root;
+    Path list = path_join(root, L"parts.txt");
+    static Path part;
+    part = path_join(root, L"Clip.mp4.part");
+    auto note = [](void *) -> DWORD { return parts_note(part, PART_WHOLE); };
+    HANDLE t;
+    {
+        PartsLock other; // the other process, in the middle of its own change
+        T(other.mine);
+        t = thread_start(note, 0);
+        T(WaitForSingleObject(t, 300) == WAIT_TIMEOUT && !path_exists(list.s));
+        T(write_whole_file(list.s, "whole\tC:\\Other.mp4.part\n"));
+    }
+    DWORD ok = 0;
+    T(WaitForSingleObject(t, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(t, &ok) && ok == 1);
+    CloseHandle(t);
+    char *text = read_file(list.s, 0);
+    T(text && strstr(text, "whole\tC:\\Other.mp4.part\n") && strstr(text, "Clip.mp4.part\n"));
+    free(text);
+    DeleteFileW(list.s);
+    T(RemoveDirectoryW(root.s)); // nothing else was left
+    g_app.paths = keep;
+}
+
 // A finished file another program has open gets its name once that lets go. One that stays open keeps its .part, also
 // over a crash, and gets its name at a later start or save: a free one when its own was taken since
 TEST(test_save_name_held)
