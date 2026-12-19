@@ -15693,9 +15693,28 @@ static i32 test_icon_bytes(u8 *ico, u32 colour)
     for (i32 i = 0; i < 16; i++) put(0, 4);
     return n;
 }
+// A cache folder of the test's own while one of these lives, with the folder for games' pictures in it
+struct TestCache {
+    Path keep, dir;
+    TestCache() : keep(g_app.config.cache_dir), dir()
+    {
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        swprintf(dir.s, MAX_PATH, L"%srekodr-tests-art-%lu", temp, GetCurrentProcessId());
+        g_app.config.cache_dir = dir;
+        InterlockedIncrement(&g_cache.gen); // its folders are made
+        SHCreateDirectoryExW(0, gamedb_art_dir().s, 0);
+    }
+    ~TestCache()
+    {
+        remove_tree(dir);
+        g_app.config.cache_dir = keep;
+        InterlockedIncrement(&g_cache.gen);
+    }
+};
 TEST(test_art_keeps_picture)
 {
-    SHCreateDirectoryExW(0, gamedb_art_dir().s, 0);
+    TestCache cache;
     static u8 red[2048], green[2048];
     i32 red_len = test_icon_bytes(red, 0xffff0000), green_len = test_icon_bytes(green, 0xff00ff00);
     const char *id = "s99911";
@@ -23055,7 +23074,7 @@ static void test_art_during() { g_test_art_settled = art_settled("s99912", ART_I
 TEST(test_art_asked_while_drawn)
 {
     const char *id = "s99912";
-    SHCreateDirectoryExW(0, gamedb_art_dir().s, 0);
+    TestCache cache;
     Path json = gamedb_art_json(id), side = gamedb_art_file(id, ART_ICON, L".url");
     TestWeb w = {};
     HANDLE thread = 0;
