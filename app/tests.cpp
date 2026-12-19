@@ -8688,6 +8688,10 @@ TEST(test_charge_reports)
          "link <name>: cut off before its clip went up"));
     T(is("share 3: made Best Clutch Ever.mp4 (it went out early)", "share 3: made <name> (it went out early)"));
     T(is("share: too big: Best Clutch Ever", "share: too big: <name>"));
+    T(is("couldn't write #8225.rkdr (2), #0042.wave, #0042.txt",
+         "couldn't write #8225.rkdr (2), #0042.wave, #0042.txt"));
+    T(is("couldn't write #8225.sam, #822.txt, #82255.txt, a8225.txt",
+         "couldn't write <name>, <name>, <name>, <name>"));
     T(is("share: too big: best clutch ever.", "share: too big: <name>."));
     T(is("r2: account 0123456789abcdef0123456789abcdef ok", "r2: account <account> ok"));
     T(is("r2: account fedcba9876543210fedcba9876543210 ok", "r2: account <id> ok"));

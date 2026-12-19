@@ -87,6 +87,18 @@ static const char *const SCRUB_FILES[] = {"worker.txt", "count.txt", "shares.tsv
                                           "clip.mp4", "thumb.jpg", "worker.js", "good.json",
                                           "settings.txt", "rekodr-native.log", "record.log", "export.log"};
 
+// A clip's file as the log names it (log_file): its tag and one of Rekodr's own extensions, as in "#8225.rkdr".
+static bool scrub_log_file(const char *t, i32 n)
+{
+    static const char *const EXTS[] = {".rkdr", ".wave", ".txt"};
+    if (n < 6 || t[0] != '#') return false;
+    for (i32 i = 1; i < 5; i++)
+        if (!isdigit((u8)t[i])) return false;
+    for (const char *e : EXTS)
+        if ((i32)strlen(e) == n - 5 && !_strnicmp(t + 5, e, n - 5)) return true;
+    return false;
+}
+
 // What a word is sent as: 0 to keep it, or the mark that replaces it.
 static const char *scrub_token(const char *t, i32 n)
 {
@@ -134,6 +146,7 @@ static const char *scrub_token(const char *t, i32 n)
         bool unit = slashes == 1 && n <= 9 && !digits, frac = digits + slashes == n;
         return unit || frac ? 0 : "<name>";
     }
+    if (scrub_log_file(t, n)) return 0;
     if (dotted_name) { // a host or a file; an exe or a dll is a program's name
         for (const char *f : SCRUB_FILES)
             if ((i32)strlen(f) == n && !_strnicmp(f, t, n)) return 0;
