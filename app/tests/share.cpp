@@ -202,6 +202,61 @@ TEST(test_share_cancel)
     g_net = {};
     T(r2_bucket_bytes(conf) == 0 && net_count("GET ?list-type=2") == 1 && !strstr(g_net.log[0], "prefix"));
 
+    // A link paused by hand without its mark in the bucket (0.3.1's) gets it, once; one with it, one paused by itself,
+    // one playing and one whose clip is gone get none
+    {
+        bool keep_loaded = g_r2.loaded;
+        g_r2.loaded = true;
+        const char *ids[] = {"AAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCC", "DDDDDDDDDDDDDDDD",
+                             "EEEEEEEEEEEEEEEE"};
+        const u8 paused[] = {1, 1, 2, 0, 1};
+        auto setup = [&] {
+            g_r2.count = COUNT(ids);
+            for (i32 i = 0; i < COUNT(ids); i++) {
+                R2Share &s = g_r2.shares[i];
+                s = {};
+                snprintf(s.key, sizeof s.key, "rekodr/%s/clip.mp4", ids[i]);
+                s.host = HOST_R2;
+                s.paused = paused[i];
+                s.uploaded_us = 1;
+            }
+        };
+        static const char LIST[] = "<ListBucketResult><Contents><Key>rekodr/AAAAAAAAAAAAAAAA/clip.mp4</Key><Size>1</Size>"
+                                   "</Contents><Contents><Key>rekodr/BBBBBBBBBBBBBBBB/clip.mp4</Key><Size>1</Size></Contents>"
+                                   "<Contents><Key>rekodr/BBBBBBBBBBBBBBBB/paused</Key><Size>0</Size></Contents>"
+                                   "<Contents><Key>rekodr/CCCCCCCCCCCCCCCC/clip.mp4</Key><Size>1</Size></Contents>"
+                                   "<Contents><Key>rekodr/DDDDDDDDDDDDDDDD/clip.mp4</Key><Size>1</Size></Contents>";
+        char list[1200];
+        setup();
+        g_net = {};
+        snprintf(list, sizeof list, "%s</ListBucketResult>", LIST);
+        g_net.list = list;
+        T(r2_bucket_bytes(conf) == 4 && g_net.n == 2 && net_count("PUT rekodr/AAAAAAAAAAAAAAAA/paused") == 1);
+        T(g_r2.shares[0].paused == 1 && g_r2.shares[4].removed);
+        // Not taken: tried again at the next listing
+        g_net.n = 0;
+        g_net.fail_on = "PUT";
+        g_net.fail_status = 403;
+        r2_bucket_bytes(conf);
+        T(net_count("PUT rekodr/AAAAAAAAAAAAAAAA/paused") == 1);
+        g_net.fail_on = 0;
+        // There now: nothing is written
+        g_net.n = 0;
+        snprintf(list, sizeof list, "%s<Contents><Key>rekodr/AAAAAAAAAAAAAAAA/paused</Key><Size>0</Size></Contents>"
+                                    "</ListBucketResult>", LIST);
+        r2_bucket_bytes(conf);
+        T(g_net.n == 1 && !net_count("PUT"));
+        // A listing cut short says nothing about what's missing
+        g_net.n = 0;
+        snprintf(list, sizeof list, "%s<IsTruncated>true</IsTruncated></ListBucketResult>", LIST);
+        r2_bucket_bytes(conf);
+        T(!net_count("PUT"));
+        DeleteFileW(r2_history_file().s); // written as the gone one was marked
+        g_net = {};
+        g_r2.count = 0;
+        g_r2.loaded = keep_loaded;
+    }
+
     // Unfinished uploads: one begun 7 hours ago is aborted, one begun an hour ago (another PC's, maybe) is left
     {
         i64 now = r2_iso_us("2026-12-01T17:00:00.000Z");

@@ -475,8 +475,32 @@ static void r2_worker_removed(const char *resp)
     if (marked) r2_post(R2_EV_HISTORY, 0);
 }
 
+// Puts the pause mark (r2_paused_key) of each link paused by hand whose mark a full listing (as r2_mark_missing's)
+// didn't have: without it the Worker plays the clip. 0.3.1 paused without marks (r2_history_unhide). The next listing
+// has the mark, so it's put once. The worker thread, as the pauses and resumes are.
+static void r2_put_marks(const R2Conf &c, const u64 *listed, i32 n)
+{
+    for (i32 i = 0; !g_r2.stop; i++) {
+        char mark[R2_KEY_MAX] = "", resp[1024];
+        AcquireSRWLockShared(&g_r2.lock);
+        bool more = i < g_r2.count;
+        if (more) {
+            const R2Share &s = g_r2.shares[i];
+            if (r2_in_bucket(s) && s.paused == 1 && !s.moving && !s.deleting) r2_paused_key(s.key, mark);
+        }
+        ReleaseSRWLockShared(&g_r2.lock);
+        if (!more) break;
+        u64 h = fnv64(mark, strlen(mark));
+        if (!mark[0] || bsearch(&h, listed, n, sizeof h, r2_cmp_u64)) continue;
+        u32 status = r2_send(c, "PUT", mark, "", R2Body{}, "text/plain", resp, sizeof resp);
+        if (r2_ok(status)) log_line("r2: put the missing pause mark %s", mark);
+        else log_line("r2: couldn't put the pause mark %s (%u): tried again at the next listing", mark, status);
+    }
+}
+
 // The total size of everything in the bucket (ListObjectsV2), Rekodr's or not, -1 if it couldn't be listed. A full
-// listing also marks removed the links whose file isn't there any more (r2_mark_missing).
+// listing also marks removed the links whose file isn't there any more (r2_mark_missing) and puts the pause marks that
+// are missing (r2_put_marks).
 static i64 r2_bucket_bytes(const R2Conf &c)
 {
     const i32 cap = 1 << 20;
@@ -526,6 +550,7 @@ static i64 r2_bucket_bytes(const R2Conf &c)
             log_line("r2: %d link%s gone from the bucket, marked removed", gone, gone > 1 ? "s" : "");
             r2_post(R2_EV_HISTORY, 0);
         }
+        if (full) r2_put_marks(c, keys, nkeys);
     }
     free(keys);
     return total;
