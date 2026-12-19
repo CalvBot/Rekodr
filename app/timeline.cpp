@@ -3593,7 +3593,8 @@ static i32 tl_col_run(const Path &bin)
 
 // ---------------------------------------------------------------------------------------------------------------
 // The background fill: while the strip isn't on screen, a thread of its own reads the colours of the buffer's
-// finished segments that have none yet, so the strip is ready when the Timeline opens. Every TL_COL_BG_MS it looks
+// finished segments that have none yet, so the strip is ready when the Timeline opens. No pass starts while a game is
+// being played; its footage gets its colours afterwards. Every TL_COL_BG_MS it looks
 // through the video runs' list.csv and colours files (a run found complete is passed over until its list.csv grows)
 // and reads up to TL_COL_BG_MAX of them, the newest first, in one idle export worker (as the strip's), each into
 // its run's colours file as it comes. While some are left it goes on after TL_COL_BG_MORE_MS, or after four times as
@@ -3607,6 +3608,8 @@ struct TlColBg { // shared with its thread, under g_tl.lock
     HANDLE             thread;  // started on first use; main thread only
     bool               want, busy;
     bool               more;    // its last pass left some
+    bool               started; // a pass whose end the tick hasn't seen; main thread only
+    u64                next_ms; // when the next pass is due, 0 = not set yet; main thread only
     Path               buffer;  // the buffer it looks through
     u64                took_ms; // how long its last pass's worker took
     volatile LONG      wrote;   // colours it has written, counted up: the strip reads its runs again when it changes
@@ -3715,26 +3718,26 @@ static DWORD WINAPI tl_col_bg_thread(void *)
     }
 }
 
-// Main thread, every tick: starts the background fill's next pass when it's due, the strip isn't on screen, and
-// neither it nor the strip's reading is under way
+// Main thread, every tick: starts the background fill's next pass when it's due, the strip isn't on screen, no game
+// is being played, and neither it nor the strip's reading is under way
 static void tl_col_bg_tick(bool strip_shown)
 {
-    static u64 next_ms;
-    static bool started;
     u64 now = GetTickCount64();
-    if (!next_ms) next_ms = now + TL_COL_BG_FIRST_MS;
+    if (!g_tl_colbg.next_ms) g_tl_colbg.next_ms = now + TL_COL_BG_FIRST_MS;
     AcquireSRWLockExclusive(&g_tl.lock);
     bool working = g_tl_colbg.want || g_tl_colbg.busy;
-    if (started && !working) { // a pass ended: the next after a while
-        started = false;
-        next_ms = now + (g_tl_colbg.more ? ImMax(TL_COL_BG_MORE_MS, 4 * g_tl_colbg.took_ms) : TL_COL_BG_MS);
+    if (g_tl_colbg.started && !working) { // a pass ended: the next after a while
+        g_tl_colbg.started = false;
+        g_tl_colbg.next_ms =
+            now + (g_tl_colbg.more ? ImMax(TL_COL_BG_MORE_MS, 4 * g_tl_colbg.took_ms) : TL_COL_BG_MS);
     }
-    bool go = !working && !strip_shown && g_app.config.timeline_colours && now >= next_ms &&
+    bool go = !working && !strip_shown && !g_app.audio.game.s[0] && g_app.config.timeline_colours &&
+              now >= g_tl_colbg.next_ms &&
               !(g_tl_col_asked_n && !g_tl_colw.done) && g_app.config.buffer_dir.s[0];
     if (go) {
         g_tl_colbg.buffer = g_app.config.buffer_dir;
         g_tl_colbg.want = true;
-        started = true;
+        g_tl_colbg.started = true;
         WakeConditionVariable(&g_tl_colbg.wake);
     }
     ReleaseSRWLockExclusive(&g_tl.lock);

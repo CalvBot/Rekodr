@@ -16013,6 +16013,60 @@ TEST(test_colour_file)
     remove_tree(root);
 }
 
+// The background fill starts no pass while a game is being played, however long one has been due. After the game it
+// goes on: a pass that is due starts at once, and the next one waits as long as it would have without the game.
+TEST(test_colour_fill_game)
+{
+    auto until_idle = [] {
+        for (u64 end = GetTickCount64() + 10000; tl_col_bg_working() && GetTickCount64() < end;) Sleep(5);
+        return !tl_col_bg_working();
+    };
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-colour-game-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, path_join(root, L"video").s, 0); // no footage: a pass has nothing to read
+    Str64 keep_game = g_app.audio.game;
+    Path keep_buffer = g_app.config.buffer_dir;
+    bool keep_on = g_app.config.timeline_colours;
+    T(until_idle());
+    g_app.config.buffer_dir = root;
+    g_app.config.timeline_colours = true;
+    g_tl_colbg.started = false;
+
+    str_set(g_app.audio.game.s, "game.exe");
+    g_tl_colbg.next_ms = 1; // long due
+    tl_col_bg_tick(false);
+    T(!g_tl_colbg.started && !tl_col_bg_working());
+    g_app.audio.game = {};
+    tl_col_bg_tick(true); // the strip is on screen: it reads its own
+    T(!g_tl_colbg.started);
+    tl_col_bg_tick(false);
+    T(g_tl_colbg.started);
+
+    // A game starts as that pass ends with more left: the end is seen, and the next is due as without the game
+    T(until_idle());
+    str_set(g_app.audio.game.s, "game.exe");
+    g_tl_colbg.more = true, g_tl_colbg.took_ms = 1000;
+    u64 from = GetTickCount64();
+    tl_col_bg_tick(false);
+    T(!g_tl_colbg.started && g_tl_colbg.next_ms >= from + 4000 && g_tl_colbg.next_ms <= GetTickCount64() + 4000);
+    g_app.audio.game = {};
+    tl_col_bg_tick(false);
+    T(!g_tl_colbg.started); // not due yet
+    g_tl_colbg.next_ms = 1;
+    tl_col_bg_tick(false);
+    T(g_tl_colbg.started);
+
+    T(until_idle());
+    g_tl_colbg.started = g_tl_colbg.more = false;
+    g_tl_colbg.next_ms = g_tl_colbg.took_ms = 0;
+    g_app.audio.game = keep_game;
+    g_app.config.buffer_dir = keep_buffer;
+    g_app.config.timeline_colours = keep_on;
+    remove_tree(root);
+}
+
 // The Video row's strip sits on whole pixels at 100, 125 and 150%, the same gap above and below to a pixel
 TEST(test_video_strip)
 {
