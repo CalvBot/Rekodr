@@ -445,9 +445,9 @@ static i32 r2_mark_missing(R2Share *shares, i32 count, const u64 *listed, i32 n,
         u64 h = fnv64(s.key, strlen(s.key));
         if (bsearch(&h, listed, n, sizeof h, r2_cmp_u64)) continue;
         if (s.social == 1) {
-            char small[R2_KEY_MAX];
-            r2_social_key(s.key, small);
-            h = fnv64(small, strlen(small));
+            char reduced[R2_KEY_MAX];
+            r2_social_key(s.key, reduced);
+            h = fnv64(reduced, strlen(reduced));
             if (bsearch(&h, listed, n, sizeof h, r2_cmp_u64)) continue;
         }
         r2_mark_gone(s);
