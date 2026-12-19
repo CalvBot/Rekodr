@@ -833,6 +833,7 @@ static void ui_window_title(wchar_t *out, i32 cap, bool release, const char *com
 
 static void state_place(i32 *x, i32 *y, i32 *w, i32 *h); // state.cpp
 static bool state_open_max();                           // state.cpp
+static void clipboard_text(const char *text);           // toast.cpp
 
 static bool ui_init()
 {
@@ -883,6 +884,8 @@ static bool ui_init()
     io.IniFilename = 0; // nothing to remember: the layout is fixed
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigWindowsMoveFromTitleBarOnly = true; // popups have no title bar, so none of them can be dragged
+    if (is_test_copy()) // ImGui::SetClipboardText and Ctrl+C in a text field: a test copy never touches the clipboard
+        ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext *, const char *text) { clipboard_text(text); };
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_gpu.device, g_gpu.context);
     ui_apply_accent(g_app.config.accent);

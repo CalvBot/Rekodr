@@ -1086,6 +1086,11 @@ static bool player_copy_frame(const Player &p)
     }
     st->Release();
     if (!mem) return false;
+    if (is_test_copy()) { // never touches the clipboard
+        GlobalFree(mem);
+        log_line("player: a test copy doesn't copy the picture");
+        return true;
+    }
     if (!OpenClipboard(g_app.ui.hwnd)) {
         GlobalFree(mem);
         return false;

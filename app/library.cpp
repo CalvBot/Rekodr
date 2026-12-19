@@ -2854,9 +2854,11 @@ static void library_on_event(const Event &e)
     }
 }
 
-// The clipboard holds the file itself, so it pastes into Discord, Explorer or a chat as a file.
+// The clipboard holds the file itself, so it pastes into Discord, Explorer or a chat as a file. A test copy never
+// touches the clipboard, and goes on as if it had.
 static bool clipboard_copy_file(const wchar_t *path)
 {
+    if (is_test_copy()) return log_line("library: a test copy doesn't copy %ls", path), true;
     size_t n = wcslen(path);
     HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + (n + 2) * sizeof(wchar_t));
     if (!mem) return false;

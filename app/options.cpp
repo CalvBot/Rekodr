@@ -7679,8 +7679,6 @@ static void sysinfo_text(char *out, i32 cap)
              r.cpu_fallback.s[0] ? " (the GPU encoder failed, so the CPU's)" : "");
 }
 
-static void clipboard_text(const char *text); // toast.cpp
-
 // The reports sent lately (report_recent): the newest three, each its kind and day, its ID and Copy. The row keeps
 // the room of three, so nothing below moves when one is added.
 static void opt_recent_reports()
