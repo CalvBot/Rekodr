@@ -415,8 +415,10 @@ static bool update_apply(bool start_new = true)
     wchar_t pid[16];
     swprintf(pid, COUNT(pid), L"%lu", GetCurrentProcessId());
     SetEnvironmentVariableW(L"REKODR_AFTER_UPDATE", pid);
+    keep_handover();
     bool started = install_start(self, g_app.ui.shown ? L"open" : L"");
     SetEnvironmentVariableW(L"REKODR_AFTER_UPDATE", 0);
+    keep_handover_drop();
     if (!started) {
         MoveFileExW(aside.s, self, MOVEFILE_REPLACE_EXISTING); // the old one back; this copy carries on
         return update_fail("the new exe didn't start");
@@ -787,6 +789,7 @@ static void update_back_finish(HANDLE single)
     CloseHandle(single);
     Path self = {};
     GetModuleFileNameW(0, self.s, MAX_PATH);
+    keep_handover();
     bool started = install_start(self.s, g_app.ui.shown ? L"open" : L"");
     log_line("update: the exe this version replaced is back%s", started ? " and started" : ", but didn't start");
     log_flush();

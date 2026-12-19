@@ -891,6 +891,7 @@ static void restart_after_crash()
     GetModuleFileNameW(0, exe, MAX_PATH);
     swprintf(pid, COUNT(pid), L"%lu", GetCurrentProcessId());
     SetEnvironmentVariableW(L"REKODR_AFTER_CRASH", pid);
+    keep_handover();
     swprintf(cmd, COUNT(cmd), L"\"%s\"%s", exe, g_app.ui.shown ? L" open" : L""); // the window comes back if it was open
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi = {};
@@ -945,6 +946,7 @@ static DWORD main_restart_start(const wchar_t *why)
     swprintf(cmd, COUNT(cmd), L"\"%s\"%s", exe, g_app.ui.shown ? L" open" : L"");
     swprintf(from, COUNT(from), L"%lu %s", GetCurrentProcessId(), why);
     SetEnvironmentVariableW(L"REKODR_RESTARTED", from);
+    keep_handover();
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi = {};
     DWORD started = 0;
@@ -955,6 +957,7 @@ static DWORD main_restart_start(const wchar_t *why)
         CloseHandle(pi.hProcess);
     }
     SetEnvironmentVariableW(L"REKODR_RESTARTED", 0);
+    keep_handover_drop();
     return started;
 }
 
@@ -1217,6 +1220,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                  : g_after_hang ? ", restarted after it was stuck for 5 minutes"
                                 : "");
     }
+    // Recording stays off over a restart of Rekodr's own. Taken here, as a start that ends before this (update_stuck)
+    // leaves it for the copy it starts.
+    if (keep_handover_take()) recorder_set_paused(true);
     update_cleanup(); // the copy an install or update moved aside
     parts_sweep();    // what a crash left half-written
     pending_load();   // the clip saves it cut short, made again once the work folders are swept

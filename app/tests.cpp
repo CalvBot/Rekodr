@@ -21993,6 +21993,54 @@ TEST(test_recorder_follows)
     audio_config_changed();
 }
 
+// Recording the player turned off stays off when Rekodr starts itself again: the copy that takes over is told once, and
+// only a "1" counts. A recorder started while it is off, by that copy or after one died, is told on its command line.
+TEST(test_off_over_restart)
+{
+    wchar_t v[16];
+    auto told = [&] { return GetEnvironmentVariableW(L"REKODR_PAUSED", v, COUNT(v)) > 0; };
+    LONG keep_off = g_keep.off;
+    bool keep_rp = g_app.recorder.paused, keep_paused_rec = g_rec.paused, keep_source = g_sup.test_source;
+    i64 keep_frame0 = g_app.recorder.frame0_us;
+    keep_handover_drop();
+    keep_set(KEEP_WAITING, false);
+
+    recorder_set_paused(false);
+    keep_handover();
+    T(!told() && !keep_handover_take()); // on: nothing is said, and a start records
+    keep_set(KEEP_WAITING, true);
+    keep_handover();
+    T(!told()); // Games only waiting isn't the player's doing
+    keep_set(KEEP_WAITING, false);
+
+    recorder_set_paused(true);
+    keep_handover();
+    T(told() && !wcscmp(v, L"1"));
+    T(keep_handover_take() && !told() && !keep_handover_take()); // once: a later start by the player records
+    const wchar_t *unreadable[] = {L"0", L"", L"11", L"yes", L"1 and more"};
+    for (const wchar_t *u : unreadable) {
+        SetEnvironmentVariableW(L"REKODR_PAUSED", u);
+        T(!keep_handover_take() && !told());
+    }
+
+    for (i32 i = 0; i < 4; i++) {
+        bool off = (i & 1) != 0, source = (i & 2) != 0;
+        recorder_set_paused(off);
+        g_sup.test_source = source;
+        wchar_t cmd[MAX_PATH + 48];
+        sup_command(L"C:\\Apps\\Rekodr\\rekodr.exe", cmd, COUNT(cmd));
+        char args[MAX_PATH * 3];
+        wide_to_utf8(cmd, args, sizeof args);
+        T(!strncmp(args, "\"C:\\Apps\\Rekodr\\rekodr.exe\" record", 34));
+        T(rr_starts_paused(args) == off && (strstr(args, " --test-source") != 0) == source);
+    }
+
+    g_sup.test_source = keep_source;
+    recorder_set_paused((keep_off & KEEP_PAUSED) != 0);
+    keep_set(KEEP_WAITING, (keep_off & KEEP_WAITING) != 0);
+    g_app.recorder.paused = keep_rp, g_app.recorder.frame0_us = keep_frame0, g_rec.paused = keep_paused_rec;
+}
+
 // The recorder's hotkeys and the pipe's commands: main runs them while it is up ("do"); while it is down the
 // recorder runs only the saves. Main's side: "do" becomes a command, "clients" is what Integrations shows, "keys"
 // goes out with the rest, and a state line for the clients goes to the recorder once until it reconnects.

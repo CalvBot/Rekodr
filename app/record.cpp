@@ -919,7 +919,11 @@ static bool rr_records_video(const Config &c, const char *args)
     return capture_allowed(c) || strstr(args, "--test-source");
 }
 
-// `rekodr.exe record [--test-source]`. Returns the exit code.
+// Whether the player has recording off as the recorder starts (sup_command): main's "pause" line comes only once it
+// is connected, and the audio watcher starts before that.
+static bool rr_starts_paused(const char *args) { return strstr(args, "--paused") != 0; }
+
+// `rekodr.exe record [--test-source] [--paused]`. Returns the exit code.
 static int record_main(const char *args)
 {
     g_diag_role = L"record-";
@@ -979,6 +983,7 @@ static int record_main(const char *args)
     CHECK(g_rec.wake && g_rec.stop && g_rec.detect_done && g_rr.stop, "CreateEvent failed (%d)", (int)GetLastError());
     link_init(&g_rr.link);
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
+    if (rr_starts_paused(args)) keep_set(KEEP_PAUSED, true);
     rr_follow_start();
     busy_apply();
     automarks_apply();
@@ -1433,6 +1438,16 @@ static void sup_gap_try()
     sup_gap_keep(buffer);
 }
 
+// The recorder's command line: whether it records the test picture, and whether the player has recording off.
+static void sup_command(const wchar_t *exe, wchar_t *out, i32 cap)
+{
+    AcquireSRWLockShared(&g_rec.lock);
+    bool paused = g_rec.paused;
+    ReleaseSRWLockShared(&g_rec.lock);
+    swprintf(out, cap, L"\"%s\" record%s%s", exe, g_sup.test_source ? L" --test-source" : L"",
+             paused ? L" --paused" : L"");
+}
+
 // Starts `rekodr.exe record`, outside the job object main's children are in. Not while an update is rolled back: the
 // rollback ends the recorder, which writes the local folder's files too, and the version before starts its own.
 static bool sup_spawn()
@@ -1441,7 +1456,7 @@ static bool sup_spawn()
     if (!change.ok) return false;
     wchar_t exe[MAX_PATH], cmd[MAX_PATH + 48];
     GetModuleFileNameW(0, exe, MAX_PATH);
-    swprintf(cmd, COUNT(cmd), L"\"%s\" record%s", exe, g_sup.test_source ? L" --test-source" : L"");
+    sup_command(exe, cmd, COUNT(cmd));
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi = {};
     // Main may itself be in a job (a launcher's, a terminal's): break away from it when that's allowed

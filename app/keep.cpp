@@ -35,6 +35,26 @@ static LONG keep_offs() { return InterlockedCompareExchange(&g_keep.offs, 0, 0);
 // Games only, waiting for a game (and not stopped by the player).
 static bool keep_waiting() { return InterlockedCompareExchange(&g_keep.off, 0, 0) == KEEP_WAITING; }
 
+// Off goes along to the copy that takes over when Rekodr starts itself again (a crash, a stuck main, a lost graphics
+// device, an update): REKODR_PAUSED=1 in its environment, set only while the player has recording off. Without it, or
+// with anything else in it, a start records, as one by the player does.
+static void keep_handover()
+{
+    if (keep_paused()) SetEnvironmentVariableW(L"REKODR_PAUSED", L"1");
+}
+
+// The copy to take over didn't start, or has it: nothing else started from here gets it.
+static void keep_handover_drop() { SetEnvironmentVariableW(L"REKODR_PAUSED", 0); }
+
+// At start: whether the copy before this one had recording off. Read once.
+static bool keep_handover_take()
+{
+    wchar_t v[4] = {};
+    DWORD n = GetEnvironmentVariableW(L"REKODR_PAUSED", v, COUNT(v));
+    keep_handover_drop();
+    return n == 1 && v[0] == L'1';
+}
+
 // Whether what happened at t_us may be kept: recording was on then.
 static bool keep_at(i64 t_us)
 {
