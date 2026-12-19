@@ -3296,6 +3296,89 @@ TEST(test_edit_run)
     RemoveDirectoryW(root.s);
 }
 
+// The save lane and the share lane at the same time, each keeping its own clip: every copy has its own clip's genre,
+// comment and chapter, whatever the other lane is making.
+static DWORD WINAPI test_lane_run(void *arg)
+{
+    SaveWork *w = (SaveWork *)arg;
+    bool second = w == &g_share_work;
+    const char *genre = second ? "Game B" : "Game A", *mark = second ? "Mark B" : "Mark A";
+    MediaProbe *p = (MediaProbe *)malloc(sizeof *p);
+    DWORD right = 0;
+    for (i32 i = 0; p && i < 6; i++) {
+        char out[512], err[512];
+        if (edit_run(w, out, sizeof out) != SAVE_EV_DONE) {
+            printf("  lane %d: no copy: %s\n", second, out);
+            continue;
+        }
+        Path made;
+        utf8_to_wide(out, made.s, MAX_PATH);
+        if (!export_probe(made, p, err, sizeof err)) continue;
+        bool ok = !strcmp(p->genre, genre) && strstr(p->comment, second ? "games=b.exe" : "games=a.exe") &&
+                  p->chapter_count == 2 && !strcmp(p->chapters[1].title, mark);
+        if (!ok)
+            printf("  lane %d: genre \"%s\", comment \"%s\", %d chapters, the last \"%s\"\n", second, p->genre, p->comment,
+                   p->chapter_count, p->chapter_count ? p->chapters[p->chapter_count - 1].title : "");
+        right += ok;
+    }
+    free(p);
+    return right;
+}
+
+TEST(test_save_two_lanes)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-two-lanes-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    SaveWork *lanes[] = {&g_save_work, &g_share_work};
+    for (i32 i = 0; i < 2; i++) {
+        Path src = path_join(root, i ? L"b.mp4" : L"a.mp4"), meta = path_join(root, L"chapters.txt");
+        FILE *mf = _wfopen(meta.s, L"wb");
+        fprintf(mf, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=500\ntitle=Start\n"
+                    "[CHAPTER]\nTIMEBASE=1/1000\nSTART=500\nEND=1000\ntitle=Mark %c\n", 'A' + i);
+        fclose(mf);
+        static MediaJob j;
+        media_job_reset(&j);
+        str_set(media_add_input(&j, Path{L"testsrc2=size=320x180:rate=30:duration=1"}, false)->format, "lavfi");
+        str_set(media_add_input(&j, meta, false)->format, "ffmetadata");
+        j.chapters_from = 1;
+        j.graph = "[0:v]format=yuv420p[v]";
+        MediaOut *o = media_add_output(&j, "v", false);
+        str_set(o->encoder, "libx264");
+        str_set(o->opts, "preset=ultrafast g=30");
+        media_meta(&j, "genre", "Game %c", 'A' + i);
+        media_meta(&j, "comment", "rekodr; games=%c.exe", 'a' + i);
+        j.out_path = src;
+        str_set(j.out_format, "mp4");
+        T(export_media(&j, 0) == 0);
+
+        SaveWork *w = lanes[i];
+        w->cfg = {};
+        w->cfg.work_dir = root;
+        w->cfg.save_dir = root;
+        w->cfg.vendor = VENDOR_CPU;
+        w->req = {};
+        w->req.id = 910 + i;
+        w->req.kind = SAVE_KEEP;
+        EditJob &e = w->req.edit;
+        e.src = src;
+        e.out_dir = path_join(root, L"out");
+        str_set(e.stem, i ? "copy-b" : "copy-a");
+        char tagged[256];
+        T(lib_probe(src, &e.info, tagged, sizeof tagged));
+    }
+    HANDLE th[2];
+    DWORD right[2] = {};
+    for (i32 i = 0; i < 2; i++) th[i] = CreateThread(0, 0, test_lane_run, lanes[i], 0, 0);
+    WaitForMultipleObjects(2, th, TRUE, INFINITE);
+    for (i32 i = 0; i < 2; i++) GetExitCodeThread(th[i], &right[i]), CloseHandle(th[i]);
+    if (right[0] != 6 || right[1] != 6) printf("  two lanes: %lu and %lu of 6 copies right\n", right[0], right[1]);
+    T(right[0] == 6 && right[1] == 6);
+    T(remove_tree(root));
+}
+
 TEST(test_export_media)
 {
     wchar_t temp[MAX_PATH];

@@ -304,7 +304,7 @@ static void layer_load_file(const Path &dir, LayerSet *set, const Path &file, i6
     if (read_to) *read_to = 0;
     FILE *f = _wfopen(file.s, L"rb");
     if (!f) return;
-    static char line[LAYER_TEXT_MAX + 256];
+    char line[LAYER_TEXT_MAX + 256];
     Layer *l = 0;
     auto whole = [&] {
         if (read_to && strchr(line, '\n')) *read_to = _ftelli64(f);
@@ -1404,7 +1404,7 @@ static i32 layers_ass(FILE *f, const LayerSet &set, const char (*on)[LAYER_NAME_
                 if (l.s[i].text && l.s[i].text[0])
                     count += ass_event(f, spans, n, l.s[i].t_us / 1e6, l.s[i].end_us / 1e6, "Text", mv, l.s[i].text);
         } else if (l.kind == LAYER_SPANS) {
-            static LayerRun runs[4096];
+            LayerRun runs[4096];
             i64 end_us = (i64)llround(src_end * 1e6);
             i32 nr = layer_steady_runs(l, 0, end_us, end_us, LAYER_STEADY_US, 0, runs, COUNT(runs));
             for (i32 i = 0; i < nr; i++)

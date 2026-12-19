@@ -191,6 +191,11 @@ struct SaveWork {
 
 static SaveWork g_save_work, g_share_work;
 
+// The save lane and the share lane run at the same time, so what a save keeps outside its SaveWork and its stack is
+// an array of two, one for each lane: this is the index.
+enum { SAVE_LANES = 2 };
+static i32 save_lane(const SaveWork *w) { return w == &g_share_work; }
+
 static void save_post(i64 kind, u32 id, i64 value, const char *text)
 {
     Event e = {};
@@ -1228,7 +1233,8 @@ static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path
     utf8_to_wide(b.runs[s.run].name, run, COUNT(run));
     utf8_to_wide(s.name, name, COUNT(name));
     Path seg = path_join(path_join(path_join(w->cfg.buffer_dir, L"video"), run), name);
-    static StreamHead a, e;
+    static StreamHead as[SAVE_LANES], es[SAVE_LANES];
+    StreamHead &a = as[save_lane(w)], &e = es[save_lane(w)];
     if (!stream_head(seg, &a)) {
         log_line("save %u: smart cut: the footage's stream header can't be read", w->req.id);
         return -1;
@@ -1464,7 +1470,8 @@ static i32 save_join(SaveWork *w, i32 first, i32 end, i64 head, i64 tail, i64 se
     };
     // A group starts where a run starts with a header unlike the group's before it
     struct Group { i32 from, to, w, h, fps; } groups[JOIN_GROUPS];
-    static StreamHead heads[2];
+    static StreamHead lane_heads[SAVE_LANES][2];
+    StreamHead (&heads)[2] = lane_heads[save_lane(w)];
     i32 n = 0;
     for (i32 i = first; i < end; i++) {
         if (i > first && b.segs[i].run == b.segs[i - 1].run) {
@@ -3104,8 +3111,11 @@ static i32 adv_graph(SaveWork *w, const EditJob &j, f64 from, const char *post, 
     const MediaInfo &m = j.info;
     f64 dur = m.duration, len = adv_len(e), fps = m.fps > 1 ? m.fps : 30;
     static const char *const AFMT = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
-    static VolKey lv[EDIT_MAX_ITEM_KEYS], cks[EDIT_COLORS][EDIT_MAX_ITEM_KEYS];
-    static ZoomKey zk[EDIT_MAX_ITEM_KEYS];
+    static struct Keys {
+        VolKey  lv[EDIT_MAX_ITEM_KEYS], cks[EDIT_COLORS][EDIT_MAX_ITEM_KEYS];
+        ZoomKey zk[EDIT_MAX_ITEM_KEYS];
+    } keys[SAVE_LANES];
+    auto &[lv, cks, zk] = keys[save_lane(w)];
     // Track tr (0 the picture) from input `src`, its result's label put in `out`.
     auto track = [&](i32 tr, const char *src, char (&out)[24]) {
         bool audio = tr > 0;
@@ -3540,7 +3550,8 @@ static bool edit_layers(const SaveWork *w, const EditJob &j, const EditPiece *pc
 static i32 edit_chapters(const SaveWork *w, const EditJob &j, const MediaProbe *p, const LayerSpan *spans, i32 n_spans,
                          f64 dur, const Path &file, const Path &xmp_file)
 {
-    static Chapter ch[256];
+    static Chapter lane_ch[SAVE_LANES][256];
+    Chapter (&ch)[256] = lane_ch[save_lane(w)];
     i32 n = 0;
     char lead[256] = "";
     if (p)
@@ -3554,7 +3565,8 @@ static i32 edit_chapters(const SaveWork *w, const EditJob &j, const MediaProbe *
         }
     size_t root = wcslen(w->cfg.save_dir.s);
     if (root && !_wcsnicmp(j.src.s, w->cfg.save_dir.s, root) && j.src.s[root] == L'\\') {
-        static Marker late[256];
+        static Marker lane_late[SAVE_LANES][256];
+        Marker (&late)[256] = lane_late[save_lane(w)];
         i32 nl = layers_marks_read(layers_video_path(w->cfg.save_dir, j.src), late, COUNT(late));
         for (i32 i = 0; i < nl && n < COUNT(ch); i++)
             if (!marker_local(late[i].detail))
@@ -3574,7 +3586,8 @@ static i32 edit_chapters(const SaveWork *w, const EditJob &j, const MediaProbe *
     if (!kept) return 0;
     i64 total = (i64)llround(dur * 1e6);
     Piece whole = {0, total, 0};
-    static char meta[1 << 17], xmp[1 << 17];
+    static char metas[SAVE_LANES][1 << 17], xmps[SAVE_LANES][1 << 17];
+    char (&meta)[1 << 17] = metas[save_lane(w)], (&xmp)[1 << 17] = xmps[save_lane(w)];
     bool with_xmp = w->cfg.dev_xmp_markers;
     i32 written = chapters_text(&whole, 1, total, ch, kept, lead[0] ? lead : "Start", meta, sizeof meta,
                                 with_xmp ? xmp : 0, with_xmp ? sizeof xmp : 0);
@@ -3614,7 +3627,8 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     // H.264 already and the edit leaves it alone, else made at about the source's quality. The sound is the mix made
     // evenly loud (loudnorm), as for Share (`mixed`); a link with `tracks` keeps every track as Keep does.
     bool link = req.kind == SAVE_LINK, mixed = share || (link && !j.tracks);
-    static MediaProbe sp;
+    static MediaProbe probes[SAVE_LANES];
+    MediaProbe &sp = probes[save_lane(w)];
     char perr[256];
     bool probed = export_probe(j.src, &sp, perr, sizeof perr);
     char vcodec[16] = {}, acodec[16] = {};
@@ -3699,8 +3713,9 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     if (j.edit.height && j.edit.height < (fit_h ? fit_h : m.height))
         link_fit_size(m.width, m.height, j.edit.height, &fit_w, &fit_h, 0);
     // Layers switched on are drawn into the picture, from layers.ass in the work folder
-    static LayerSet lays;
-    static LayerSpan lay_spans[EDIT_MAX_ITEMS + EDIT_MAX_PIECES];
+    static LayerSet lane_lays[SAVE_LANES];
+    LayerSet &lays = lane_lays[save_lane(w)];
+    LayerSpan lay_spans[EDIT_MAX_ITEMS + EDIT_MAX_PIECES];
     i32 n_lay_spans = 0;
     bool lay = edit_layers(w, j, pc, np, &lays, lay_spans, &n_lay_spans) &&
                layers_ass(0, lays, j.edit.layer_on, j.edit.layer_on_count, lay_spans, n_lay_spans, dur, m.width, m.height) > 0;
@@ -3740,7 +3755,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     Path ass = path_join(work, L"layers.ass");
     // Every marker goes into the output's chapters, from chapters.txt in the work folder
     Path chapters = path_join(work, L"chapters.txt"), xmp_file = path_join(work, L"markers.xmp");
-    static LayerSpan chapter_spans[EDIT_MAX_ITEMS + EDIT_MAX_PIECES];
+    LayerSpan chapter_spans[EDIT_MAX_ITEMS + EDIT_MAX_PIECES];
     i32 chapter_count = edit_chapters(w, j, probed ? &sp : 0, chapter_spans, edit_spans(j, pc, np, chapter_spans), dur,
                                       chapters, xmp_file);
     char ass_arg[MAX_PATH * 3] = {};
