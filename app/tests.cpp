@@ -28326,6 +28326,44 @@ TEST(test_buffer_move)
         T(copied && held && !_wcsicmp(c.buffer_dir.s, path_join(c.save_dir, L"buffer").s));
         T(c.buffer_gb <= 200 && c.min_free_gb <= 50 && !c.buffer_size_own);
     }
+
+    // Another save folder picked in the setup during a move: the one the buffer comes from, or a third. The buffer ends
+    // up in the last, and nothing stays in the first pick. Put back during the count or the rename, it never moved.
+    for (i32 i = 0; i < 8; i++) {
+        const BmPhase at[] = {BM_SIZING, BM_RENAME, BM_COPY, BM_DELETE};
+        const BmPhase when = at[i / 2];
+        Config &c = g_app.config;
+        wchar_t name[16];
+        swprintf(name, COUNT(name), L"pick%d", i);
+        Path dir = path_join(root, name), first = path_join(dir, L"first");
+        Path last = i % 2 ? path_join(dir, L"third") : first;
+        Path here = path_join(first, L"buffer"), there = path_join(dir, L"there\\buffer");
+        Path end = path_join(last, L"buffer");
+        g_app.paths.local_dir = g_app.paths.config_dir = dir;
+        g_app.paths.settings = path_join(dir, L"settings.txt");
+        c.save_dir = first, c.buffer_dir = here;
+        c.buffer_by_size = true, c.buffer_size_own = false, c.buffer_gb = 1230, c.min_free_gb = 0;
+        put(bm_in(here, L"video\\run1\\v_00001.mkv"), 100);
+        put(bm_in(here, L"video\\run1\\v_00002.mkv"), 200);
+        put(bm_in(here, L"video\\holiday.mkv"), 400); // not the buffer's, so it is copied, not renamed
+        g_bm = {};
+        auto pick = [&](const Path &save) {
+            Path was = c.save_dir;
+            c.save_dir = save;
+            setup_buffer_go(was);
+        };
+        pick(path_join(dir, L"there"));
+        for (i32 k = 0; k < 3000 && bm_busy() && g_bm.phase != when; k++) Sleep(10), bm_tick();
+        T(g_bm.phase == when);
+        pick(last);
+        T(!_wcsicmp(bm_heading().s, end.s));
+        for (i32 k = 0; k < 3000 && bm_busy(); k++) Sleep(10), bm_tick();
+        T(!bm_busy() && !g_bm_next.s[0] && !path_exists(bm_state_file().s));
+        T(!_wcsicmp(c.buffer_dir.s, end.s) && !bm_has_buffer(there) && bm_has_buffer(here) == !(i % 2));
+        T(bm_size_of(bm_in(end, L"video\\run1\\v_00001.mkv").s) == 100);
+        T(bm_size_of(bm_in(end, L"video\\run1\\v_00002.mkv").s) == 200);
+        if (i == 0 || i == 2) T(c.buffer_gb == 1230);
+    }
     SetEnvironmentVariableW(L"REKODR_HOME", keep_home[0] ? keep_home : 0);
     g_app.config = keep_config, g_app.paths = keep_paths;
     g_update_trial = keep_trial;

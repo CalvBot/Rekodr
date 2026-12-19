@@ -15,6 +15,10 @@
 // buffer-move.txt in the local folder names the move while it runs. A Rekodr closed mid-copy carries on at the next
 // start; one closed after the switch deletes the old copies then. The old files stay until the switch is saved.
 //
+// Another folder picked during a move (bm_go) ends a count or a copy: the copies made go, the buffer stays where it
+// was, and from there it goes to the folder picked last, if that is another one. A move past its switch is finished
+// first.
+//
 // While an update is on trial (update_trial) no move starts by itself: going back brings back the
 // settings with the old folder, where the version before looks for the footage. Once one has begun, nothing is renamed
 // or deleted.
@@ -56,6 +60,7 @@ struct BufMove {
     i32           left;        // BM_DELETE: old files a pass couldn't delete
     char          note_dir[MAX_PATH * 3]; // the folder the note names, after it, cut in the middle to fit
 };
+static Path    g_bm_next;  // where the buffer goes once the running move has ended (bm_go), "" = nowhere
 static bool    g_bm_later; // bm_start waits for an update's trial to end (bm_tick)
 static BufMove g_bm = {BM_IDLE, {}, {}, 0, 0, -1, false, 0, 0, "", "", 0, 0};
 
@@ -769,6 +774,27 @@ static void bm_cancel()
     if (g_bm.phase == BM_COPY) InterlockedExchange(&g_bm.cancel, 1);
 }
 
+// Whether another folder than the running move's was picked during it
+static bool bm_elsewhere() { return g_bm_next.s[0] && _wcsicmp(g_bm_next.s, g_bm.to.s); }
+
+// Where the buffer is going, or is
+static Path bm_heading()
+{
+    const Config &c = g_app.config;
+    if (g_bm_next.s[0]) return g_bm_next;
+    if (bm_busy()) return g_bm.to;
+    return c.buffer_want.s[0] ? c.buffer_want : c.buffer_dir;
+}
+
+// bm_pick, also during a move: the buffer goes to `to` once that has ended (bm_tick), and a copy to another folder is
+// cancelled for it
+static void bm_go(const Path &to)
+{
+    if (!bm_busy()) return bm_pick(to);
+    g_bm_next = to;
+    if (bm_elsewhere()) bm_cancel();
+}
+
 // At the start: a move that Rekodr closed in the middle of carries on.
 // The buffer lives in the save folder (config_buffer_in), as a folder that shows. One recording into the fallback
 // folder while the setting isn't waiting for a missing drive goes there as a pick does, footage and all; one made
@@ -826,6 +852,10 @@ static void bm_tick()
     BmResult r = (BmResult)g_bm.result;
     switch ((BmPhase)g_bm.phase) {
     case BM_SIZING:
+        if (bm_elsewhere()) { // nothing has moved yet
+            g_bm.phase = BM_IDLE;
+            break;
+        }
         switch (bm_after_sizing(g_bm.same_drive, g_bm.free, g_bm.total)) {
         case BM_RENAME: bm_run(BM_RENAME, bm_rename_thread); break;
         case BM_COPY: bm_copy_begin(); break;
@@ -849,6 +879,8 @@ static void bm_tick()
             bm_hold_end();
             if (g_bm.fail[0]) {
                 str_set(g_bm.note, g_bm.fail);
+                g_bm.phase = BM_IDLE;
+            } else if (bm_elsewhere()) {
                 g_bm.phase = BM_IDLE;
             } else {
                 bm_copy_begin(); // something in it was open: copied instead, as for another drive
@@ -880,6 +912,11 @@ static void bm_tick()
         g_bm.phase = BM_IDLE;
         break;
     default: g_bm.phase = BM_IDLE; break;
+    }
+    if (!bm_busy() && g_bm_next.s[0]) {
+        Path next = g_bm_next;
+        g_bm_next = {};
+        bm_pick(next);
     }
     ui_wake(3);
 }

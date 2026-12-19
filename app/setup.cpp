@@ -525,6 +525,21 @@ static Path setup_buffer_for(const Path &from, const Path &to, const Path &buffe
     return own(to);
 }
 
+// The save folder has changed from `from`: the buffer goes along (setup_buffer_for), footage and all, also when it is
+// on its way to a folder picked before
+static void setup_buffer_go(const Path &from)
+{
+    Config &c = g_app.config;
+    Path def = config_default_buffer_dir(g_app.paths), heading = bm_heading();
+    Path buffer = setup_buffer_for(from, c.save_dir, heading, def);
+    if (!_wcsicmp(buffer.s, heading.s) && !c.buffer_want.s[0]) return;
+    if (_wcsicmp(buffer.s, def.s)) SHCreateDirectoryExW(0, buffer.s, 0);
+    char path[MAX_PATH * 3];
+    wide_to_utf8(buffer.s, path, sizeof path);
+    log_line("setup: buffer folder %s", path);
+    bm_go(buffer); // the footage moves there, as from Options
+}
+
 // The drives' grid: SETUP_DRIVE_COLS in a row at most (two at least, so one drive isn't page-wide), as many rows as
 // they need.
 static void setup_drive_grid(i32 n, i32 *cols, i32 *rows)
@@ -800,14 +815,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         SHCreateDirectoryExW(0, c.save_dir.s, 0);
         wide_to_utf8(c.save_dir.s, path, sizeof path);
         log_line("setup: save folder %s", path);
-        Path def = config_default_buffer_dir(g_app.paths);
-        Path buffer = setup_buffer_for(from, c.save_dir, c.buffer_want.s[0] ? c.buffer_want : c.buffer_dir, def);
-        if (_wcsicmp(buffer.s, c.buffer_dir.s) || c.buffer_want.s[0]) {
-            if (_wcsicmp(buffer.s, def.s)) SHCreateDirectoryExW(0, buffer.s, 0);
-            wide_to_utf8(buffer.s, path, sizeof path);
-            log_line("setup: buffer folder %s", path);
-            bm_pick(buffer); // the footage moves there, as from Options
-        }
+        setup_buffer_go(from);
         options_apply(APPLY_RECORDER | APPLY_AUDIO);
         read_frame = 0; // read the free space again
     }
