@@ -25,6 +25,12 @@ if ($built -notlike "$version*") { throw "$exe says $built, version.h says $vers
 if (-not (Select-String -Path "$PSScriptRoot\whatsnew.txt" -Pattern "^# $([regex]::Escape($version))\s*$" -Quiet)) {
     throw "whatsnew.txt has no '# $version' notes"
 }
+# The update check takes no setup over 64 MB (update.cpp UPDATE_MAX_EXE), in 0.3.1 and every version since: a larger one
+# would leave all of them without updates, and say nothing.
+$max = 64MB
+if ((Get-Item $exe).Length -gt $max) {
+    throw "$exe is $((Get-Item $exe).Length) bytes; installed copies take no update over $max, so it can't be released"
+}
 if (-not (Test-Path $Key)) { throw "no release key at $Key" }
 if (-not $Url) { $Url = "$releases/download/v$version/rekodr-setup.exe" }
 
