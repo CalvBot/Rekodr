@@ -580,16 +580,17 @@ static ShareJob *share_new_job()
 static void share_log_end(const ShareJob &j);
 
 // The length picked for the link of `j` (`hours`, below 0: none, so a link made before keeps its end) counts from now:
-// at once when the link is out, else as it's given out.
+// at once when the link is out, else as it's given out. Kept while the job runs: a link out early has its end set again
+// as its clip's upload ends, and share_end puts the picked one back.
 static void share_lasts(ShareJob &j, i32 hours)
 {
     if (hours < 0 || j.v.kind != SHARE_LINK) return;
-    j.picked = !j.v.url[0];
+    j.picked = true;
     j.hours = hours;
-    if (!j.picked) r2_link_lasts(j.v.url, hours);
+    if (j.v.url[0]) r2_link_lasts(j.v.url, hours);
 }
 
-// The link of `j` is `url`, with the length picked for it meanwhile
+// The link of `j` is `url`, with the length picked for it, if any
 static void share_url(ShareJob &j, const char *url)
 {
     str_set(j.v.url, url);

@@ -1586,9 +1586,12 @@ TEST(test_share_length_again)
     s.expires_us = end;
     T(share(-1, 0) == a.v.id && s.expires_us == end);
     T(share(72, 0) == a.v.id && !strcmp(g_held_copied, s.url) && lasts(s, 72));
+    s.expires_us = end; // its clip is up: the upload sets the end it started with (r2_upload_held)
+    share_end(a, true, s.url, "");
+    T(lasts(s, 72));
 
     // An edit's update of it under way: the Share waits on that
-    a.handed = false, a.update = a.quiet = true;
+    a.v.state = SHARE_UPLOADING, a.handed = a.picked = false, a.update = a.quiet = true;
     a.v.url[0] = 0;
     s.expires_us = end;
     T(share(96, 0) == a.v.id);
