@@ -1033,15 +1033,15 @@ static u32 g_save_name_ms = 5000; // how long a finished file's name is tried fo
 // Has Windows write all of the finished .part to its drive, so that a power cut can't leave the clip's name on a file
 // without what is in it. False with the error left for GetLastError when the drive says it couldn't. One that can't do
 // this at all (some network drives) counts as done, as does a file another program, such as a virus scanner, keeps open
-// for longer than g_save_name_ms: a finished clip isn't given up for it.
+// for longer than g_save_name_ms: a finished clip isn't given up for it. While the drive is waited for nobody can
+// delete the file: main starting meanwhile takes one the recorder still has listed for a crash's (parts_sweep).
 static bool save_to_drive(const Path &part, u32 id)
 {
     if (g_write_fail && g_write_fail(part)) return SetLastError(ERROR_DISK_FULL), false;
     u64 t = GetTickCount64();
     HANDLE h;
     for (;; Sleep(50)) {
-        h = CreateFileW(part.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
-                        0, 0);
+        h = CreateFileW(part.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
         if (h != INVALID_HANDLE_VALUE) break;
         DWORD e = GetLastError();
         if (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION) return false;
