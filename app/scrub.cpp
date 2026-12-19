@@ -175,6 +175,55 @@ static const char *scrub_token(const char *t, i32 n)
     return 0;
 }
 
+// Whether a path starts at `s` in the text `in`
+static bool scrub_path_at(const char *in, const char *s)
+{
+    return (isalpha((u8)s[0]) && s[1] == ':' && s[2] == '\\' && (s == in || !scrub_word(s[-1]))) ||
+           (s[0] == '\\' && s[1] == '\\');
+}
+
+// The end of the file extension that starts at the dot `d`, before `e`; 0 when that is none (a number's decimals)
+static const char *scrub_ext_end(const char *d, const char *e)
+{
+    const char *x = d + 1;
+    while (x < e && isalnum((u8)*x)) x++;
+    return x - d >= 3 && x - d <= 6 && isalpha((u8)d[1]) ? x : 0;
+}
+
+// The end of the path at `s`, as far as it must be cleaned: a file's name can hold ", ", " (" or a quote mark, so it
+// ends after the last extension before what surely isn't the path's (log_path_end, another path, a link). Without an
+// extension it ends where a folder's name likely does: at ", ", " (", a quote mark or ")", or at a space after a dot and
+// a few letters or digits.
+static const char *scrub_path_end(const char *s)
+{
+    const char *end = log_path_end(s);
+    for (const char *p = s + 3; p < end; p++) {
+        if (*p != '\\' && !scrub_word(*p) && scrub_path_at(s, p + 1)) end = p;
+        if (!strncmp(p, "://", 3)) {
+            while (p > s + 3 && p[-1] != ' ') p--;
+            end = p;
+        }
+    }
+    const char *last = s + 2, *file = 0; // its last part, and where a file's name ends in it
+    for (const char *p = last; p < end; p++)
+        if (*p == '\\' || *p == '/') last = p + 1;
+    for (const char *p = last; p < end; p++)
+        if (*p == '.')
+            if (const char *x = scrub_ext_end(p, end)) file = x;
+    if (file) return file;
+    const char *e = last;
+    auto after_file = [&](const char *sp) {
+        const char *x = sp;
+        while (x > s && isalnum((u8)x[-1]) && sp - x <= 5) x--;
+        return sp - x >= 2 && sp - x <= 5 && x - s > 1 && x[-1] == '.' && x[-2] != '\\' && x[-2] != '/';
+    };
+    while (e < end && *e != '\'' && *e != ')' && !(e[0] == ',' && e[1] == ' ') &&
+           !(e[0] == ' ' && (e[1] == '(' || after_file(e))))
+        e += !_strnicmp(e, "s (x86)", 7) ? 7 : 1; // Program Files (x86) goes on
+    while (e > s && e[-1] == ' ') e--;
+    return e;
+}
+
 // A path's text from s to e into put: the user's folder as <user>, a file's name as <file> with its extension, a
 // folder that is one of the player's names as <name>.
 template <typename Put> static void scrub_path(const char *s, const char *e, const ScrubKnown &k, Put put)
@@ -192,6 +241,10 @@ template <typename Put> static void scrub_path(const char *s, const char *e, con
             if (*p == '.') dot = p;
         bool file = sep == e && dot && dot > s && sep - dot >= 2 && sep - dot <= 6;
         bool program = file && (!_strnicmp(dot, ".exe", 4) || !_strnicmp(dot, ".dll", 4));
+        for (const char *p = s; program && p < dot; p++) { // "my clip.mp4 in player.exe" is no program's name
+            const char *x = *p == '.' ? scrub_ext_end(p, dot) : 0;
+            if (x && *x != '.') program = false;
+        }
         if (ul && n == ul && !_strnicmp(s, k.user, ul)) put("<user>", 6);
         else if (file && !program) {
             put("<file>", 6);
@@ -218,19 +271,8 @@ static void scrub_text(const char *in, const ScrubKnown &k, char *out, i32 cap)
             while (*s && *s != ' ' && *s != '\r' && *s != '\n' && *s != '"' && *s != '\'' && *s != ')') s++;
             continue;
         }
-        if ((isalpha((u8)s[0]) && s[1] == ':' && s[2] == '\\' && start) || (s[0] == '\\' && s[1] == '\\')) {
-            // A path, to the end of the line or what ends it: ", ", " (", a quote, ": ", or a space after a file's
-            // extension
-            const char *e = s + 2;
-            auto after_file = [&](const char *sp) {
-                const char *x = sp;
-                while (x > s && isalnum((u8)x[-1]) && sp - x <= 5) x--;
-                return sp - x >= 2 && sp - x <= 5 && x - s > 1 && x[-1] == '.' && x[-2] != '\\' && x[-2] != '/';
-            };
-            while (*e && *e != '\r' && *e != '\n' && *e != '"' && *e != '\'' && *e != ')' && *e != '|' &&
-                   !((e[0] == ',' || e[0] == ':') && e[1] == ' ') && !(e[0] == ' ' && (e[1] == '(' || after_file(e))))
-                e += !_strnicmp(e, "s (x86)", 7) ? 7 : 1; // Program Files (x86) goes on
-            while (e > s && e[-1] == ' ') e--;
+        if (scrub_path_at(in, s)) {
+            const char *e = scrub_path_end(s);
             scrub_path(s, e, k, put);
             s = e;
             continue;
@@ -256,6 +298,11 @@ static void scrub_text(const char *in, const ScrubKnown &k, char *out, i32 cap)
                 s += best;
                 continue;
             }
+        }
+        if (*s == '\'' && scrub_path_at(in, s + 1)) { // the path can hold one too
+            put(s, 1);
+            s++;
+            continue;
         }
         if (*s == '"' || *s == '\'') {
             const char *e = strchr(s + 1, *s);

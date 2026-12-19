@@ -603,10 +603,10 @@ static const char *const CRASH_DROP[] = {"library:", "r2:", "markers:", "marker:
 
 static bool crash_is_exe(const char *s, i32 n) { return n > 4 && !_strnicmp(s + n - 4, ".exe", 4); }
 
-// One log line made fit to send, into out: its time is dropped; the user's folder (profile, as UTF-8) becomes
-// %USERPROFILE%; any other path, a link or anything in quotes but an exe's name becomes <path>, <url> or <text>; a
-// run of 15 or more digits (an account ID) becomes <id>, and so does the part of an exe's name after a dash with
-// such a run in it. False for a line that isn't sent at all.
+// One log line made fit to send, into out: its time is dropped; a path in the user's folder (profile, as UTF-8)
+// becomes %USERPROFILE%, with all that may belong to it (log_path_end); any other path, so too, a link or anything in
+// quotes but an exe's name becomes <path>, <url> or <text>; a run of 15 or more digits (an account ID) becomes <id>,
+// and so does the part of an exe's name after a dash with such a run in it. False for a line that isn't sent at all.
 static bool crash_scrub_line(const char *in, const char *profile, char *out, i32 cap)
 {
     if (in[0] == '[') { // "[2026-11-20 22:45:37.574 t34340] "
@@ -627,10 +627,16 @@ static bool crash_scrub_line(const char *in, const char *profile, char *out, i32
         for (i32 i = 0; i < n && k < cap - 1; i++) out[k++] = s[i];
     };
     put(role, role_n);
+    auto path_at = [&](const char *s) {
+        return log_path_net(s) ||
+               (isalpha((u8)s[0]) && s[1] == ':' && s[2] == '\\' && (s == in || !isalnum((u8)s[-1])));
+    };
     for (const char *s = in; *s && *s != '\r' && *s != '\n';) {
-        if (pl > 2 && !_strnicmp(s, profile, pl)) {
-            put("%USERPROFILE%", 13);
-            s += pl;
+        bool home = pl > 2 && !_strnicmp(s, profile, pl);
+        if (home || path_at(s)) {
+            if (home) put("%USERPROFILE%", 13);
+            else put("<path>", 6);
+            s = log_path_end(s);
             continue;
         }
         if (!_strnicmp(s, "http://", 7) || !_strnicmp(s, "https://", 8)) {
@@ -638,18 +644,7 @@ static bool crash_scrub_line(const char *in, const char *profile, char *out, i32
             while (*s && *s != ' ' && *s != '\r' && *s != '\n' && *s != '"' && *s != '\'' && *s != ')') s++;
             continue;
         }
-        bool net = log_path_net(s);
-        if (net || (isalpha((u8)s[0]) && s[1] == ':' && s[2] == '\\' && (s == in || !isalnum((u8)s[-1])))) {
-            // A path, to the end of the line or what ends it: ", ", " (", a quote or ": "
-            const char *e = s + (net ? 2 : 3);
-            while (*e && *e != '\r' && *e != '\n' && *e != '"' && *e != '\'' && *e != ')' &&
-                   !((e[0] == ',' || e[0] == ':') && e[1] == ' ') && !(e[0] == ' ' && e[1] == '('))
-                e++;
-            put("<path>", 6);
-            s = e;
-            continue;
-        }
-        if (*s == '"' || *s == '\'') {
+        if (*s == '"' || (*s == '\'' && !path_at(s + 1))) { // a path can hold a single quote
             const char *e = strchr(s + 1, *s);
             if (e) {
                 if (crash_is_exe(s + 1, (i32)(e - s - 1))) put(s, (i32)(e - s + 1));

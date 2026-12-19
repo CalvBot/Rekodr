@@ -7859,10 +7859,23 @@ TEST(test_crash_reports)
     T(crash_scrub_line("[2026-11-20 22:45:37.574] export 12: ffmpeg.exe ended with 0", prof, out, sizeof out) &&
       !strcmp(out, "export 12: ffmpeg.exe ended with 0"));
     T(crash_scrub_line("[2026-11-20 22:45:37.574 t34340] game: C:\\Users\\Someone\\Games\\x.exe started", prof, out, sizeof out) &&
-      !strcmp(out, "game: %USERPROFILE%\\Games\\x.exe started"));
-    T(crash_scrub_line("open D:\\Clips\\My clip.mp4, failed (5)", prof, out, sizeof out) && !strcmp(out, "open <path>, failed (5)"));
-    T(crash_scrub_line("open \\\\NAS\\clips\\My clip.mp4, failed (5)", prof, out, sizeof out) &&
-      !strcmp(out, "open <path>, failed (5)"));
+      !strcmp(out, "game: %USERPROFILE%"));
+    // A path takes along all that may be part of a folder's name; only what no path can hold ends it
+    static const char *const PATHS[][2] = {
+        {"open D:\\Clips\\My clip.mp4, failed (5)", "open <path>"},
+        {"open \\\\NAS\\clips\\My clip.mp4, failed (5)", "open <path>"},
+        {"open D:\\Zebra's clips\\Old", "open <path>"},
+        {"open D:\\Clips, zebra (2019)\\My clip.mp4 and more", "open <path>"},
+        {"open 'D:\\Zebra's clips\\Old' again", "open '<path>"},
+        {"open C:\\Users\\Someone\\Zebra's clips (5)", "open %USERPROFILE%"},
+        {"open \\\\NAS\\Zebra's clips isn't there (5): tried again later", "open <path>: tried again later"},
+        {"open \"D:\\Zebra's clips\" failed (5)", "open \"<text>\" failed (5)"},
+    };
+    for (const auto &p : PATHS) {
+        bool is = crash_scrub_line(p[0], prof, out, sizeof out) && !strcmp(out, p[1]);
+        if (!is) printf("  crash_scrub_line: \"%s\" gave \"%s\"\n", p[0], out);
+        T(is);
+    }
     T(crash_scrub_line("fetch https://a.example/c?d=1 done", prof, out, sizeof out) && !strcmp(out, "fetch <url> done"));
     T(crash_scrub_line("window \"Secret title\" exe 'game.exe'", prof, out, sizeof out) && !strcmp(out, "window \"<text>\" exe 'game.exe'"));
     T(crash_scrub_line("user 76561198000000000 ok, 1080p 60 fps", prof, out, sizeof out) && !strcmp(out, "user <id> ok, 1080p 60 fps"));
@@ -8679,6 +8692,14 @@ TEST(test_charge_reports)
     T(is("r2: token Kq9vT3xLm2Pz8Rw4Yb7Nc1Hd", "r2: token <id>"));
     T(is("r2: picture C:\\Users\\Someone\\x.png not made: no ffmpeg",
          "r2: picture C:\\Users\\<user>\\<file>.png not made: no ffmpeg"));
+    // A file's name can hold what looks like a path's end
+    T(is("r2: D:\\Clips\\Zebra's cut (2), last.mp4 couldn't be read (5)",
+         "r2: D:\\Clips\\<file>.mp4 couldn't be read (5)"));
+    T(is("r2: C:\\Users\\Someone\\Old, all\\zebra (1).mkv to D:\\New\\zebra's.mkv: failed (5)",
+         "r2: C:\\Users\\<user>\\Old, all\\<file>.mkv to D:\\New\\<file>.mkv: failed (5)"));
+    T(is("r2: 'D:\\Clips\\zebra's.mp4' gone", "r2: 'D:\\Clips\\<file>.mp4' gone"));
+    T(is("r2: D:\\Clips\\zebra's.mp4 in player.exe", "r2: D:\\Clips\\<file>.exe"));
+    T(is("r2: D:\\Games\\player.exe (5)", "r2: D:\\Games\\player.exe (5)"));
     T(is("r2: the Worker on tag \"my tag\" is deleted", "r2: the Worker on tag \"<text>\" is deleted"));
     T(is("r2: the domain clips.example.com is back", "r2: the domain <name> is back"));
     T(is("r2: no billing email player@example.com", "r2: no billing email <name>"));

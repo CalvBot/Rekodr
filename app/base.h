@@ -410,6 +410,15 @@ static LogTag log_tag(const wchar_t *name_or_path)
 // Whether a path on the network, or one for Windows' own "\\?\", starts at `p`: "\\NAS\clips"
 static bool log_path_net(const char *p) { return p[0] == '\\' && p[1] == '\\' && p[2] && p[2] != '\\' && p[2] != ' '; }
 
+// Where what may belong to the path at `p` ends. A folder's name can hold a quote mark, a comma or a bracket, so only
+// what no path can hold ends it: a double quote, a |, ": " or the line's end. Words after the path count as part of it.
+static const char *log_path_end(const char *p)
+{
+    const char *e = p + 2;
+    while (*e && !strchr("\r\n\"|", *e) && !(e[0] == ':' && e[1] == ' ')) e++;
+    return e;
+}
+
 // Each path in a message not written here (FFmpeg's) becomes its file's log_tag. A path ends after the last extension
 // in the rest of the message, or with the message: a file's name can hold anything, a quote or ": " too. A dot in a
 // network path's server or share is no extension.
