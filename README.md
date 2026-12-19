@@ -46,7 +46,8 @@ Rekodr in Cloudflare's dashboard.
 | Recording | Pauses or resumes recording. The key shows REC and how much the buffer holds, or WAITING (Games only, with no game in front), PAUSED, SLOW PC, BACKUP FAILED or NO VIDEO. | |
 | Open Rekodr | Opens the window. | Screen: Clips, Timeline or Options |
 
-While Rekodr isn't running the keys show OFFLINE, and a press starts it.
+While Rekodr isn't running the keys show OFFLINE, and a press starts it. When the installed keys are older than Rekodr,
+the same place has **Update the keys**. Keys already on your deck keep their place and settings.
 
 ## Commands
 `rekodr.exe <command>` sends a command to the running Rekodr. `rekodr.exe` alone, or `rekodr.exe open`, also

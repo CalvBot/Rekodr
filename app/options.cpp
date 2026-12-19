@@ -5832,7 +5832,10 @@ static void options_integrations()
     static const char *sd_text[] = {"Not installed", "Plugged in, no app", "Keys not installed", "Not running", "Waiting",
                                     "Connected"};
     u32 sd_col = sd_st == SD_CONNECTED ? COL_OK : sd.msg_error || sd_st == SD_STOPPED ? COL_WARN : COL_DIM;
-    opt_row_begin("Stream Deck", sd.msg[0] ? sd.msg : "Keys for Save clip, Recording and Open " APP_NAME,
+    opt_row_begin("Stream Deck",
+                  sd.msg[0]       ? sd.msg
+                  : sd.plugin_old ? "These keys are older than this " APP_NAME
+                                  : "Keys for Save clip, Recording and Open " APP_NAME,
                   sw + dp(12) + bw);
     {
         f32 x = ImGui::GetCursorScreenPos().x;
@@ -5850,8 +5853,11 @@ static void options_integrations()
                 Path exe;
                 if (streamdeck_exe(&exe)) shell_open(exe.s);
             }
-        } else if (kit_button(sd_st == SD_NO_KEYS ? "Install keys##sd" : "Reinstall keys##sd", sd_st == SD_NO_KEYS ? KIT_PRIMARY : KIT_SECONDARY,
-                              ImVec2(bw, 0), sd.plugin_with_us && !sd.busy)) {
+        } else if (kit_button(sd_st == SD_NO_KEYS ? "Install keys##sd"
+                              : sd.plugin_old     ? "Update the keys##sd"
+                                                  : "Reinstall keys##sd",
+                              sd_st == SD_NO_KEYS || sd.plugin_old ? KIT_PRIMARY : KIT_SECONDARY, ImVec2(bw, 0),
+                              sd.plugin_with_us && !sd.busy)) {
             streamdeck_status(true);
         }
     }

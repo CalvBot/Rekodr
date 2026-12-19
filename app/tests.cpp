@@ -12773,6 +12773,44 @@ TEST(test_save_lanes)
     g_app.saving = keep_saving;
 }
 
+// Options offers Update the keys only for a plugin that is older than ours: not for the same one, a newer one (Rekodr
+// went back a version), none, or one whose version can't be read. Reads made-up folders, never Stream Deck's own.
+TEST(test_streamdeck_older)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {}, in, ours;
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-keys-%lu", temp, GetCurrentProcessId());
+    in = path_join(root, L"installed");
+    ours = path_join(root, L"ours");
+    SHCreateDirectoryExW(0, in.s, 0);
+    SHCreateDirectoryExW(0, ours.s, 0);
+    Path in_file = path_join(in, L"manifest.json"), our_file = path_join(ours, L"manifest.json");
+    auto put = [](const Path &file, const char *version) {
+        char text[200];
+        snprintf(text, sizeof text,
+                 "{\n  \"Name\": \"Rekodr\",\n  \"Nodejs\": { \"Version\": \"24\" },\n  \"Version\": %s\n}\n", version);
+        T(write_whole_file(file.s, text));
+    };
+    put(our_file, "\"1.1.0.0\"");
+    T(!streamdeck_older(in, ours)); // none installed
+    const struct { const char *version; bool older; } CASES[] = {
+        {"\"1.0.0.0\"", true},   {"\"0.9.0.0\"", true}, {"\"1.1.0.0\"", false}, {"\"1.2.0.0\"", false},
+        {"\"1.10.0.0\"", false}, {"\"\"", false},       {"\"new\"", false},     {"null", false}, {"{", false}};
+    for (const auto &c : CASES) {
+        put(in_file, c.version);
+        T(streamdeck_older(in, ours) == c.older);
+    }
+    put(in_file, "\"1.0.0.0\"");
+    T(write_whole_file(our_file.s, "cut off") && !streamdeck_older(in, ours));
+    DeleteFileW(our_file.s);
+    T(!streamdeck_older(in, ours));
+    DeleteFileW(in_file.s);
+    RemoveDirectoryW(in.s);
+    RemoveDirectoryW(ours.s);
+    T(RemoveDirectoryW(root.s) != 0);
+}
+
 // The pipe's "saved" lines name every kind of saved file, and none for a link's copy or a render
 TEST(test_pipe_kind_names)
 {

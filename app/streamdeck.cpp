@@ -150,6 +150,28 @@ static bool streamdeck_plugin_source(Path *out)
     return false;
 }
 
+// The version in the manifest of the plugin folder `dir`; "" when it can't be read.
+static void streamdeck_version(const Path &dir, char (&out)[32])
+{
+    out[0] = 0;
+    i64 n = 0;
+    char *text = read_file(path_join(dir, L"manifest.json").s, &n);
+    if (!text) return;
+    if (!json_path(text, n, "Version", out, sizeof out) || !isdigit((u8)out[0])) out[0] = 0;
+    free(text);
+}
+
+static i32 version_cmp(const char *a, const char *b); // ui.cpp
+
+// Whether the plugin in `installed` is an older one than the one in `ours`. Not when either version can't be read.
+static bool streamdeck_older(const Path &installed, const Path &ours)
+{
+    char a[32], b[32];
+    streamdeck_version(installed, a);
+    streamdeck_version(ours, b);
+    return a[0] && b[0] && version_cmp(a, b) < 0;
+}
+
 // The plugin as Stream Deck's own install file: `dir` zipped under its folder's name into `zip`, every file stored
 // as is. Stream Deck installs a .streamDeckPlugin when it is opened. Returns false when a file can't be read or the
 // zip written.
@@ -347,6 +369,7 @@ static bool streamdeck_install(char *msg, i32 cap)
 struct StreamDeckStatus {
     bool known; // looked at least once
     bool have, device, running, plugin_in, plugin_with_us;
+    bool plugin_old; // the installed plugin is older than the one that comes with Rekodr
     bool busy;  // Install keys is running
     bool msg_error;
     char msg[160]; // what the last Install keys said
@@ -390,14 +413,15 @@ static DWORD WINAPI streamdeck_worker(void *)
             wchar_t manifest[MAX_PATH];
             swprintf(manifest, MAX_PATH, L"%s\\manifest.json", dest.s);
             bool running = process_find(L"StreamDeck.exe") != 0, plugin_in = dest.s[0] && path_is_file(manifest);
-            bool with_us = streamdeck_plugin_source(&p);
+            bool with_us = streamdeck_plugin_source(&p), old = plugin_in && with_us && streamdeck_older(dest, p);
             AcquireSRWLockExclusive(&g_sd.lock);
             StreamDeckStatus &st = g_sd.st;
             changed = changed || !st.known || st.have != have || st.device != device || st.running != running ||
-                      st.plugin_in != plugin_in || st.plugin_with_us != with_us;
+                      st.plugin_in != plugin_in || st.plugin_with_us != with_us ||
+                      st.plugin_old != old;
             st.known = true;
             st.have = have, st.device = device, st.running = running, st.plugin_in = plugin_in;
-            st.plugin_with_us = with_us;
+            st.plugin_with_us = with_us, st.plugin_old = old;
             ReleaseSRWLockExclusive(&g_sd.lock);
         }
         if (changed) lib_wake_post();

@@ -24,6 +24,7 @@ for (const key of ["Actions", "Author", "CodePath", "Description", "Icon", "Name
     need(manifest[key] !== undefined, `manifest: no ${key}`);
 need(manifest.UUID === UUID, `manifest: UUID is ${manifest.UUID}, the folder says ${UUID}`);
 need(/^[a-z0-9.-]+$/.test(UUID), "UUID must be lowercase letters, digits, dots and dashes");
+// Raised with each release that changes the plugin: Options offers Update the keys when the installed one's is lower
 need(/^\d+\.\d+\.\d+\.\d+$/.test(manifest.Version ?? ""), "manifest: Version must be four numbers");
 need(!/plugin|stream ?deck/i.test(manifest.Name ?? ""), "manifest: the Name may not say Plugin or Stream Deck");
 need(has(manifest.CodePath ?? ""), `manifest: no CodePath file ${manifest.CodePath}`);
