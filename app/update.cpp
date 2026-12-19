@@ -472,10 +472,22 @@ static i32 g_update_kept_n;
 
 static Path update_kept_dir(const Path &local) { return path_join(local, L"before-update"); }
 
+// Copies a file over `to`, tried again until `until` (GetTickCount64) while another program holds one of them. 0, else
+// the last try's error.
+static DWORD update_copy_held(const Path &from, const Path &to, u64 until)
+{
+    for (;; Sleep(50)) {
+        if (CopyFileW(from.s, to.s, FALSE)) return 0;
+        DWORD e = GetLastError();
+        bool held = e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION || e == ERROR_ACCESS_DENIED;
+        if (!held || GetTickCount64() >= until) return e;
+    }
+}
+
 // Copies the files `pattern` names from `from` to `to`, over what is there. How many couldn't be, with a listing that
 // failed, at its start or part way, as one: no file that matches, or no such folder, isn't a failure. `full` is set when
-// one didn't fit.
-static i32 update_copy(const Path &from, const Path &to, const wchar_t *pattern, bool *full = 0)
+// one didn't fit. One another program holds is tried again until `until` (GetTickCount64).
+static i32 update_copy(const Path &from, const Path &to, const wchar_t *pattern, bool *full = 0, u64 until = 0)
 {
     if (!from.s[0]) return 0;
     WIN32_FIND_DATAW fd = {};
@@ -493,8 +505,8 @@ static i32 update_copy(const Path &from, const Path &to, const wchar_t *pattern,
         if (!entry) SHCreateDirectoryExW(0, to.s, 0);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         Path a = path_join(from, fd.cFileName), b = path_join(to, fd.cFileName);
-        if (CopyFileW(a.s, b.s, FALSE)) continue;
-        DWORD why = GetLastError();
+        DWORD why = update_copy_held(a, b, until);
+        if (!why) continue;
         if (full && (why == ERROR_DISK_FULL || why == ERROR_HANDLE_DISK_FULL)) *full = true;
         log_line("update: couldn't copy %ls to %ls (%lu)", a.s, b.s, why);
         failed++;
@@ -629,14 +641,42 @@ static bool update_aside_safe(const Path &config, const Path &kept)
     }
 }
 
-// The files update_keep copied, back where they were. False when one couldn't be.
+static const u32 UPDATE_HELD_MS = 3000; // how long a rollback tries to put held files back, in all
+
+// The files update_keep copied, back where they were. False when one couldn't be. The version before can't read this
+// one's shares.tsv and would write it anew without its links, so the copy of it waits in the local folder from before
+// the first file goes back until it is in place (r2_kept_path): this version or a newer one lists its links again.
 static bool update_kept_restore()
 {
     if (g_update_kept_n && !update_aside_safe(g_update_kept[0].from, g_update_kept[0].to))
         log_line("update: links made or notes changed since the update may be lost at the next one: couldn't set them aside");
+    Path links = {}, waits = {};
+    bool waiting = false;
+    if (g_update_kept_n) {
+        Path local = g_update_kept[0].to; // <local>\before-update\settings
+        for (i32 up = 0; up < 2; up++)
+            if (wchar_t *slash = wcsrchr(local.s, L'\\')) *slash = 0;
+        links = path_join(g_update_kept[0].to, L"shares.tsv");
+        for (i32 n = 1; n <= R2_KEPT_MAX; n++) {
+            waits = r2_kept_path(local, n);
+            if (!path_exists(waits.s)) break;
+        }
+        waiting = path_exists(links.s) && CopyFileW(links.s, waits.s, TRUE);
+    }
     i32 failed = 0;
+    u64 until = GetTickCount64() + UPDATE_HELD_MS;
     for (i32 i = 0; i < g_update_kept_n; i++)
-        failed += update_copy(g_update_kept[i].to, g_update_kept[i].from, g_update_kept[i].pattern);
+        failed += update_copy(g_update_kept[i].to, g_update_kept[i].from, g_update_kept[i].pattern, 0, until);
+    if (links.s[0] && path_exists(links.s)) {
+        Path list = path_join(g_update_kept[0].from, L"shares.tsv");
+        if (!failed || CopyFileW(links.s, list.s, FALSE)) {
+            if (waiting) DeleteFileW(waits.s);
+        } else if (waiting || MoveFileW(links.s, waits.s)) { // moved when there was no room for the copy
+            log_line("update: shares.tsv couldn't be put back: its links are listed again after the next update");
+        } else {
+            log_line("update: shares.tsv couldn't be put back, nor kept for the next update (%lu)", GetLastError());
+        }
+    }
     return !failed;
 }
 

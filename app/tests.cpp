@@ -23040,6 +23040,39 @@ TEST(test_update_links_aside)
     T(load("") && path_exists(aside.s));
     CloseHandle(held);
     T(load("cz") && !path_exists(aside.s));
+
+    // The list is held as the version before comes back. For a moment: it's put back all the same
+    put("ac");
+    T(update_keep(config, local, data));
+    put("acd");
+    auto hold = [&] { return CreateFileW(list.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0); };
+    held = hold();
+    HANDLE lets_go = CreateThread(0, 0, [](void *h) -> DWORD {
+        Sleep(500);
+        return CloseHandle((HANDLE)h);
+    }, held, 0, 0);
+    T(update_kept_restore() && r2_history_read(list, w, 8) == 2 && !path_exists(r2_kept_path(local, 1).s));
+    WaitForSingleObject(lets_go, INFINITE);
+    CloseHandle(lets_go);
+    DeleteFileW(aside.s);
+    // For good, twice: the version before writes a list of its own links alone, and every link is listed again
+    T(update_keep(config, local, data));
+    put("acd");
+    held = hold();
+    T(!update_kept_restore() && r2_history_read(r2_kept_path(local, 1), w, 8) == 2);
+    CloseHandle(held);
+    put("e");
+    T(update_keep(config, local, data));
+    put("ef");
+    held = hold();
+    T(!update_kept_restore() && r2_history_read(r2_kept_path(local, 2), w, 8) == 1);
+    CloseHandle(held);
+    put("g");
+    T(update_keep(config, local, data));
+    T(load("acdefg") && !path_exists(aside.s) && !path_exists(r2_kept_path(local, 1).s) &&
+      !path_exists(r2_kept_path(local, 2).s));
+    T(install_library_file(L"shares.tsv.kept1")); // a reset or an uninstall leaves it
+
     // A full history: what there is no room for waits
     put("z");
     T(MoveFileW(list.s, aside.s));

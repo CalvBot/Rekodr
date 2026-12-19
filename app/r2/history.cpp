@@ -151,6 +151,16 @@ static Path r2_history_file() { return path_join(g_app.paths.config_dir, L"share
 static const wchar_t R2_ASIDE[] = L"shares.tsv.aside";
 enum { R2_MAX_ASIDE = 2 * R2_MAX_SHARES };
 
+// A shares.tsv that couldn't be put back then (held by another program) waits whole in <local_dir>\shares.tsv.kept1,
+// the next one in kept2 and so on, and goes into the history the same way.
+enum { R2_KEPT_MAX = 9 };
+static Path r2_kept_path(const Path &local, i32 n)
+{
+    wchar_t name[32];
+    swprintf(name, COUNT(name), L"shares.tsv.kept%d", n);
+    return path_join(local, name);
+}
+
 struct R2List {
     R2Share *s; // malloc'd, as is unread
     i32      n;
@@ -243,6 +253,8 @@ static void r2_load_locked()
     g_r2.count = r2_history_read(r2_history_file(), g_r2.shares, R2_MAX_SHARES, &g_r2.unread);
     if (g_r2.unread) log_line("r2: shares.tsv has lines that can't be read: they stay in it as they are");
     r2_aside_merge_locked(r2_history_file(), path_join(g_app.paths.config_dir, R2_ASIDE));
+    for (i32 k = 1; k <= R2_KEPT_MAX; k++)
+        r2_aside_merge_locked(r2_history_file(), r2_kept_path(g_app.paths.local_dir, k));
     static char keys[R2_MAX_SHARES][R2_KEY_MAX];
     i32 n = r2_keys_list(r2_deleting_file(), keys, R2_MAX_SHARES);
     for (i32 k = 0; k < n; k++) {
