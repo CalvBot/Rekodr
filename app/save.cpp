@@ -2313,12 +2313,12 @@ static bool vol_touched(const EditRecord &e, i32 track)
     return e.boost[track] > 0.005f || e.boost[track] < -0.005f;
 }
 
-// Whether the edit changes what's heard.
+// Whether the edit changes what's heard: never for a file without sound.
 static bool edit_audio_touched(const EditRecord &e, const MediaInfo &m)
 {
     for (i32 t = 0; t < m.track_count && t < MEDIA_MAX_TRACKS; t++)
         if (vol_touched(e, t)) return true;
-    return vol_touched(e, EDIT_MASTER);
+    return m.track_count > 0 && vol_touched(e, EDIT_MASTER);
 }
 
 static bool edit_zoomed(const EditRecord &e)
@@ -3048,9 +3048,10 @@ static void zoom_filter(SaveWork *w, const ZoomKey *keys, i32 n, f64 fps, f64 st
     graph_add(w, ":interpolation=linear:eval=frame,");
 }
 
-// The audio of a share, or Keep's rebuilt Mix, as [a], for input cut from `start` seconds. Returns false if the
-// file has no audio.
-static bool edit_audio_graph(SaveWork *w, const EditJob &j, f64 start)
+// The audio of a share, or Keep's rebuilt Mix, as [a], for input cut from `start` seconds and `len` long. With
+// nothing heard it's silence of that length: a silence without one goes on for ever, and the export with it. Returns
+// false if the file has no audio.
+static bool edit_audio_graph(SaveWork *w, const EditJob &j, f64 start, f64 len)
 {
     const MediaInfo &m = j.info;
     if (m.track_count <= 0) return false;
@@ -3059,15 +3060,16 @@ static bool edit_audio_graph(SaveWork *w, const EditJob &j, f64 start)
         return true;
     }
     i32 first = edit_has_mix(m) ? 1 : 0, n = 0;
+    auto heard = [&](i32 t) { return !j.edit.muted[EDIT_MASTER] && !j.edit.muted[t] && !track_is_spare(m, t); };
     for (i32 t = first; t < m.track_count && t < MEDIA_MAX_TRACKS; t++) {
-        if (j.edit.muted[t] || track_is_spare(m, t)) continue;
+        if (!heard(t)) continue;
         graph_add(w, "[0:a:%d]", t);
         vol_filter(w, j.edit, t, start);
         graph_add(w, ",aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[s%d];\n", n);
         n++;
     }
-    if (!n || j.edit.muted[EDIT_MASTER]) {
-        graph_add(w, "anullsrc=r=48000:cl=stereo[a];\n");
+    if (!n) {
+        graph_add(w, "anullsrc=r=48000:cl=stereo,atrim=duration=%.4f[a];\n", len);
         return true;
     }
     for (i32 i = 0; i < n; i++) graph_add(w, "[s%d]", i);
@@ -3404,6 +3406,10 @@ static const f32 END_CARD_S = 1.5f;
 // game's sound from ticking, which the loudness raise (loudnorm, often +20 dB and more on a quiet mix) makes heard
 #define SHARE_FADE_IN "afade=t=in:d=0.015"
 
+// loudnorm's output made safe to encode: from less than 3 s of digital silence it makes samples that aren't numbers,
+// which the encoder refuses. They become silence again; any other sound goes through as it is.
+#define SHARE_NUMBERS "aeval='if(lt(abs(val(ch)),10),val(ch),0)':c=same,"
+
 // How loud Share and Link make the mix (loudnorm): integrated loudness in LUFS and the true peak in dBTP, the level
 // streaming sites and chat apps play at.
 enum { LOUD_LUFS = -14 };
@@ -3488,8 +3494,8 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
 static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to, bool video)
 {
     if (!video) {
-        graph_add(w, ";\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000," SHARE_FADE_IN "[loud]", LOUD_LUFS,
-                  LOUD_PEAK);
+        graph_add(w, ";\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000," SHARE_NUMBERS SHARE_FADE_IN "[loud]",
+                  LOUD_LUFS, LOUD_PEAK);
         return;
     }
     const char *fmt = p.vendor == VENDOR_QSV ? "nv12" : "yuv420p";
@@ -3506,7 +3512,8 @@ static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to, bool vi
                      ":fontcolor=0xd6d9de:fontsize=%d:x=(w-text_w)/2:y=(h-text_h)/2,setsar=1[card];\n"
                      "[vpic][card]concat=n=2:v=1:a=0[vout]",
                   cw, ch, p.fps > 0 ? p.fps : 60.0, card, fmt, END_CARD_FONT, END_CARD_TEXT, ch / 18 > 8 ? ch / 18 : 8);
-    graph_add(w, ";\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000," SHARE_FADE_IN "[loud]", LOUD_LUFS, LOUD_PEAK);
+    graph_add(w, ";\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000," SHARE_NUMBERS SHARE_FADE_IN "[loud]", LOUD_LUFS,
+              LOUD_PEAK);
 }
 
 // Where each stretch of the source lands in the output: an Advanced edit's main track items, else the pieces end to
@@ -3820,7 +3827,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
                           sb[i] - from, i);
             seq_join(w, tr, sa, sb, np, -2);
         }
-        bool mix = !adv && (mixed || touched) && edit_audio_graph(w, j, from);
+        bool mix = !adv && (mixed || touched) && edit_audio_graph(w, j, from, span);
         // With cuts or transitions each stream (the rebuilt mix [a], or a track as recorded) is cut into the pieces,
         // faded, and joined into [o<n>].
         if (seq && !adv) {
@@ -3867,7 +3874,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         if (loud_from) {
             i32 end = w->graph_len;
             while (end > 0 && (w->graph[end - 1] == '\n' || w->graph[end - 1] == ' ')) end--;
-            graph_add(w, "%s[%s]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000," SHARE_FADE_IN "[loud];\n",
+            graph_add(w, "%s[%s]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000," SHARE_NUMBERS SHARE_FADE_IN "[loud];\n",
                       end > 0 && w->graph[end - 1] != ';' ? ";\n" : "", loud_from, LOUD_LUFS, LOUD_PEAK);
         }
         if (j.end_card > 0) { // the card after the finished picture, as [vend]; the sound just ends before it

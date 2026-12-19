@@ -3447,6 +3447,209 @@ TEST(test_edit_run)
     RemoveDirectoryW(root.s);
 }
 
+// Stops a save that outgrows its clip, so a test of one ends: its job `id` is cancelled (its export worker with it)
+// once it has run for 30 s or its unfinished file `part` is over 20 MB.
+struct TestSaveLimit {
+    u32    id;
+    Path   part;
+    HANDLE done, thread;
+    bool   hit;
+    TestSaveLimit(u32 job, const Path &file) : id(job), part(file), hit(false)
+    {
+        done = CreateEventW(0, TRUE, FALSE, 0);
+        thread = CreateThread(0, 0, watch, this, 0, 0);
+    }
+    ~TestSaveLimit()
+    {
+        SetEvent(done);
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+        CloseHandle(done);
+        cancel(0);
+    }
+    static void cancel(u32 job)
+    {
+        AcquireSRWLockExclusive(&g_save_q.lock);
+        g_save_q.cancel_id = job;
+        ReleaseSRWLockExclusive(&g_save_q.lock);
+    }
+    static DWORD WINAPI watch(void *arg)
+    {
+        TestSaveLimit *l = (TestSaveLimit *)arg;
+        for (u64 end = GetTickCount64() + 30000; WaitForSingleObject(l->done, 50) == WAIT_TIMEOUT;) {
+            LARGE_INTEGER size = {};
+            HANDLE f = CreateFileW(l->part.s, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                                   OPEN_EXISTING, 0, 0);
+            if (f != INVALID_HANDLE_VALUE) GetFileSizeEx(f, &size), CloseHandle(f);
+            if (GetTickCount64() < end && size.QuadPart < 20 << 20) continue;
+            l->hit = true;
+            cancel(l->id);
+            break;
+        }
+        return 0;
+    }
+};
+
+// How long the file's sound streams are, in seconds: the shortest and the longest. Returns how many there are, or -1.
+static i32 test_sound_lengths(const Path &file, f64 *shortest, f64 *longest)
+{
+    char p8[MAX_PATH * 3];
+    wide_to_utf8(file.s, p8, sizeof p8);
+    *shortest = 1e9, *longest = 0;
+    AVFormatContext *f = 0;
+    if (avformat_open_input(&f, p8, 0, 0) < 0) return -1;
+    i32 n = 0;
+    if (avformat_find_stream_info(f, 0) < 0) n = -1;
+    for (u32 i = 0; n >= 0 && i < f->nb_streams; i++) {
+        const AVStream *s = f->streams[i];
+        if (s->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+        f64 d = s->duration == AV_NOPTS_VALUE ? 0 : s->duration * av_q2d(s->time_base);
+        *shortest = ImMin(*shortest, d), *longest = ImMax(*longest, d);
+        n++;
+    }
+    avformat_close_input(&f);
+    return n;
+}
+
+// An edit with nothing to hear ends with its picture: every kind of export of a clip with its tracks or its whole mix
+// muted, whole, trimmed, cut, zoomed and coloured, and Advanced; and of a clip without sound.
+TEST(test_edit_run_muted)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-edit-muted-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    Path clips[] = {path_join(root, L"one.mp4"), path_join(root, L"two.mp4"), path_join(root, L"none.mp4"),
+                    path_join(root, L"quiet.mp4")};
+    static MediaInfo info[COUNT(clips)];
+    static MediaJob j;
+    static const i32 tracks[] = {1, 3, 0, 1};
+    for (i32 c = 0; c < COUNT(clips); c++) { // with one track of sound, a Mix and two tracks, none, and a silent one
+        static const char *const graphs[] = {
+            "[0:v]format=yuv420p[v];[1:a]aformat=channel_layouts=stereo[a0]",
+            "[0:v]format=yuv420p[v];[1:a]aformat=channel_layouts=stereo,asplit=3[a0][a1][a2]",
+            "[0:v]format=yuv420p[v]", "[0:v]format=yuv420p[v];[1:a]volume=0,aformat=channel_layouts=stereo[a0]"};
+        static const char *const labels[] = {"a0", "a1", "a2"}, *const titles[] = {"Mix", "Game", "Mic"};
+        media_job_reset(&j);
+        str_set(media_add_input(&j, Path{L"testsrc2=size=320x180:rate=30:duration=4"}, false)->format, "lavfi");
+        if (tracks[c])
+            str_set(media_add_input(&j, Path{L"sine=frequency=440:sample_rate=48000:duration=4"}, false)->format, "lavfi");
+        j.graph = graphs[c];
+        MediaOut *v = media_add_output(&j, "v", false);
+        str_set(v->encoder, "libx264");
+        str_set(v->opts, "preset=ultrafast g=30");
+        v->is_default = true;
+        for (i32 t = 0; t < tracks[c]; t++) {
+            MediaOut *o = media_add_output(&j, labels[t], false);
+            str_set(o->encoder, "aac");
+            str_set(o->opts, "b=96k");
+            if (c == 1) str_set(o->title, titles[t]);
+            o->is_default = t == 0;
+        }
+        j.out_path = clips[c];
+        str_set(j.out_format, "mp4");
+        T(export_media(&j, 0) == 0);
+        char tagged[256];
+        T(lib_probe(clips[c], &info[c], tagged, sizeof tagged) && info[c].track_count == tracks[c]);
+    }
+
+    enum { WHOLE, TRIM, CUTS, LOOK, ADVANCED, ADVANCED_TRIM, NOT_MUTED }; // NOT_MUTED: trimmed, nothing muted
+    static const struct {
+        const wchar_t *name;
+        SaveKind kind;
+        i32  clip;
+        bool master; // the whole mix muted, else every track
+        i32  edit;
+        i32  sounds; // the sound streams made
+        f64  len;
+    } cases[] = {
+        {L"keep", SAVE_KEEP, 0, false, WHOLE, 2, 4},
+        {L"keep-mix", SAVE_KEEP, 1, true, WHOLE, 3, 4},
+        {L"keep-tracks", SAVE_KEEP, 1, false, WHOLE, 3, 4},
+        {L"keep-trim", SAVE_KEEP, 0, false, TRIM, 2, 2},
+        {L"keep-cuts", SAVE_KEEP, 1, false, CUTS, 3, 2},
+        {L"keep-look", SAVE_KEEP, 0, true, LOOK, 2, 4},
+        {L"keep-adv", SAVE_KEEP, 1, false, ADVANCED, 3, 4},
+        {L"render", SAVE_RENDER, 0, false, WHOLE, 2, 4},
+        {L"share", SAVE_SHARE, 0, false, WHOLE, 1, 4}, // Keep small is made so too
+        {L"share-trim", SAVE_SHARE, 1, true, TRIM, 1, 2},
+        {L"share-cuts", SAVE_SHARE, 1, false, CUTS, 1, 2},
+        {L"share-look", SAVE_SHARE, 1, false, LOOK, 1, 4},
+        {L"share-adv", SAVE_SHARE, 1, false, ADVANCED, 1, 4},
+        {L"share-adv-trim", SAVE_SHARE, 1, false, ADVANCED_TRIM, 1, 2},
+        {L"share-quiet", SAVE_SHARE, 3, false, NOT_MUTED, 1, 2},
+        {L"link-quiet", SAVE_LINK, 3, false, NOT_MUTED, 1, 2},
+        {L"link", SAVE_LINK, 0, false, WHOLE, 1, 4},
+        {L"link-trim", SAVE_LINK, 1, false, TRIM, 1, 2},
+        {L"none-keep", SAVE_KEEP, 2, true, WHOLE, 0, 4},
+        {L"none-share", SAVE_SHARE, 2, true, TRIM, 0, 2},
+    };
+    SaveWork *w = &g_save_work;
+    w->cfg = {};
+    w->cfg.work_dir = root;
+    w->cfg.save_dir = path_join(root, L"none");
+    w->cfg.vendor = VENDOR_CPU;
+    static SaveRequest req;
+    Path out_dir = path_join(root, L"out");
+    for (i32 i = 0; i < COUNT(cases); i++) {
+        auto &c = cases[i];
+        req = {};
+        req.id = 930 + i;
+        req.kind = c.kind;
+        EditJob &e = req.edit;
+        e.src = clips[c.clip];
+        e.out_dir = out_dir;
+        e.info = info[c.clip];
+        wide_to_utf8(c.name, e.stem, sizeof e.stem);
+        if (c.kind == SAVE_SHARE) e.aim_bytes = 400000, e.limit_bytes = 500000;
+        if (c.edit == TRIM || c.edit == ADVANCED_TRIM || c.edit == NOT_MUTED)
+            e.edit.pieces[0] = {1, 3, 0, 0}, e.edit.piece_count = 1;
+        if (c.edit == CUTS) e.edit.pieces[0] = {0, 1, 0, 0}, e.edit.pieces[1] = {2, 3, 0, 0}, e.edit.piece_count = 2;
+        if (c.edit == LOOK) {
+            e.edit.keys[0] = {1, 2, 0.5, 0.5}, e.edit.key_count = 1;
+            e.edit.color[COLOR_SATURATION][0] = {1, 1.5f}, e.edit.color_count[COLOR_SATURATION] = 1;
+        }
+        if (c.master) e.edit.muted[EDIT_MASTER] = true;
+        else for (i32 t = 0; t < MEDIA_MAX_TRACKS && c.edit != NOT_MUTED; t++) e.edit.muted[t] = true;
+        if (c.edit == ADVANCED || c.edit == ADVANCED_TRIM) edit_to_advanced(&e.edit, e.info);
+        w->req = req;
+        wchar_t file[64];
+        swprintf(file, COUNT(file), L"%s.mp4", c.name);
+        Path made = path_join(out_dir, file), part = {};
+        swprintf(part.s, MAX_PATH, L"%s.part", made.s);
+        char out[512] = "";
+        i64 r;
+        bool hit;
+        {
+            TestSaveLimit limit(req.id, part);
+            r = edit_run(w, out, sizeof out);
+            hit = limit.hit;
+        }
+        T(r == SAVE_EV_DONE && !hit);
+        if (hit) {
+            printf("  %ls: still going after 30 s or 20 MB, so it was stopped; the rest are skipped\n", c.name);
+            break;
+        }
+        if (r != SAVE_EV_DONE) {
+            printf("  %ls: %s\n", c.name, out);
+            continue;
+        }
+        static MediaProbe p;
+        char err[512];
+        f64 lo, hi;
+        i32 n = test_sound_lengths(made, &lo, &hi);
+        bool ok = export_probe(made, &p, err, sizeof err) && fabs(p.duration - c.len) < 0.15 && n == c.sounds &&
+                  (!n || (lo > c.len - 0.1 && hi < c.len + 0.1));
+        T(ok);
+        if (!ok) printf("  %ls: %.3f s with %d sound streams, %.3f to %.3f s\n", c.name, p.duration, n, lo, hi);
+        DeleteFileW(made.s);
+    }
+    RemoveDirectoryW(out_dir.s);
+    for (const Path &c : clips) DeleteFileW(c.s);
+    RemoveDirectoryW(root.s);
+}
+
 // The save lane and the share lane at the same time, each keeping its own clip: every copy has its own clip's genre,
 // comment and chapter, whatever the other lane is making.
 static DWORD WINAPI test_lane_run(void *arg)
