@@ -7265,6 +7265,20 @@ TEST(test_backup_unread_folders)
     g_read_fail = 0;
     T(b.run() == BACKUP_DONE && g_backup.used[BK_CLIP] == 7 && !g_backup.others); // still known as ours
 
+    // The backup folder goes away while it's listed, and comes back: its copies are still known
+    static Path to, away;
+    to = b.to;
+    away = path_join(b.root, L"away");
+    g_read_fail = [](const wchar_t *p, i32) -> DWORD {
+        if (!_wcsicmp(p, years.s)) MoveFileW(to.s, away.s);
+        return 0;
+    };
+    T(b.run() == BACKUP_FAILED && strstr(g_backup.error, "went away") && !path_exists(b.to.s));
+    g_read_fail = 0;
+    T(MoveFileW(away.s, b.to.s) != 0);
+    b.put(b.from, L"Clips\\2026\\a.mp4", "edited", 600);
+    T(b.run() == BACKUP_DONE && g_backup.done == 1 && !g_backup.blocked && g_backup.used[BK_CLIP] == 9 && !g_backup.others);
+
     // A drive under another letter keeps its list; another share, folder or drive has its own
     BackupFolder f = {}, t = {};
     f.volume = t.volume = 1;

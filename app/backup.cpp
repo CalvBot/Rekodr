@@ -313,7 +313,6 @@ static void backup_list(BackupList *l, i64 now)
         swprintf(rel, COUNT(rel), L"Sessions\\%d", years[i]);
         backup_list_dir(l, rel, BK_SESSION, g_backup.sessions, now);
     }
-    if (!backup_dir_exists(g_backup.to.s)) l->short_bk = true; // it went meanwhile: its copies aren't gone
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -764,6 +763,13 @@ static void backup_run(bool measure)
     i64 now = backup_now_100ns();
     BackupList l = {};
     backup_list(&l, now);
+    // It went meanwhile: its copies aren't gone, so the list stays
+    if ((listed || !measure) && !backup_dir_exists(g_backup.to.s)) {
+        if (!measure) backup_fail(0, "the backup folder went away");
+        free(l.f);
+        free(own.e);
+        return;
+    }
     backup_own(&l, &own, listed > 0, now);
     u64 used[BK_KINDS], held = 0, others, left;
     backup_count(l, used, &others);
