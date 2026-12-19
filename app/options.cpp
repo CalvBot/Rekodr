@@ -5276,7 +5276,7 @@ static void options_sharing()
     }
 
     // Share raw file's own switch, apart from game detection: the service only introduces the two PCs
-    if (opt_row_toggle("Share raw file", "Sends " APP_NAME "'s service only a link code and the PIN check, and once the PIN is right both PCs' connection details. The clip goes PC to PC",
+    if (opt_row_toggle("Share raw file", "Sends " APP_NAME "'s service the file's name and size and a PIN check, and once the PIN is right both PCs' connection details. The clip goes PC to PC",
                        "##rawshare", &c.raw_share)) {
         log_line("options: share raw file %s", c.raw_share ? "on" : "off");
         options_apply(0);
