@@ -472,26 +472,38 @@ static i32 g_update_kept_n;
 
 static Path update_kept_dir(const Path &local) { return path_join(local, L"before-update"); }
 
-// Copies the files `pattern` names from `from` to `to`, over what is there. How many couldn't be; `full` is set when
+// Copies the files `pattern` names from `from` to `to`, over what is there. How many couldn't be, with a listing that
+// failed, at its start or part way, as one: no file that matches, or no such folder, isn't a failure. `full` is set when
 // one didn't fit.
 static i32 update_copy(const Path &from, const Path &to, const wchar_t *pattern, bool *full = 0)
 {
+    if (!from.s[0]) return 0;
     WIN32_FIND_DATAW fd = {};
-    HANDLE h = from.s[0] ? FindFirstFileW(path_join(from, pattern).s, &fd) : INVALID_HANDLE_VALUE;
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    SHCreateDirectoryExW(0, to.s, 0);
+    HANDLE h = INVALID_HANDLE_VALUE;
     i32 failed = 0;
-    do {
+    DWORD e = 0; // the listing's
+    for (i32 entry = 0;; entry++) {
+        e = g_read_fail ? g_read_fail(from.s, entry) : 0;
+        if (e) break;
+        if (!entry) h = FindFirstFileW(path_join(from, pattern).s, &fd);
+        if (entry ? !FindNextFileW(h, &fd) : h == INVALID_HANDLE_VALUE) {
+            e = GetLastError();
+            break;
+        }
+        if (!entry) SHCreateDirectoryExW(0, to.s, 0);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         Path a = path_join(from, fd.cFileName), b = path_join(to, fd.cFileName);
         if (CopyFileW(a.s, b.s, FALSE)) continue;
-        DWORD e = GetLastError();
-        if (full && (e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL)) *full = true;
-        log_line("update: couldn't copy %ls to %ls (%lu)", a.s, b.s, e);
+        DWORD why = GetLastError();
+        if (full && (why == ERROR_DISK_FULL || why == ERROR_HANDLE_DISK_FULL)) *full = true;
+        log_line("update: couldn't copy %ls to %ls (%lu)", a.s, b.s, why);
         failed++;
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    return failed;
+    }
+    bool none = h == INVALID_HANDLE_VALUE && (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND);
+    if (h != INVALID_HANDLE_VALUE) FindClose(h);
+    if (none || e == ERROR_NO_MORE_FILES) return failed;
+    log_line("update: couldn't list %ls in %ls (%lu)", pattern, from.s, e);
+    return failed + 1;
 }
 
 // What is kept and where; `data` is the save folder's Data
@@ -511,13 +523,20 @@ static void update_kept_set(const Path &config, const Path &local, const Path &d
 }
 
 // Copies what an update changes. False when a file couldn't be copied, with `full` set when that's for want of space.
+// A Data folder that can't be reached at all (its drive is off) is left out: an update needn't wait for it.
 static bool update_keep(const Path &config, const Path &local, const Path &data, bool *full = 0)
 {
     Path kept = update_kept_dir(local);
     install_delete_now(kept.s); // an earlier update's
     update_kept_set(config, local, data);
     i32 failed = 0;
-    for (const UpdateKept &k : g_update_kept) failed += update_copy(k.from, k.to, k.pattern, full);
+    for (const UpdateKept &k : g_update_kept) {
+        if (k.from.s[0] && !wcscmp(k.from.s, data.s) && GetFileAttributesW(data.s) == INVALID_FILE_ATTRIBUTES) {
+            log_line("update: %ls isn't there (%lu): no edits are copied from it", data.s, GetLastError());
+            continue;
+        }
+        failed += update_copy(k.from, k.to, k.pattern, full);
+    }
     if (!failed) return true;
     g_update_kept_n = 0;
     install_delete_now(kept.s);

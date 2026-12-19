@@ -22636,6 +22636,21 @@ TEST(test_update_goes_back)
     T(WaitForSingleObject(slow, 30000) == WAIT_OBJECT_0 && GetExitCodeThread(slow, &was_ok) && was_ok);
     CloseHandle(slow), CloseHandle(in);
 
+    // A folder that can't be listed, at its start or part way: the update doesn't go on, and a rollback says that not
+    // everything is back, so what was kept stays. No file that matches, or no such folder, is fine.
+    g_read_fail = read_fail_one;
+    for (i32 entry = 0; entry < 2; entry++) {
+        t_fail_entry = entry;
+        t_fail_path = config, t_fail_times = 1;
+        T(!update_keep(config, local, data) && !t_fail_times && !path_exists(kept.s));
+        T(update_keep(config, local, path_join(dir, L"none")));
+        put_file(shares, "new form");
+        t_fail_path = path_join(kept, L"settings"), t_fail_times = 1;
+        T(!update_kept_restore() && !t_fail_times);
+        T(update_kept_restore() && file_is(shares, "late", 4));
+    }
+    g_read_fail = 0;
+
     // A list that can't be copied: nothing is kept, so the update doesn't go on
     HANDLE held = CreateFileW(shares.s, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
     T(!update_keep(config, local, data) && !path_exists(kept.s) && !g_update_kept_n);
