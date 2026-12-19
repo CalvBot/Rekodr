@@ -7069,6 +7069,9 @@ TEST(test_crash_reports)
     const char *prof = "C:\\Users\\Someone";
     T(!crash_scrub_line("[2026-11-20 22:45:37.574 t34340] library: renamed \"my clip\"", prof, out, sizeof out));
     T(!crash_scrub_line("share: link for x", prof, out, sizeof out));
+    T(!crash_scrub_line("links: rekodr/Ab3dEfGh1jKlMnOp/clip.mp4 gets its clip's new version", prof, out, sizeof out));
+    T(!crash_scrub_line("[2026-11-20 22:45:37.574] main link rekodr/Ab3dEfGh1jKlMnOp/clip.mp4: cut off before its "
+                        "clip went up", prof, out, sizeof out));
     T(!crash_scrub_line("[2026-11-20 22:45:37.574] record library: x", prof, out, sizeof out));
     T(crash_scrub_line("[2026-11-20 22:45:37.574] export 12: ffmpeg.exe ended with 0", prof, out, sizeof out) &&
       !strcmp(out, "export 12: ffmpeg.exe ended with 0"));
@@ -7877,6 +7880,10 @@ TEST(test_charge_reports)
          "r2: <name> deleted: its share was cancelled"));
     T(is("r2: removed rekodr/Zz9YyXx8WwVv7Uu6/clip.mp4 for room", "r2: removed <name> for room"));
     T(is("r2: link Zz9YyXx8WwVv7Uu6 and QwErTyUiOpAsDfGh", "r2: link <id> and <id>"));
+    T(is("links: rekodr/Zz9YyXx8WwVv7Uu6/clip.mp4 gets its clip's new version",
+         "links: <name> gets its clip's new version"));
+    T(is("link rekodr/Zz9YyXx8WwVv7Uu6/clip.mp4: cut off before its clip went up",
+         "link <name>: cut off before its clip went up"));
     T(is("share 3: made Best Clutch Ever.mp4 (it went out early)", "share 3: made <name> (it went out early)"));
     T(is("share: too big: Best Clutch Ever", "share: too big: <name>"));
     T(is("share: too big: best clutch ever.", "share: too big: <name>."));

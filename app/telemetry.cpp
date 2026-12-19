@@ -599,7 +599,7 @@ static CrashSend g_crash;
 // Log lines from the parts that write the names of clips, folders, links and players, or what the player typed.
 // A report leaves them out.
 static const char *const CRASH_DROP[] = {"library:", "r2:", "markers:", "marker:", "share", "toast:", "achievements:",
-                                         "event ", "imgui:", "feedback", "eftkills", "rust:"};
+                                         "event ", "imgui:", "feedback", "eftkills", "rust:", "link"};
 
 static bool crash_is_exe(const char *s, i32 n) { return n > 4 && !_strnicmp(s + n - 4, ".exe", 4); }
 
