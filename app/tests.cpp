@@ -12419,6 +12419,61 @@ TEST(test_sysinfo)
     g_sysinfo.gpus[0] = 0;
 }
 
+// Locked, or another account on screen: the notices turn the mics, the webcam and the apps' sound off and on. Windows'
+// answer sets it at the start and without notices, and later only ends it; no answer never turns it off.
+TEST(test_away)
+{
+    const LONG lock = WTS_SESSIONSTATE_LOCK, open = WTS_SESSIONSTATE_UNLOCK, unknown = (LONG)WTS_SESSIONSTATE_UNKNOWN;
+    AwayState a = {};
+    auto off = [&] { return a.locked || a.gone; };
+    T(away_notice(&a, WTS_SESSION_LOCK, 1000) && a.locked && !a.gone);
+    T(away_notice(&a, WTS_SESSION_UNLOCK, 2000) && !off());
+    // Switch user, as Windows tells it: locked, off the screen, back on it, unlocked
+    const WPARAM there[] = {WTS_SESSION_LOCK, WTS_CONSOLE_DISCONNECT, WTS_CONSOLE_CONNECT};
+    for (WPARAM w : there) T(away_notice(&a, w, 3000) && off());
+    T(away_notice(&a, WTS_SESSION_UNLOCK, 4000) && !off());
+    // Taken over by remote desktop, and back
+    T(away_notice(&a, WTS_CONSOLE_DISCONNECT, 5000) && off() && away_notice(&a, WTS_REMOTE_CONNECT, 5001) && !off());
+    T(away_notice(&a, WTS_REMOTE_DISCONNECT, 6000) && off() && away_notice(&a, WTS_CONSOLE_CONNECT, 6001) && !off());
+    T(!away_notice(&a, WTS_SESSION_REMOTE_CONTROL, 7000) && !off() && a.told_ms == 6001);
+
+    // With notices, the answer never turns it off, and ends it only once the last notice is old enough
+    away_answer(&a, true, WTSDisconnected, lock, false, 100000);
+    T(!off());
+    away_notice(&a, WTS_SESSION_LOCK, 100000);
+    away_answer(&a, true, WTSActive, open, false, 100000 + AWAY_SETTLE_MS - 1);
+    T(off());
+    away_answer(&a, true, WTSActive, lock, false, 100000 + AWAY_SETTLE_MS);
+    T(off());
+    away_answer(&a, true, WTSActive, unknown, false, 100000 + AWAY_SETTLE_MS);
+    T(off());
+    away_answer(&a, false, WTSActive, open, false, 100000 + AWAY_SETTLE_MS);
+    T(off());
+    away_answer(&a, true, WTSActive, open, false, 100000 + AWAY_SETTLE_MS);
+    T(!off());
+
+    // At the start, and without notices, it says both ways
+    away_answer(&a, true, WTSActive, lock, true, 0);
+    T(a.locked && !a.gone);
+    away_answer(&a, true, WTSDisconnected, unknown, true, 0);
+    T(!a.locked && a.gone);
+    away_answer(&a, false, WTSDisconnected, lock, true, 0);
+    T(!off());
+    away_answer(&a, true, WTSActive, unknown, true, 0);
+    T(!off());
+
+    // The recorder's window, and what the sound's and the webcam's threads look at
+    AudioWorker mic = {}, app = {};
+    mic.kind = AUDIO_MIC, app.kind = AUDIO_APP;
+    g_away = {};
+    T(!away_mics() && !away_apps() && !worker_away(&mic) && !worker_away(&app));
+    rr_power_proc(0, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 0);
+    T(away_mics() && away_apps() == AWAY_STOPS_APPS && worker_away(&mic) && worker_away(&app) == AWAY_STOPS_APPS);
+    rr_power_proc(0, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, 0);
+    T(!away_mics() && !away_apps() && !worker_away(&mic) && !worker_away(&app));
+    g_away = {};
+}
+
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
 // apps, lookups, markers or log lines naming an app, and that holds afterwards for moments in the off stretch. Games
 // only, with no game in front, records nothing.

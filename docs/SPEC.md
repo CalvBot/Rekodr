@@ -238,6 +238,8 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   - A save decodes a stream's segments as one, skipping nothing at the joins, and places its sound by sample count.
   - A stream starts when an app plays sound and ends 30 s after it goes quiet or exits.
   - Excluded apps and Rekodr's own playback are never recorded.
+  - While the PC is locked, or another account is on screen, the mics, the apps' sound and the webcam aren't recorded,
+    and the mic and camera are let go. They start again by themselves after it.
 - **Which game:** every 2 s, the game being played is the game whose window is in front. Failing that, it's the last
   one played if it's still running, then any running game, then the desktop. Changes are logged to
   `buffer\activity.tsv` while recording is on. This log drives file names, tags, sessions and per-game bitrate.

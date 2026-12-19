@@ -94,6 +94,71 @@ static void keep_set(KeepWhy why, bool set)
     recorder_wake();
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Nobody of this account at the PC: it's locked, or another account is on screen. The mics and the webcam are let go
+// then, and the apps' sound too (AWAY_STOPS_APPS), as the screen can't be recorded either. Windows' "do you want to
+// allow" window is neither. The recorder hears of it from Windows (record.cpp, rr_away_hear) and starts them again
+// after it. What can't be found out counts as at the PC.
+
+static const bool AWAY_STOPS_APPS = true; // false: the apps' sound is recorded all the same
+static const u64 AWAY_SETTLE_MS = 10000;  // after a notice, how long until Windows' answer can end it
+
+struct AwayState {
+    bool locked;  // the session is locked
+    bool gone;    // the session isn't on a screen, here or remotely
+    u64  told_ms; // the last notice
+};
+static AwayState g_away; // the recorder's main thread
+static volatile LONG g_away_off; // locked or gone
+
+static bool away_mics() { return InterlockedCompareExchange(&g_away_off, 0, 0) != 0; } // and the webcam
+static bool away_apps() { return AWAY_STOPS_APPS && away_mics(); }
+
+// A WM_WTSSESSION_CHANGE notice. False for one that says nothing about this.
+static bool away_notice(AwayState *a, WPARAM what, u64 now)
+{
+    switch (what) {
+    case WTS_SESSION_LOCK: a->locked = true; break;
+    case WTS_SESSION_UNLOCK: a->locked = false; break;
+    case WTS_CONSOLE_DISCONNECT: case WTS_REMOTE_DISCONNECT: a->gone = true; break;
+    case WTS_CONSOLE_CONNECT: case WTS_REMOTE_CONNECT: a->gone = false; break;
+    default: return false;
+    }
+    a->told_ms = now;
+    return true;
+}
+
+// Windows' own answer (away_ask). `set`: it says both ways, as at the start and while no notices come. Otherwise the
+// notices do, and the answer only ends what a lost notice would leave on for good. No answer (`told` false) says
+// nothing, but never keeps it off without notices.
+static void away_answer(AwayState *a, bool told, i32 state, LONG flags, bool set, u64 now)
+{
+    if (set) {
+        a->locked = told && flags == WTS_SESSIONSTATE_LOCK;
+        a->gone = told && state == WTSDisconnected;
+    } else if (told && now - a->told_ms >= AWAY_SETTLE_MS) {
+        if (flags == WTS_SESSIONSTATE_UNLOCK) a->locked = false;
+        if (state != WTSDisconnected) a->gone = false;
+    }
+}
+
+// This session's state and lock flags. False when Windows doesn't say.
+static bool away_ask(i32 *state, LONG *flags)
+{
+    WTSINFOEXW *info = 0;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, (LPWSTR *)&info,
+                                     &bytes) || !info)
+        return false;
+    bool ok = bytes >= sizeof *info && info->Level == 1;
+    if (ok) {
+        *state = info->Data.WTSInfoExLevel1.SessionState;
+        *flags = info->Data.WTSInfoExLevel1.SessionFlags;
+    }
+    WTSFreeMemory(info);
+    return ok;
+}
+
 // A log line that names an app, a window or a game: only while recording is on.
 static void log_named(const char *fmt, ...)
 {

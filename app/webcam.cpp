@@ -4,7 +4,8 @@
 // FFmpeg's libraries read the camera through DirectShow (libavdevice's dshow) in this process. One filter graph
 // splits the camera's frames: while recording, one branch goes through an H.264 encoder into 2 s segments in the
 // video's format; the other is the small picture. For the Options picture alone only the picture branch runs. The
-// camera is open only while one of the two is wanted, and recording follows the screen's recording switch.
+// camera is open only while one of the two is wanted, and recording follows the screen's recording switch. It's closed
+// while the PC is locked or another account is on screen (keep.cpp, away_mics).
 //
 // On-disk format, as recorder.cpp's video (the pruner and buffer_read_cam read it the same way):
 //   <buffer>\cam\<run>\v_00000.mkv ...   list.csv, anchor.txt (now_us() as frame 0 leaves the graph), size.txt
@@ -456,6 +457,7 @@ static DWORD WINAPI cam_thread(void *)
         cam_unlock();
         u64 now = GetTickCount64();
         bool preview = now - (u64)g_cam->preview_tick < 1500;
+        if (away_mics()) w.record = preview = false; // nobody of this account at the PC (keep.cpp): the camera closes
         if (InterlockedExchange(&g_cam->list_now, 0) || ((w.record || preview) && !w.device[0] && !known)) cam_list();
         char dev[CAM_NAME];
         cam_lock();
@@ -537,6 +539,12 @@ static void cam_worker_start()
     if (!cam_attach(true) || g_camh.thread) return;
     g_camh.stop = CreateEventW(0, TRUE, FALSE, 0);
     g_camh.thread = thread_start(cam_thread, 0);
+}
+
+// The worker looks now, not within a quarter of a second
+static void cam_worker_wake()
+{
+    if (g_camh.thread) SetEvent(g_camh.wake);
 }
 
 static void cam_worker_stop()

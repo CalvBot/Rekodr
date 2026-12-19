@@ -832,6 +832,44 @@ static void rr_marker(const Event &e)
     markers_add_late(e.a, (u8)e.b, note, tab);
 }
 
+// Nobody of this account at the PC (keep.cpp): what it changes is said in the log and looked at by the sound's and the
+// webcam's threads at once.
+static void rr_away_apply()
+{
+    LONG off = g_away.locked || g_away.gone;
+    if (InterlockedExchange(&g_away_off, off) == off) return;
+    if (off)
+        log_line("recorder: %s: no mic, webcam%s until that ends",
+                 g_away.gone ? "this account isn't on screen" : "the PC is locked",
+                 AWAY_STOPS_APPS ? " or apps' sound" : "");
+    else
+        log_line("recorder: this account is at the PC again: mic, webcam and apps' sound as set");
+    audio_wake();
+    cam_worker_wake();
+}
+
+static HWND g_away_hwnd;  // the window that hears the notices, 0 while there is none
+static bool g_away_heard; // and they come
+
+// Once a second, and first as the recorder starts. Windows is only asked while there is something to find out: no
+// notices yet (its service can start after Rekodr), or an account that is away. A test copy doesn't look: it records
+// no mic and no webcam, and its tests run on a locked PC too.
+static void rr_away_tick(bool first)
+{
+    if (is_test_copy()) return;
+    bool set = first || !g_away_heard;
+    if (!g_away_heard && g_away_hwnd)
+        g_away_heard = WTSRegisterSessionNotification(g_away_hwnd, NOTIFY_FOR_THIS_SESSION) != 0;
+    if (first && !g_away_heard)
+        log_line("recorder: Windows doesn't tell of locking yet (%lu): asked each second", GetLastError());
+    if (!set && !away_mics()) return;
+    i32 state = WTSActive;
+    LONG flags = (LONG)WTS_SESSIONSTATE_UNKNOWN;
+    bool told = away_ask(&state, &flags);
+    away_answer(&g_away, told, state, flags, set, GetTickCount64());
+    rr_away_apply();
+}
+
 // Once a second: the Front window's line, seen.txt, the plugins, an unread markers.tsv, settings that couldn't be read,
 // and hotkeys another program has
 static void rr_tick()
@@ -841,6 +879,7 @@ static void rr_tick()
     if (ms - last < 1000) return;
     last = ms;
     if (g_rr.reread) rr_reread();
+    rr_away_tick(false);
     audio_front_tick();
     plugins_tick();
     rr_tell_plugins();
@@ -853,13 +892,14 @@ static void rr_tick()
 
 // Sleep and the end of the Windows session are told only to top-level windows: a hidden one hears them, and the
 // layers' held lines end then, not where the recorder next starts. The end is the session's WM_ENDSESSION: the query
-// before it can still be turned down by another program.
+// before it can still be turned down by another program. It hears the lock and a switch to another account too.
 static LRESULT rr_power_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == WM_POWERBROADCAST && wp == PBT_APMSUSPEND) log_line("recorder: going to sleep");
     if (msg == WM_POWERBROADCAST && wp == PBT_APMRESUMEAUTOMATIC) log_line("recorder: woke up");
     if ((msg == WM_POWERBROADCAST && wp == PBT_APMSUSPEND) || (msg == WM_ENDSESSION && wp))
         layers_close_held(now_us());
+    if (msg == WM_WTSSESSION_CHANGE && away_notice(&g_away, wp, GetTickCount64())) rr_away_apply();
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -1042,9 +1082,11 @@ static int record_main(const char *args)
         swprintf(pcls, COUNT(pcls), L"%s.power", cls);
         pc.lpszClassName = pcls;
         RegisterClassExW(&pc);
-        if (!CreateWindowExW(WS_EX_TOOLWINDOW, pcls, L"", WS_POPUP, 0, 0, 0, 0, 0, 0, wc.hInstance, 0))
+        g_away_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, pcls, L"", WS_POPUP, 0, 0, 0, 0, 0, 0, wc.hInstance, 0);
+        if (!g_away_hwnd)
             log_line("recorder: the power window couldn't be created (%d); sleep isn't heard", (int)GetLastError());
     }
+    rr_away_tick(true); // before any sound or webcam starts
 
     g_rec.wake = CreateEventW(0, FALSE, FALSE, 0);
     g_rec.stop = CreateEventW(0, TRUE, FALSE, 0);

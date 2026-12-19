@@ -9,6 +9,8 @@
 // - One worker per stream: WASAPI -> Opus (AudioEnc, FFmpeg's libraries). It owns its client and encoder; it only
 //   shares its stop and finished flags with the watcher.
 // Neither touches g_app: they post EV_AUDIO events, applied by audio_on_event on the main thread.
+// While the PC is locked or another account is on screen (keep.cpp, away_mics) every stream ends, and new ones start
+// after it.
 //
 // On disk:
 //   <buffer>\audio\<yyyymmdd_hhmmss_mmm>_<exe>_<pid>\a_00000.mka ...  Opus in Matroska, 10 s segments
@@ -803,6 +805,8 @@ static const char *writer_take(AudioWriter *writer, AudioWorker *w, const char *
     return writer_place(writer, packet, bytes, t_us) ? 0 : "writing to the encoder (it stopped)";
 }
 
+static bool worker_away(const AudioWorker *w);
+
 // Captures until told to stop, the source fails, or (mic) the default device changes. Each call is one stream
 // folder, opened on the first packet so start_us is the first sample's time.
 static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
@@ -876,7 +880,7 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
     what = "capturing";
     if (w->last_fail) log_line("%s: audio capture works again", w->exe.s);
     w->last_fail = 0;
-    while (!w->stop) {
+    while (!w->stop && !worker_away(w)) {
         if (w->kind == AUDIO_MIC && !w->path[0] && GetTickCount64() - mic_checked >= 3000) {
             mic_checked = GetTickCount64();
             wchar_t now[256];
@@ -943,20 +947,23 @@ done:
     return end;
 }
 
+// Nobody of this account at the PC (keep.cpp): this stream ends at once, and the watcher starts another after it
+static bool worker_away(const AudioWorker *w) { return w->kind == AUDIO_MIC ? away_mics() : away_apps(); }
+
 static DWORD WINAPI audio_worker_thread(void *arg)
 {
     AudioWorker *w = (AudioWorker *)arg;
     CoInitializeEx(0, COINIT_MULTITHREADED);
     u8 *packet = (u8 *)VirtualAlloc(0, AUDIO_PACKET_CAP, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     CHECK(packet, "couldn't allocate an audio packet buffer (%d)", (int)GetLastError());
-    while (!w->stop) {
+    while (!w->stop && !worker_away(w)) {
         CaptureEnd end = audio_capture(w, packet);
         if (end == CAPTURE_STOP) break;
         if (end == CAPTURE_RESTART) continue;
         // An app's stream just ends; the watcher starts a new one if the app plays again. The mic retries every
         // 5 s (a headset unplugged with no other mic, say).
         if (w->kind == AUDIO_APP) break;
-        for (i32 i = 0; i < 50 && !w->stop; i++) Sleep(100);
+        for (i32 i = 0; i < 50 && !w->stop && !worker_away(w); i++) Sleep(100);
     }
     VirtualFree(packet, 0, MEM_RELEASE);
     CoUninitialize();
@@ -983,6 +990,7 @@ struct AudioWatch {
     Config        pending;
     volatile LONG pending_set;
     HANDLE        stop_event;
+    HANDLE        wake; // auto-reset: the watcher looks at once (audio_wake)
     HANDLE        thread;
 
     // The watcher thread's own.
@@ -1205,7 +1213,8 @@ static void audio_tick_streams()
     AudioWorker *mic = 0;
     for (i32 i = 0; i < COUNT(g_aw.workers); i++)
         if (g_aw.workers[i].used && g_aw.workers[i].kind == AUDIO_MIC && !g_aw.workers[i].path[0]) mic = &g_aw.workers[i];
-    bool mic_on = mic_for(cfg, g_aw.game.s); // a game can have the Mic on or off over it
+    bool mics = !away_mics();
+    bool mic_on = mics && mic_for(cfg, g_aw.game.s); // a game can have the Mic on or off over it
     if (mic && (!mic_on || mic->finished)) {
         worker_stop_begin(mic);
         worker_join(mic);
@@ -1220,7 +1229,7 @@ static void audio_tick_streams()
     i32 live_count = cfg.input_count ? audio_list_inputs(live, COUNT(live), default_id, sizeof default_id) : 0;
     auto wanted = [&](const char *id) {
         const InputDevice *d = config_input(cfg.inputs, cfg.input_count, id);
-        if (!d || !d->on || (mic_on && !_stricmp(id, default_id))) return (const InputDevice *)0;
+        if (!mics || !d || !d->on || (mic_on && !_stricmp(id, default_id))) return (const InputDevice *)0;
         for (i32 i = 0; i < live_count; i++)
             if (!_stricmp(live[i].id, id)) return d;
         return (const InputDevice *)0;
@@ -1517,14 +1526,15 @@ static DWORD WINAPI audio_watch_thread(void *)
         // The buffer moving holds every writer: no streams and no activity or focus lines until it switched
         LONG hold = InterlockedCompareExchange(&g_buffer_hold, 0, 0);
         if (tick % 2 == 0 && !hold) audio_tick_activity();
-        bool paused = !keep_on() || hold; // recording off: no app audio, no mic
+        bool paused = !keep_on() || hold || away_apps(); // recording off, or nobody at the PC: no app audio, no mic
         if (paused && !was_paused) workers_stop_all();
         if (hold) InterlockedExchange(&g_aw_held, hold);
         // None after quitting, nor in a test copy unless it was started to record sound
         if (!paused && (!is_test_copy() || test_sound()) && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
             audio_tick_streams();
         was_paused = paused;
-        if (WaitForSingleObject(g_aw.stop_event, hold ? 100 : 1000) != WAIT_TIMEOUT) break;
+        HANDLE waits[2] = {g_aw.stop_event, g_aw.wake};
+        if (WaitForMultipleObjects(2, waits, FALSE, hold ? 100 : 1000) == WAIT_OBJECT_0) break;
     }
     workers_stop_all();
     CoUninitialize();
@@ -1551,7 +1561,15 @@ static void audio_start()
     InitializeSRWLock(&g_aw.lock);
     audio_watch_config(g_app.config);
     g_aw.stop_event = CreateEventW(0, TRUE, FALSE, 0);
+    g_aw.wake = CreateEventW(0, FALSE, FALSE, 0);
+    CHECK(g_aw.stop_event && g_aw.wake, "CreateEvent failed (%d)", (int)GetLastError());
     g_aw.thread = thread_start(audio_watch_thread, 0);
+}
+
+// The watcher looks now, not within the second
+static void audio_wake()
+{
+    if (g_aw.thread) SetEvent(g_aw.wake);
 }
 
 // Stops every stream, letting each finish its last segment.
@@ -1562,6 +1580,7 @@ static void audio_stop()
     WaitForSingleObject(g_aw.thread, INFINITE);
     CloseHandle(g_aw.thread);
     CloseHandle(g_aw.stop_event);
+    CloseHandle(g_aw.wake);
     g_aw.thread = 0;
 }
 
