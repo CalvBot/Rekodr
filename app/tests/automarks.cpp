@@ -800,3 +800,57 @@ TEST(test_seen_stores)
     remove_tree(g_app.paths.local_dir);
     g_app.paths.local_dir = keep_local;
 }
+
+// Programs of another account signed in at once, each in a Windows session of its own, don't count
+TEST(test_other_account_programs)
+{
+    DWORD mine = 0;
+    T(ProcessIdToSessionId(GetCurrentProcessId(), &mine));
+    i32 right = 0, wrong = 0, others = 0;
+    wchar_t other[MAX_PATH] = L"";
+    process_each_on_pc([&](const ProcEntry &e) {
+        if (!e.here) others++;
+        // services.exe runs in Windows' own session only
+        if (!e.here && !_wcsicmp(e.exe, L"services.exe")) wcscpy_s(other, e.exe);
+        DWORD session = 0;
+        if (!e.pid || !ProcessIdToSessionId(e.pid, &session)) return true; // the idle process, or one gone since
+        (e.here == (session == mine) ? right : wrong)++;
+        return true;
+    });
+    T(right > 10 && !wrong && others > 0);
+    if (mine) T(other[0] && !process_find(other)); // it runs, in another session
+    bool self = false, stray = false;
+    process_each([&](const ProcEntry &e) {
+        if (e.pid == GetCurrentProcessId()) self = true;
+        if (!e.here) stray = true;
+        return true;
+    });
+    T(self && !stray && process_parent(GetCurrentProcessId()));
+
+    T(am_shared_bits(L"rustclient.exe") == 1u << AMG_RUST && !am_shared_bits(L"notepad.exe") && !am_shared_bits(L""));
+    T(am_shared_bits(L"PathOfExileSteam.exe") == (1u << AMG_POE | 1u << AMG_POE2));
+    i64 keep = g_am.elsewhere_us[AMG_RUST], now = now_us();
+    g_am.elsewhere_us[AMG_RUST] = 0;
+    T(!am_elsewhere(AMG_RUST)); // never seen in another account
+    g_am.elsewhere_us[AMG_RUST] = now;
+    T(am_elsewhere(AMG_RUST) && !am_elsewhere(AMG_CS2));
+    g_am.elsewhere_us[AMG_RUST] = now - 60000000; // closed there a minute ago: its log is read, its replays not yet
+    T(!am_elsewhere(AMG_RUST) && am_elsewhere(AMG_RUST, 120000000));
+    g_am.elsewhere_us[AMG_RUST] = keep;
+
+    // What was done here before the other account started the game, or after it closed there, is this player's
+    const i64 s = 1000000, keep_us = g_am.elsewhere_us[AMG_TARKOV], keep_from = g_am.elsewhere_from[AMG_TARKOV];
+    g_am.elsewhere_us[AMG_TARKOV] = g_am.elsewhere_from[AMG_TARKOV] = 0;
+    T(!am_theirs(AMG_TARKOV, now)); // never seen there
+    am_elsewhere_seen(AMG_TARKOV, now, now - 30 * s);
+    T(!am_theirs(AMG_TARKOV, now - 31 * s) && am_theirs(AMG_TARKOV, now - 29 * s) && am_theirs(AMG_TARKOV, now));
+    am_elsewhere_seen(AMG_TARKOV, now + 200 * s, now + 170 * s); // still, or again soon: one stretch
+    T(!am_theirs(AMG_TARKOV, now - 31 * s) && am_theirs(AMG_TARKOV, now + 100 * s));
+    T(am_theirs(AMG_TARKOV, now + 230 * s) && !am_theirs(AMG_TARKOV, now + 260 * s)); // its last lines; then closed
+    am_elsewhere_seen(AMG_TARKOV, now + 900 * s, now + 870 * s); // started there again much later
+    T(!am_theirs(AMG_TARKOV, now + 600 * s) && am_theirs(AMG_TARKOV, now + 880 * s));
+    g_am.elsewhere_us[AMG_TARKOV] = 0;
+    am_elsewhere_seen(AMG_TARKOV, now, 0); // there at the first look: it may have run all along
+    T(am_theirs(AMG_TARKOV, now - 3600 * s));
+    g_am.elsewhere_us[AMG_TARKOV] = keep_us, g_am.elsewhere_from[AMG_TARKOV] = keep_from;
+}

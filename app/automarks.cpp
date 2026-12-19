@@ -32,8 +32,8 @@
 //   Escape from Tarkov Logs\log_<started>\ in its folder, the newest run's: its application, output, backend and
 //                      push-notifications logs, only read. Nothing is written to the game or sent to it.
 //
-// Only what the player did counts: kills, deaths and objectives of the player themself, rounds and matches their
-// team won.
+// Only what the player did counts, in this Windows account (am_elsewhere): kills, deaths and objectives of the player
+// themself, rounds and matches their team won.
 // Markers go in at the moment Rekodr hears of them. Everything runs on one worker thread, in the recorder, so games
 // are heard while main is down. Main only reads Tarkov's kill list (eftkills.cpp, g_am_in_main) and shows the
 // states the recorder tells it.
@@ -1888,13 +1888,82 @@ static struct {
     i64 last_kill[AMG_COUNT];        // the last kill marker of each (its time), for an amend
     i64 last_start[AMG_COUNT];       // the last marker of each that starts a band (span=), for an amend with a detail
     i64 last_end[AMG_COUNT];         // the last marker of each that ends one (span_end=)
+    volatile i64 elsewhere_us[AMG_COUNT]; // when each was last seen running in another account only (am_elsewhere)
+    volatile i64 elsewhere_from[AMG_COUNT]; // and since when (am_theirs)
+    i64 elsewhere_next;              // when to look for that again
 } g_am;
 static bool g_am_in_main; // main: the switches set only what Tarkov's kill list reads; no game is listened to
 
-// Nothing while recording is off (keep.cpp).
+// The games whose logs are in the game's folder, or whose state comes over a local port, which every account on the PC
+// shares: with the game running only in another account's Windows session, what comes is that account's. The rest are
+// read only while the game runs in this one. Each by the start of its exe's name.
+static const struct { i32 game; const wchar_t *exe; } AM_SHARED[] = {
+    {AMG_CS2, L"cs2.exe"}, {AMG_DOTA2, L"dota2.exe"}, {AMG_POE, L"PathOfExile"}, {AMG_POE2, L"PathOfExile"},
+    {AMG_TF2, L"tf_win64.exe"}, {AMG_TF2, L"tf.exe"}, {AMG_SIEGE, L"RainbowSix"}, {AMG_HEARTHSTONE, L"Hearthstone.exe"},
+    {AMG_TARKOV, L"EscapeFromTarkov.exe"}, {AMG_RUST, L"RustClient.exe"},
+};
+static const i64 AM_ELSEWHERE_EVERY = 5000000;
+static const i64 AM_ELSEWHERE_LAST = 15000000; // its last lines are read within this of its closing
+static const i64 AM_ELSEWHERE_GAP = 300000000; // started there again within this, it counts as the same stretch
+static const i64 AM_ELSEWHERE_END = 45000000;  // it may have run this long after it was last seen (main looks every 30 s)
+
+// The shared games (a bit each, by AMG_ number) an exe's name is of.
+static u32 am_shared_bits(const wchar_t *exe)
+{
+    u32 bits = 0;
+    for (const auto &s : AM_SHARED)
+        if (!_wcsnicmp(exe, s.exe, wcslen(s.exe))) bits |= 1u << s.game;
+    return bits;
+}
+
+// Whether a game ran in another account only, at most `within` ago: its events are then not this player's.
+static bool am_elsewhere(i32 game, i64 within = AM_ELSEWHERE_LAST)
+{
+    return now_us() - g_am.elsewhere_us[game] <= within;
+}
+
+// Whether what a game did at `t` was done in another account: it ran in that one only from before then until after. What
+// this player did before the other started it, or after, is this player's, however late it is read.
+static bool am_theirs(i32 game, i64 t)
+{
+    i64 last = g_am.elsewhere_us[game];
+    return last && t >= g_am.elsewhere_from[game] && t <= last + AM_ELSEWHERE_END;
+}
+
+// A game seen at `now` in another account only. `before`: the look before this one, 0 for none, when it may have been
+// running there all along.
+static void am_elsewhere_seen(i32 game, i64 now, i64 before)
+{
+    if (now - g_am.elsewhere_us[game] > AM_ELSEWHERE_GAP) g_am.elsewhere_from[game] = before;
+    g_am.elsewhere_us[game] = now;
+}
+
+// Looks for shared games running in another account, every AM_ELSEWHERE_EVERY while one is on. The markers' worker in
+// the recorder, Tarkov's kill list thread in main.
+static void am_elsewhere_look()
+{
+    u32 on = 0, here = 0, there = 0;
+    for (const auto &s : AM_SHARED)
+        if (g_am.events[s.game]) on |= 1u << s.game;
+    i64 now = now_us();
+    if (!on || now < g_am.elsewhere_next) return;
+    i64 before = g_am.elsewhere_next ? g_am.elsewhere_next - AM_ELSEWHERE_EVERY : 0;
+    g_am.elsewhere_next = now + AM_ELSEWHERE_EVERY;
+    process_each_on_pc([&](const ProcEntry &e) {
+        (e.here ? here : there) |= am_shared_bits(e.exe);
+        return true;
+    });
+    for (i32 g = 0; g < AMG_COUNT; g++) {
+        if (!(on & there & ~here & (1u << g))) continue;
+        if (!am_elsewhere(g)) log_line("markers: %s runs in another Windows account: not marked here", AM_GAMES[g].name);
+        am_elsewhere_seen(g, now, before);
+    }
+}
+
+// Nothing while recording is off (keep.cpp), nor of another account's game.
 static void am_put(const AutoMark *marks, i32 n, i32 game)
 {
-    if (!keep_on()) return;
+    if (!keep_on() || am_elsewhere(game)) return;
     for (i32 i = 0; i < n; i++) {
         const AutoMark &m = marks[i];
         i64 *last_kill = &g_am.last_kill[game];
@@ -2357,6 +2426,7 @@ static DWORD WINAPI am_thread(void *)
     i64 lol_next = 0, gsi_retry = 0, logs_next = 0, wt_next = 0;
     bool busy_said = false;
     while (!g_am.stop) {
+        am_elsewhere_look();
         if (g_am.gsi_on && ls == INVALID_SOCKET && now_us() >= gsi_retry) {
             ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             sockaddr_in a = {};

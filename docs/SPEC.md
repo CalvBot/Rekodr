@@ -243,6 +243,8 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
 - **Which game:** every 2 s, the game being played is the game whose window is in front. Failing that, it's the last
   one played if it's still running, then any running game, then the desktop. Changes are logged to
   `buffer\activity.tsv` while recording is on. This log drives file names, tags, sessions and per-game bitrate.
+  Only this Windows account's programs count: with two accounts signed in at once, a game, an app's sound or a
+  game's log in the other one is never recorded, marked or counted as played here.
 - **Buffer length:** the buffer keeps the last 24 hours (setting). Footage older than that is deleted, so a
   session longer than the buffer keeps only what is still in it; its real start and end can be set by hand (see
   Sessions). A

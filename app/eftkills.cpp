@@ -848,6 +848,7 @@ static void ek_logs(const wchar_t *dir, u32 events, EkRaid *raids, i32 rcap, i32
 
 // Whether a pass is due. The logs only change while the game runs, and every raid is read by EK_GIVE_UP after its
 // end: one is due while it runs and for that long after, and as long after Rekodr starts or its settings change.
+// While it runs in another account too, for what it logs there to be passed over (am_theirs).
 static bool ek_due()
 {
     AcquireSRWLockShared(&g_ek.lock);
@@ -856,6 +857,7 @@ static bool ek_due()
     static char cmd[4096];
     char title[8];
     bool running = !fresh && process_facts("EscapeFromTarkov.exe", cmd, sizeof cmd, title, sizeof title);
+    running = running || am_elsewhere(AMG_TARKOV);
     i64 now = now_us();
     AcquireSRWLockExclusive(&g_ek.lock);
     if (running || !g_ek.seen_us) g_ek.seen_us = now;
@@ -868,6 +870,7 @@ static DWORD WINAPI ek_thread(void *arg)
 {
     EkJob *j = (EkJob *)arg;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    am_elsewhere_look();
     if (!ek_due()) {
         free(j);
         return 0;
@@ -885,7 +888,8 @@ static DWORD WINAPI ek_thread(void *arg)
     for (i32 i = 0; i < nm; i++) {
         const EkLogMark &m = marks[i];
         if (m.t_us <= done.marks_us || m.t_us > now - EK_SETTLE) continue;
-        if (keep_at(m.t_us)) { // none from while recording was off (keep.cpp)
+        // None of another account's, nor from while recording was off (keep.cpp)
+        if (!am_theirs(AMG_TARKOV, m.t_us) && keep_at(m.t_us)) {
             if (const Marker *have = ek_marked(m.t_us, EK_SAME, m.note, 0)) keyed += ek_fill(*have, m);
             else am_post_late(m.t_us, m.event, m.colour, m.note, m.detail), put++;
         }
@@ -905,8 +909,10 @@ static DWORD WINAPI ek_thread(void *arg)
         const EkRaid &r = raids[i];
         i64 to = r.close_us && r.close_us - r.end_us <= EK_WINDOW_MAX ? r.close_us : r.end_us + EK_WINDOW_MAX;
         if (!r.spawn_us || ek_done_has(done, r.spawn_us) || to > now - EK_SETTLE || r.end_us < now - EK_KEEP) continue;
+        bool theirs = am_theirs(AMG_TARKOV, r.end_us); // another account's: done, with no markers
         static EkKill kills[128];
-        i32 n = ek_footage_kills(j->buffer_dir, *lang, r.end_us, to, to > now - EK_GIVE_UP, kills, COUNT(kills));
+        i32 n = theirs ? 0 : ek_footage_kills(j->buffer_dir, *lang, r.end_us, to, to > now - EK_GIVE_UP, kills,
+                                              COUNT(kills));
         if (n < 0) continue;
         put = 0;
         for (i32 k = 0; k < n; k++) {
@@ -917,7 +923,8 @@ static DWORD WINAPI ek_thread(void *arg)
             i64 t = r.spawn_us + kills[k].secs * 1000000ll + 500000;
             if (keep_at(t) && !ek_marked(t, 1500000, note, detail)) am_post_late(t, AM_KILL, 4, note, detail), put++;
         }
-        log_line("markers: Escape from Tarkov: %d kills from the kill list of the raid that ended %lld", put, r.end_us);
+        if (!theirs)
+            log_line("markers: Escape from Tarkov: %d kills from the kill list of the raid that ended %lld", put, r.end_us);
         if (done.raid_count == COUNT(done.raids)) memmove(done.raids, done.raids + 1, sizeof done.raids[0] * --done.raid_count);
         done.raids[done.raid_count++] = r.spawn_us;
         changed = true;

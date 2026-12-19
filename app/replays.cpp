@@ -460,8 +460,8 @@ static bool fn_log_owner(const char *log, char (&out)[40])
 // The watcher. On the auto markers worker (replays_poll, from am_logs_poll), every REPLAYS_EVERY while Fortnite's
 // or Siege's markers are on: each replay finished at least REPLAYS_SETTLE ago and newer than REPLAYS_KEEP is read
 // once, and its marks go to the recorder's thread as EV_MARKER events (a = when, b = colour, text = note). The replays
-// read are kept in <local_dir>\replays.tsv (a key of the path, size and time it was written, and that time), so a
-// restart doesn't mark them again.
+// read, another account's too, are kept in <local_dir>\replays.tsv (a key of the path, size and time it was written,
+// and that time), so a restart doesn't mark them again.
 
 static const i64 REPLAYS_EVERY = 30000000;
 static const i64 REPLAYS_SETTLE = 60000000;
@@ -565,7 +565,7 @@ static void replays_file(i32 game, const wchar_t *path, const WIN32_FIND_DATAW &
     replay_close(&rf);
     if (n == -2 || (n < 0 && game == AMG_FORTNITE)) return; // can't be read yet, or still recording
     replays_seen_add(key, written);
-    if (n > 0) replays_post(game, marks, n, events);
+    if (n > 0 && !am_theirs(game, written)) replays_post(game, marks, n, events);
 }
 
 static void replays_poll()

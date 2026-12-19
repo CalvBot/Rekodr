@@ -263,14 +263,15 @@ static HANDLE thread_start(DWORD (WINAPI *fn)(void *), void *arg)
 struct ProcEntry {
     u32            pid, parent;
     const wchar_t *exe; // the file name, "" for the idle process
+    bool           here; // in this Windows session; true for every one when this one's number can't be read
 };
 
-// Calls `f(entry)` for each running process, until it returns false. One NtQuerySystemInformation into a buffer
-// kept for the next look (a Toolhelp snapshot of the same takes about four times as long, and the audio watcher and
-// the markers' worker look every second or two). One thread at a time: `f` mustn't call it again.
+// Calls `f(entry)` for each process running on the PC, until it returns false. One NtQuerySystemInformation into
+// a buffer kept for the next look (a Toolhelp snapshot of the same takes about four times as long, and the audio
+// watcher and the markers' worker look every second or two). One thread at a time: `f` mustn't call it again.
 static SRWLOCK g_procs_lock = SRWLOCK_INIT;
 
-template <typename F> static void process_each(F f)
+template <typename F> static void process_each_on_pc(F f)
 {
     typedef LONG(NTAPI * QueryFn)(ULONG, void *, ULONG, ULONG *);
     static QueryFn query =
@@ -279,6 +280,8 @@ template <typename F> static void process_each(F f)
     static ULONG cap;
     const ULONG PROCESS_INFORMATION = 5; // SystemProcessInformation
     const LONG LENGTH_MISMATCH = (LONG)0xC0000004;
+    static DWORD session;
+    static const bool session_known = ProcessIdToSessionId(GetCurrentProcessId(), &session) != 0;
     if (!query) return;
     AcquireSRWLockExclusive(&g_procs_lock);
     ULONG got = 0;
@@ -292,7 +295,8 @@ template <typename F> static void process_each(F f)
         buf = more, cap = want;
     }
     // Each SYSTEM_PROCESS_INFORMATION (x64): the next one's offset at 0, the image name (a UNICODE_STRING: its
-    // length in bytes at 56, its characters at 64), the process's id at 80 and its parent's at 88
+    // length in bytes at 56, its characters at 64), the process's id at 80, its parent's at 88 and its Windows
+    // session at 100
     for (u8 *p = buf; st >= 0;) {
         const wchar_t *name = *(const wchar_t **)(p + 64);
         wchar_t exe[MAX_PATH];
@@ -300,12 +304,20 @@ template <typename F> static void process_each(F f)
         if (n >= MAX_PATH) n = MAX_PATH - 1;
         if (n) memcpy(exe, name, n * 2);
         exe[n] = 0;
-        ProcEntry e = {(u32)(uintptr_t)*(HANDLE *)(p + 80), (u32)(uintptr_t)*(HANDLE *)(p + 88), exe};
+        ProcEntry e = {(u32)(uintptr_t)*(HANDLE *)(p + 80), (u32)(uintptr_t)*(HANDLE *)(p + 88), exe,
+                       !session_known || *(ULONG *)(p + 100) == session};
         ULONG next = *(ULONG *)p;
         if (!f(e) || !next) break;
         p += next;
     }
     ReleaseSRWLockExclusive(&g_procs_lock);
+}
+
+// process_each_on_pc for this Windows session's processes only. Another account signed in at once has a session of its
+// own, and what runs there is never recorded, marked, counted as played or ended.
+template <typename F> static void process_each(F f)
+{
+    process_each_on_pc([&](const ProcEntry &e) { return !e.here || f(e); });
 }
 
 // The id of a running process named `exe_name` (case ignored), 0 if none runs.

@@ -466,8 +466,13 @@ static void rust_ours_save()
     file_new_done(f, p);
 }
 
-// Whether RustClient.exe runs.
-static bool rust_running() { return process_find(L"RustClient.exe") != 0; }
+// Whether RustClient.exe runs, in any account: they share the game's folder, and so keys.cfg.
+static bool rust_running()
+{
+    bool runs = false;
+    process_each_on_pc([&](const ProcEntry &e) { return !(runs = !_wcsicmp(e.exe, L"RustClient.exe")); });
+    return runs;
+}
 
 // Writes keys.cfg whole: into a file beside it, then over it.
 static bool rust_cfg_write(const wchar_t *path, const char *text)
@@ -650,19 +655,22 @@ static void rust_poll()
     i32 n = rust_marks(text, marks, COUNT(marks));
     free(text);
     if (!g_rust.loaded) rust_seen_load();
-    i32 made = 0;
+    i32 made = 0, theirs = 0;
     for (i32 i = 0; i < n; i++) {
         const RustMark &m = marks[i];
         if (!(ev & m.event) || rust_seen(m) || !keep_at(m.t_us)) continue; // none from while recording was off
+        if (am_elsewhere(AMG_RUST)) { // another account's game: known, so never made later either
+            rust_seen_add(m);
+            theirs++;
+            continue;
+        }
         rust_post(m);
         rust_seen_add(m);
         made++;
         if (m.event == AM_DEATH && g_rust.press_vk && llabs(now - m.t_us) <= RUST_LIVE_US) g_rust.press_at = m.t_us + RUST_PRINT_AFTER;
     }
-    if (made) {
-        rust_seen_write();
-        log_line("markers: Rust: %d from its log", made);
-    }
+    if (made || theirs) rust_seen_write();
+    if (made) log_line("markers: Rust: %d from its log", made);
 }
 
 // The game's folder, the binds asked for (none while Rust's markers are off) and the game's state for Options. From
