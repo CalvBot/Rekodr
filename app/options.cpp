@@ -7483,7 +7483,8 @@ static void opt_storage_backup(Config &c)
     // Backup: a copy of clips (and sessions) on another drive or a NAS (backup.cpp). The status line moves while it runs.
     opt_section("BACKUP");
     opt_card_begin();
-    if (opt_row_toggle("Backup", "Deleted clips stay there 30 days, then go", "##backup", &c.backup_on)) {
+    if (opt_row_toggle("Backup", "Deleted clips stay there 30 days, or until their room is needed", "##backup",
+                       &c.backup_on)) {
         log_line("options: backup %s", c.backup_on ? "on" : "off");
         options_apply(0);
         if (c.backup_on) backup_now();

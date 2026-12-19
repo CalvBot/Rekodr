@@ -1844,8 +1844,8 @@ static void tl_erase_dialog()
     tl_clock_tenths(tl.sel_out, z, sizeof z);
     tl_length_tenths(tl.sel_out - tl.sel_in, len, sizeof len);
     snprintf(range, sizeof range, "%s - %s   %s", a, z, len);
-    i32 b = kit_confirm("Delete footage?", range, "The video and sound recorded then are gone for good. Saved clips stay.",
-                        0, 0, false, ICON_DELETE "  Delete for good", KIT_DANGER);
+    i32 b = kit_confirm("Delete footage?", range, "The video and sound recorded then are gone for good. Saved clips "
+                        "and sessions stay.", 0, 0, false, ICON_DELETE "  Delete for good", KIT_DANGER);
     bool close = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape) || !has_sel;
     if (b == 1 && has_sel) {
         Path posters = path_join(cache_path(CACHE_THUMBS), L"posters");

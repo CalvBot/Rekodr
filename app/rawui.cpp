@@ -166,8 +166,8 @@ static void raw_ui_choose()
     if (u.pin && u.days) kit_dim("The person you send it to types the PIN to download.");
     else {
         ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_WARN));
-        ImGui::TextWrapped("Anyone with the link can download this while your PC is on, until you stop it or delete "
-                           "the footage.");
+        ImGui::TextWrapped("Anyone with the link%s can download this while your PC is on, until you stop it or delete "
+                           "the footage.", u.pin ? " and PIN" : "");
         ImGui::PopStyleColor();
     }
     ImGui::PopTextWrapPos();

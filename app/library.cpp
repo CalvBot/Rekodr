@@ -8599,7 +8599,8 @@ static void lib_folder_list(f32 w, bool collapsed)
         }
         const char *noun = lib.view == LIB_CLIPS ? (count == 1 ? "clip" : "clips") : (count == 1 ? "session" : "sessions");
         char box[64], note[96] = "";
-        snprintf(box, sizeof box, "Also delete the %s in it", lib.view == LIB_CLIPS ? "clips" : "sessions");
+        snprintf(box, sizeof box, "Also delete the %s in it",
+                 lib.view == LIB_CLIPS ? "clips and bucket links" : "sessions");
         if (shared)
             snprintf(note, sizeof note, shared == 1 ? "%d of them is also in another folder; it's deleted too."
                                                     : "%d of them are also in other folders; they're deleted too.",
@@ -8626,7 +8627,8 @@ static void lib_folder_list(f32 w, bool collapsed)
                 if (gone == count) {
                     char what[160], bin[96];
                     lib_bin_text(gone, in_bin, noun, bin, sizeof bin);
-                    snprintf(what, sizeof what, "%s and %s", lib.folders[fi].name, bin);
+                    if (undo) snprintf(what, sizeof what, "%s. The folder doesn't come back", bin);
+                    else snprintf(what, sizeof what, "%s and %s", lib.folders[fi].name, bin);
                     lib_deleted(what, undo);
                 }
                 else lib_message(true, "%d of %d %s couldn't be deleted", count - gone, count, noun);
