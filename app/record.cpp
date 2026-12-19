@@ -50,6 +50,8 @@
 static const u32 SUP_SILENT_MS = 5000;   // a recorder that long without a beat is stuck
 static const u32 SUP_WRITING_MS = 60000; // or this long, while its video is still being written
 static const u64 SUP_CALM_MS = 120000;  // a recorder that ran this long starts the backoff over
+static const u32 REC_SETTINGS_WAIT_MS = 5000; // how long a starting recorder tries to read settings.txt
+enum { REC_NO_SETTINGS = 40 };                // the exit code of one that couldn't
 static const u32 SUP_BACKOFF_MS[] = {1000, 5000, 30000, 120000};
 enum { SUP_STEP_DXGI = 1, SUP_STEP_ENCODER, SUP_STEP_CPU };
 
@@ -201,6 +203,7 @@ struct RecRole {
     bool    test_source;  // the test picture: --test-source, or any test copy
     bool    records;      // rr_records_video
     bool    started;      // the workers run (after the first settings)
+    bool    reread;       // settings.txt couldn't be read: it is read again once a second (rr_tick)
     bool    detecting;    // detect_thread was started
     bool    main_seen;    // main has connected at least once
     bool    main_up;      // main is connected
@@ -589,12 +592,43 @@ static void rr_follow_pause()
     log_line(p ? "recorder: paused" : "recorder: recording");
 }
 
-// config.ini again, as main wrote it, with the buffer's own drive check (config_buffer_follow): the watcher's copy
-// and the recording settings follow it
+// settings.txt again, with the buffer's own drive check (config_buffer_follow). False when it couldn't be read: every
+// setting stays as it was, as the defaults would prune the buffer by other limits or record into another folder, and
+// rr_tick tries again.
+static bool rr_settings_read()
+{
+    static Config fresh; // big: not on the stack
+    DWORD err = 0;
+    if (!config_load(&fresh, g_app.paths, &err)) {
+        if (!g_rr.reread) log_line("recorder: settings.txt can't be read (%lu): the settings stay as they are", err);
+        g_rr.reread = true;
+        return false;
+    }
+    if (g_rr.reread) log_line("recorder: the settings are read again");
+    g_rr.reread = false;
+    config_buffer_follow(&fresh, config_default_buffer_dir(g_app.paths), buffer_drive_present);
+    g_app.config = fresh;
+    return true;
+}
+
+// The settings as the recorder starts, tried for `ms`. False when they can't be read. Without a settings.txt they are
+// the defaults.
+static bool rr_settings_start(u32 ms)
+{
+    u64 until = GetTickCount64() + ms;
+    for (DWORD err = 0;; Sleep(100)) {
+        if (config_load(&g_app.config, g_app.paths, &err) || !err) return true;
+        if (GetTickCount64() < until) continue;
+        log_line("recorder: settings.txt couldn't be read for %.0f s (%lu): ending, with nothing recorded",
+                 ms / 1000.0, err);
+        return false;
+    }
+}
+
+// config.ini again, as main wrote it: the watcher's copy and the recording settings follow it
 static void rr_reread()
 {
-    config_load(&g_app.config, g_app.paths);
-    config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
+    if (!rr_settings_read()) return;
     audio_watch_config(g_app.config);
     rr_follow_settings();
     rr_hotkeys();
@@ -777,13 +811,15 @@ static void rr_marker(const Event &e)
     markers_add_late(e.a, (u8)e.b, note, tab);
 }
 
-// Once a second: the Front window's line, seen.txt, the plugins and an unread markers.tsv
+// Once a second: the Front window's line, seen.txt, the plugins, an unread markers.tsv, and settings that couldn't be
+// read
 static void rr_tick()
 {
     static u64 last;
     u64 ms = GetTickCount64();
     if (ms - last < 1000) return;
     last = ms;
+    if (g_rr.reread) rr_reread();
     audio_front_tick();
     plugins_tick();
     rr_tell_plugins();
@@ -877,7 +913,10 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == TIMER_HOLD) rr_hotkey_run(hotkey_hold_tick(hwnd, g_app.config));
         return 0;
-    case WM_APP_CONFIG: rr_reread(); return 0;
+    case WM_APP_CONFIG:
+        rr_reread();
+        if (g_rr.reread) rr_follow_settings(); // a changed step-down all the same
+        return 0;
     case WM_APP_KEYS: rr_hotkeys(); return 0;
     case WM_APP_MAIN_GONE:
         g_rr.main_up = false;
@@ -887,6 +926,7 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // stops until main is back.
         InterlockedExchange(&g_rr.keys_off, 0);
         rr_reread();
+        if (g_rr.reread) rr_hotkeys();
         if (g_app.config.record_mode == RECORD_GAMES) webcam_stop_alone();
         return 0;
     case WM_APP_MAIN_BACK: g_rr.main_up = true; return 0;
@@ -947,7 +987,11 @@ static int record_main(const char *args)
         __debugbreak();
     });
     _set_purecall_handler([] { log_line("recorder: pure virtual call"); __debugbreak(); });
-    if (!config_load(&g_app.config, g_app.paths)) config_defaults(&g_app.config, g_app.paths);
+    if (!rr_settings_start(REC_SETTINGS_WAIT_MS)) { // main starts another
+        log_flush();
+        ReleaseMutex(single);
+        return REC_NO_SETTINGS;
+    }
     g_rr.records = rr_records_video(g_app.config, args);
     g_dev = g_app.config.dev_log || dev_env();
     {
@@ -1656,6 +1700,11 @@ static DWORD WINAPI sup_thread(void *)
                 }
                 DWORD code = 0;
                 GetExitCodeProcess(g_sup.process, &code);
+                if (code == REC_NO_SETTINGS) { // no fault of what it records with: no step-down, nor is it the update's
+                    sup_post(REC_ERROR, 0, "settings.txt can't be read; another program may have it open");
+                    wait = 1000;
+                    continue;
+                }
                 char why[64];
                 snprintf(why, sizeof why, code == STILL_ACTIVE ? "didn't answer" : "ended at start (0x%08lx)", code);
                 if (code == STILL_ACTIVE) TerminateProcess(g_sup.process, 1);

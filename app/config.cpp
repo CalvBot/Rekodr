@@ -1665,18 +1665,24 @@ static void config_asked_keep(const Config &c, const Paths &paths)
         log_line("couldn't keep the answer to Help development (%d)", (int)GetLastError());
 }
 
-static bool config_load(Config *c, const Paths &paths)
+// Reads settings.txt into `c`. False without one, with `c` the defaults. False too when it is there but couldn't be
+// opened or read to its end (another program has it open for a moment): *err then says why, else it is 0. The defaults
+// aren't the player's settings in that case: they must be neither written over the file nor recorded or pruned by.
+static bool config_load(Config *c, const Paths &paths, DWORD *err = 0)
 {
     config_defaults(c, paths);
-    FILE *f = _wfopen(paths.settings.s, L"rb");
-    if (!f) {
+    char *text = read_file(paths.settings.s, 0, err);
+    if (!text) {
         c->desktop_bitrate_mbps = c->bitrate_mbps;
         return false;
     }
     bool hotkeys_seen = false, watch_seen = false;
     OldSettings old = {};
-    char line[1024];
-    while (fgets(line, sizeof line, f)) {
+    for (char *line = text, *next; *line; line = next) {
+        char *nl = strchr(line, '\n');
+        next = nl ? nl + 1 : line + strlen(line);
+        if (nl) *nl = 0;
+        if (next - line > 1023) line[1023] = 0;
         char *s = trim(line);
         if (!*s || *s == '#') continue;
         char *eq = strchr(s, '=');
@@ -1699,7 +1705,7 @@ static bool config_load(Config *c, const Paths &paths)
         if (old_setting(&old, key, value)) continue;
         config_set(c, key, value);
     }
-    fclose(f);
+    free(text);
     old_settings_use(old, c);
     if (GetFileAttributesW(config_crashes_path(paths).s) == INVALID_FILE_ATTRIBUTES) c->send_crashes = false;
     config_asked_read(c, paths);

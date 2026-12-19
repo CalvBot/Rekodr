@@ -24478,6 +24478,140 @@ TEST(test_recorder_crash)
     SHFileOperationW(&op);
 }
 
+// A settings.txt that is there but can't be opened, or not read to its end, isn't taken for a missing one. The recorder
+// keeps the settings it has, buffer limits and folder too, and has the new ones once the file can be read; one that is
+// starting waits for them, and gives up without the defaults.
+TEST(test_settings_unreadable)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static Paths keep_paths;
+    static Config keep_config, c;
+    keep_paths = g_app.paths, keep_config = g_app.config;
+    bool keep_reread = g_rr.reread;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-unreadable-%lu", temp, GetCurrentProcessId());
+    remove_tree(root);
+    g_app.paths.config_dir = g_app.paths.local_dir = root;
+    g_app.paths.settings = path_join(root, L"settings.txt");
+    const Path mine = path_join(root, L"mine");
+    SHCreateDirectoryExW(0, mine.s, 0);
+    auto hold = [] { return CreateFileW(g_app.paths.settings.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0); };
+    DWORD err = 1;
+    T(!config_load(&c, g_app.paths, &err) && !err); // none there
+    config_defaults(&c, g_app.paths);
+    c.buffer_dir = mine;
+    c.buffer_hours = 72, c.min_free_gb = 7;
+    T(config_save(c, g_app.paths));
+    T(config_load(&g_app.config, g_app.paths, &err) && !err && g_app.config.buffer_hours == 72);
+
+    HANDLE held = hold();
+    T(held != INVALID_HANDLE_VALUE);
+    T(!config_load(&c, g_app.paths, &err) && err == ERROR_SHARING_VIOLATION);
+    CloseHandle(held);
+    // Opened, but its end can't be read
+    held = CreateFileW(g_app.paths.settings.s, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0,
+                       OPEN_EXISTING, 0, 0);
+    T(LockFile(held, GetFileSize(held, 0) - 1, 0, 1, 0));
+    T(!config_load(&c, g_app.paths, &err) && err == ERROR_LOCK_VIOLATION);
+    CloseHandle(held);
+
+    // A change in Options while the file is held
+    g_rr.reread = false;
+    c = g_app.config;
+    c.buffer_hours = 48;
+    T(config_save(c, g_app.paths));
+    held = hold();
+    for (i32 i = 0; i < 2; i++)
+        T(!rr_settings_read() && g_rr.reread && g_app.config.buffer_hours == 72 && g_app.config.min_free_gb == 7 &&
+          !_wcsicmp(g_app.config.buffer_dir.s, mine.s));
+    CloseHandle(held);
+    T(rr_settings_read() && !g_rr.reread && g_app.config.buffer_hours == 48 && g_app.config.min_free_gb == 7);
+    DeleteFileW(g_app.paths.settings.s); // gone under a running recorder: no reason for other limits either
+    T(!rr_settings_read() && g_rr.reread && g_app.config.buffer_hours == 48);
+    T(config_save(c, g_app.paths));
+
+    // At the start
+    held = hold();
+    T(!rr_settings_start(300));
+    HANDLE t = CreateThread(0, 0, [](void *h) -> DWORD { Sleep(500); CloseHandle(h); return 0; }, held, 0, 0);
+    T(rr_settings_start(10000) && g_app.config.buffer_hours == 48 && !_wcsicmp(g_app.config.buffer_dir.s, mine.s));
+    WaitForSingleObject(t, INFINITE), CloseHandle(t);
+    DeleteFileW(g_app.paths.settings.s);
+    T(rr_settings_start(0) && g_app.config.buffer_hours == 24); // none there: the defaults
+
+    g_rr.reread = keep_reread;
+    g_app.paths = keep_paths, g_app.config = keep_config;
+    remove_tree(root);
+}
+
+// A recorder that can't read settings.txt when it starts ends without recording anything, and main starts another until
+// one can: it counts as no crash, so nothing is stepped down. That one records into the player's folder.
+TEST(test_recorder_waits_for_settings)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_recorder_waits_for_settings", "no ffmpeg");
+        return;
+    }
+    wchar_t temp[MAX_PATH], home[MAX_PATH], old_home[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(home, MAX_PATH, L"%srekodr-test-recwait-%u", temp, GetCurrentProcessId());
+    bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", old_home, MAX_PATH) > 0;
+    SetEnvironmentVariableW(L"REKODR_HOME", home);
+    static Paths saved_paths;
+    static Config saved_config;
+    saved_paths = g_app.paths;
+    saved_config = g_app.config;
+    paths_init(&g_app.paths);
+    config_defaults(&g_app.config, g_app.paths);
+    g_app.config.fps = 30;
+    str_set(g_app.config.codec.s, "h264");
+    str_set(g_app.config.encoder.s, "cpu");
+    Path root = {}, mine, elsewhere = config_default_buffer_dir(g_app.paths);
+    wcscpy_s(root.s, home);
+    mine = path_join(root, L"mine");
+    g_app.config.buffer_dir = mine;
+    SHCreateDirectoryExW(0, mine.s, 0);
+    T(config_save(g_app.config, g_app.paths));
+    g_rec.detected = true;
+    for (i32 c = 0; c < CODEC_COUNT; c++) g_rec.works[c] = (u8)(1 << VENDOR_CPU);
+
+    static volatile LONG spawned;
+    spawned = 0;
+    g_sup = {};
+    g_sup.test_source = true;
+    g_sup.spawned = [] { InterlockedIncrement(&spawned); };
+    HANDLE held = CreateFileW(g_app.paths.settings.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    T(held != INVALID_HANDLE_VALUE);
+    recorder_start();
+    auto until = [](u32 ms, auto &&done) {
+        u64 end = GetTickCount64() + ms;
+        while (!done() && GetTickCount64() < end) Sleep(50);
+        return done();
+    };
+    T(until(30000, [] { return spawned >= 2; }));
+    T(!g_sup.stepdown && !g_sup.in_a_row && !g_sup.deaths[COUNT(g_sup.deaths) - 1]);
+    T(!path_exists(path_join(mine, L"video").s) && !path_exists(elsewhere.s));
+    CloseHandle(held);
+    T(until(30000, [] { return g_sup.recording; }));
+    T(path_exists(path_join(mine, L"video").s) && !path_exists(path_join(elsewhere, L"video").s));
+    recorder_stop();
+    if (g_sup.process) CloseHandle(g_sup.process);
+    CloseHandle(g_sup.thread);
+    CloseHandle(g_sup.stop);
+
+    Event e;
+    while (event_take(&e)) {}
+    g_sup = {};
+    g_rec.detected = false;
+    g_app.paths = saved_paths;
+    g_app.config = saved_config;
+    test_home_creds_end(home);
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
+    remove_tree(root);
+}
+
 // Quitting asks the recorder to end before anything else stops, and main may not get as far as waiting for it (it
 // crashed): it ends all the same. A clip asked for just before is whole, picture and sound, to the moment of the press.
 // The restart for a lost graphics device asks nothing: the recorder goes on.
