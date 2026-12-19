@@ -915,9 +915,9 @@ static Path work_file(const Path &dir, const wchar_t *fmt, i32 n)
 }
 
 // The half-written files saves and exports are writing (their "<name>.mp4.part"), one path a line (UTF-8) in
-// <local_dir>\parts.txt: a path is listed before the file is written and taken off when its job ends. What's
-// still listed at the next start was left by a crash, and parts_sweep deletes it, so a dead .part never holds
-// a name ("(2)") or sits in a folder for good. Only these files are deleted, never another program's .part.
+// <local_dir>\parts.txt: a path is listed, on the drive, before the file is written and taken off when its job ends.
+// What's still listed at the next start was left by a crash or a power cut, and parts_sweep deletes it, so a dead .part
+// never holds a name ("(2)") or sits in a folder for good. Only these files are deleted, never another program's .part.
 // A finished file that can't get its name, as a virus scanner has it open, is listed as "whole<TAB><path>": it gets
 // the name later (parts_name_waiting).
 static const char PART_WHOLE_MARK[] = "whole\t";
@@ -982,7 +982,8 @@ static bool parts_note(const Path &part, i32 state)
         if (!n) {
             ok = delete_file(list.s) || !path_exists(list.s);
         } else {
-            ok = write_whole_file(tmp.s, out) && replace_file(tmp.s, list.s);
+            bool to_drive = state != PART_GONE; // a file still listed that is gone does no harm
+            ok = write_whole_file(tmp.s, out, to_drive) && replace_file(tmp.s, list.s, to_drive);
             if (!ok) DeleteFileW(tmp.s);
         }
     }

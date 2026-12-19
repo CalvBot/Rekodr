@@ -349,14 +349,15 @@ static bool delete_file(const wchar_t *path)
 
 // Moves the finished `from` over `to`. A `to` another program holds open for a moment (a virus scanner or the
 // search indexer reading a file just written) is tried again for up to half a second. If it still can't, `from` is
-// deleted and the old `to` stays, with the move's error left for GetLastError.
-static bool replace_file(const wchar_t *from, const wchar_t *to)
+// deleted and the old `to` stays, with the move's error left for GetLastError. `to_drive`: it's on the drive when this
+// returns, so a power cut can't undo it.
+static bool replace_file(const wchar_t *from, const wchar_t *to, bool to_drive = false)
 {
-    DWORD e = 0;
+    DWORD e = 0, how = MOVEFILE_REPLACE_EXISTING | (to_drive ? MOVEFILE_WRITE_THROUGH : 0);
     for (i32 i = 0;; i++) {
         {
             FileChange change;
-            if (change.ok && MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING)) return true;
+            if (change.ok && MoveFileExW(from, to, how)) return true;
             e = GetLastError();
         }
         if (i == 20 || (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION)) break;
@@ -739,8 +740,8 @@ static char *read_file(const wchar_t *path, i64 *size_out, DWORD *err = 0)
 }
 
 // Writes `text` as the whole of the file at `path`, replacing it. False if it couldn't (the caller logs why it
-// mattered).
-static bool write_whole_file(const wchar_t *path, const char *text)
+// mattered). `to_drive`: Windows has written it to its drive when this returns; a drive that can't do that is let be.
+static bool write_whole_file(const wchar_t *path, const char *text, bool to_drive = false)
 {
     FileChange change;
     if (!change.ok) return false;
@@ -748,6 +749,7 @@ static bool write_whole_file(const wchar_t *path, const char *text)
     if (f == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
     BOOL ok = WriteFile(f, text, (DWORD)strlen(text), &written, 0);
+    if (ok && to_drive) FlushFileBuffers(f);
     CloseHandle(f);
     return ok && written == strlen(text);
 }
