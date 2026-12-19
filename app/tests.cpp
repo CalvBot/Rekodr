@@ -13119,7 +13119,10 @@ TEST(test_clip_display_name)
 
     // A new name is the file's and the only one, whichever scan listed the clip
     bool queued = g_lib.scan_queued, scanning = lib.scanning;
-    g_lib.scan_queued = true; // as if one waits already: none is started
+    g_lib.scan_queued = true; // as if one waits already: none is started, and nor are the library's threads
+    HANDLE keep_thread = g_lib.threads[0];
+    if (!keep_thread) g_lib.threads[0] = GetCurrentThread();
+    Path keep_dirs[] = {g_lib.save_dir, g_lib.buffer_dir, g_lib.cache_dir};
     str_set(lib.rename_buf, "Better name");
     T(lib_rename_apply());
     T(!strcmp(lib.items[0].name, "Better name") && !lib.items[0].display_name[0]);
@@ -13148,6 +13151,8 @@ TEST(test_clip_display_name)
     T(!c.name[0] && path_exists(lib_item_path(items[0]).s));
 
     g_lib.scan_queued = queued, lib.scanning = scanning;
+    g_lib.threads[0] = keep_thread;
+    g_lib.save_dir = keep_dirs[0], g_lib.buffer_dir = keep_dirs[1], g_lib.cache_dir = keep_dirs[2];
     g_lib.renamed_count = 0;
     lib.item_count = g_lib.item_count = 0;
     g_game_override_count = g_name_count = 0;
