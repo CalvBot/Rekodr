@@ -21369,7 +21369,8 @@ TEST(test_uninstall_parts)
                  APP_NAME " again picks up what was kept."));
     install_done_text(all, true, t, sizeof t);
     T(strstr(t, " again picks up what was kept. Your shared links keep working. To take them down, "
-                "delete the bucket and the Worker named rekodr in Cloudflare's dashboard.") != 0);
+                "delete the bucket, the Worker named rekodr and the API token named Rekodr in Cloudflare's "
+                "dashboard.") != 0);
     install_done_text(none, false, t, sizeof t);
     T(strstr(t, "Your settings and replay buffer are deleted. Your clips and saved sessions are kept.") == t);
     static InstallView v;
