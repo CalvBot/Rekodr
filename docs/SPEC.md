@@ -265,7 +265,12 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   the folder stays. Whenever the folder changes, the footage moves with it, with its
   progress on the Buffer folder row: renamed at once on the same drive; on another drive copied while recording
   goes on, then switched in a pause of a moment, and only then deleted from the old folder. A drive without room
-  for the footage and 2 GB more keeps the buffer where it was. The timeline shows the footage all along. While its
+  for the footage and 2 GB more keeps the buffer where it was. Another folder picked in the setup during a move stops
+  it: the copies made are deleted, and the buffer goes from where it was to the folder picked last. A move already past
+  its switch is finished first. A move that was cut off goes on at the next start. While an update is on trial none
+  starts by itself.
+  A folder that already holds a buffer is recorded into as it is, under the same limits, and the footage in the old
+  folder stays there. The timeline shows the footage all along. While its
   drive is missing (an unplugged USB drive), the buffer records to
   `%LOCALAPPDATA%\Rekodr\buffer` and goes back when the drive returns.
 - **Track layout in every saved file:**
