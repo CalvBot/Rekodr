@@ -797,12 +797,16 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
         stream_span(w->buf, w->streams[i], &start, &avail_end);
         const AudioStreamInfo &st = w->buf.streams[w->streams[i]];
         i64 base = st.start_us + opus_seg_first_us(w->buf.audio_segs[st.first_seg + w->stream_segs[i][0]].start_us - st.start_us);
-        i32 n = 0;
+        SoundPart heard[16];
+        i32 n = 0, heard_n = sound_parts(w->buf, w->streams[i], heard, COUNT(heard));
         for (i32 k = 0; k < w->piece_count; k++) {
             const Piece &p = w->pieces[k];
-            i64 from = p.start_us > start ? p.start_us : start;
-            i64 to = p.end_us < avail_end ? p.end_us : avail_end;
-            if (to - from > 1000) w->parts[n++] = {from - base, to - base, p.offset_us + (from - p.start_us)};
+            for (i32 h = 0; h < heard_n && n < COUNT(w->parts); h++) {
+                i64 from = p.start_us > start ? p.start_us : start, to = p.end_us < avail_end ? p.end_us : avail_end;
+                if (heard[h].from > from) from = heard[h].from;
+                if (heard[h].to < to) to = heard[h].to;
+                if (to - from > 1000) w->parts[n++] = {from - base, to - base, p.offset_us + (from - p.start_us)};
+            }
         }
         w->stream_parts[i] = n;
         if (n > 1) {

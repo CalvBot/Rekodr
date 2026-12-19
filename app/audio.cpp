@@ -39,6 +39,7 @@ static const i64 AUDIO_LINGER_US = 30000000; // a stream closes once its app has
 static const i64 AUDIO_GAP_US    = 20000;    // pad gaps longer than this with silence...
 static const i64 AUDIO_LATE_US   = 40000;    // ...and trim audio arriving later than this, keeping the stream on time
 static const i64 AUDIO_JUMP_US   = 5000000;  // a gap longer than this (a sleep, the clock catching up) ends the file
+static const i64 AUDIO_BACK_US   = 1000000;  // ...and so does a packet this much before the end of what's written
 
 enum AudioEventKind : u8 {
     AE_NONE,
@@ -458,6 +459,12 @@ static bool writer_place(AudioWriter *w, const u8 *bytes, u32 n, i64 t_us)
 // file ends, and the next packet starts a new one.
 static bool writer_jumped(const AudioWriter *w, i64 t_us) { return t_us - writer_expected_us(w) > AUDIO_JUMP_US; }
 
+// Whether a packet at `t_us` comes after the clock went back (a run's new anchor, once the system clock was set back
+// or the clock had drifted ahead of it). Trimmed, the sound would be silent for that long and then go on in the old
+// file: the file ends, and the packet starts a new one, as the picture starts a new run. Packets come at most a
+// fraction of a second late, so they never get here; a smaller step loses that much sound (writer_place).
+static bool writer_went_back(const AudioWriter *w, i64 t_us) { return writer_expected_us(w) - t_us > AUDIO_BACK_US; }
+
 // Nothing arrived for a while (the app is quiet): fill with silence up to shortly before now.
 static bool writer_idle(AudioWriter *w)
 {
@@ -776,8 +783,8 @@ static bool writer_follow(AudioWriter *writer, AudioWorker *w)
     return other;
 }
 
-// Adds a packet of w's sound that started at `t_us`, starting a file when none is open, after a jump, and in a
-// buffer folder that changed. `device`: the input's endpoint id. 0, or what failed.
+// Adds a packet of w's sound that started at `t_us`, starting a file when none is open, after a jump either way, and
+// in a buffer folder that changed. `device`: the input's endpoint id. 0, or what failed.
 static const char *writer_take(AudioWriter *writer, AudioWorker *w, const char *device, const u8 *packet, u32 bytes,
                                i64 t_us)
 {
@@ -785,6 +792,9 @@ static const char *writer_take(AudioWriter *writer, AudioWorker *w, const char *
     if (writer->open && writer_jumped(writer, t_us)) {
         log_line("%s: the audio jumped %.1f s ahead (a sleep, or the clock catching up): a new file", w->exe.s,
                  (t_us - writer_expected_us(writer)) / 1e6);
+        writer_finish(writer, w->exe.s);
+    } else if (writer->open && writer_went_back(writer, t_us)) {
+        log_line("%s: the clock went back %.1f s: a new file", w->exe.s, (writer_expected_us(writer) - t_us) / 1e6);
         writer_finish(writer, w->exe.s);
     }
     if (!writer->open &&

@@ -214,11 +214,16 @@ static i32 play_list_buffer(PlayList *l, const BufferIdx &b, const Path &buffer_
         play_list_lane(l);
         l->lanes[l->lane_n - 1].joined = true;
         l->lanes[l->lane_n - 1].src = s;
+        SoundPart parts[16];
+        i32 part_n = sound_parts(b, s, parts, COUNT(parts));
         for (; i < last; i++) {
             const AudioSeg &a = b.audio_segs[i];
             i64 at = seg_at(a), end = seg_end(a);
             if (end <= from || at >= to) continue;
-            play_list_audio(l, dir, a.name, at, end);
+            for (i32 k = 0; k < part_n; k++) {
+                i64 x = at > parts[k].from ? at : parts[k].from, z = end < parts[k].to ? end : parts[k].to;
+                if (z > x) play_list_audio(l, dir, a.name, x, z, (f64)(x - at) / 1e6);
+            }
         }
     }
     return left_out;

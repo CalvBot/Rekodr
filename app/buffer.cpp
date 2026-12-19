@@ -507,6 +507,54 @@ static void buffer_idx_copy(BufferIdx *dst, const BufferIdx *src)
     dst->video_written_us = src->video_written_us;
 }
 
+// One source's streams never sound at once: an app or an input is recorded by one worker. Two that cover the same
+// moments are from before and after the clock went back (writer_went_back), and played together they'd be heard twice,
+// one of them against the wrong picture. The one that starts later is heard, as the later video run is seen
+// (segs_tidy), and only as far as it reaches: past its end the other goes on, so footage from before the clock went
+// back keeps its sound until it's recorded over.
+//
+// Writes to `out` the stretches of stream s that are to be heard, oldest first; returns how many. Nearly always it's
+// all of it, from INT64_MIN to INT64_MAX.
+struct SoundPart { i64 from, to; };
+static i32 sound_parts(const BufferIdx &b, i32 s, SoundPart *out, i32 cap)
+{
+    const AudioStreamInfo &me = b.streams[s];
+    if (!me.seg_count || cap < 1) return 0;
+    // A segment being written has no end yet: it's 10 s at most, and listed a moment later
+    auto end_of = [&](const AudioStreamInfo &st) {
+        const AudioSeg &last = b.audio_segs[st.first_seg + st.seg_count - 1];
+        return last.open ? last.start_us + 12 * 1000000LL : last.end_us;
+    };
+    const i64 end = end_of(me);
+    out[0] = {INT64_MIN, INT64_MAX};
+    i32 n = 1;
+    for (i32 o = 0; o < b.stream_count; o++) {
+        const AudioStreamInfo &st = b.streams[o];
+        // One that starts as this one ends (a worker that began again) isn't over it
+        if (st.start_us <= me.start_us || st.start_us > end - 50000 || !st.seg_count) continue;
+        if (st.pid != me.pid || st.mic != me.mic || strcmp(st.exe, me.exe) || strcmp(st.path, me.path)) continue;
+        const i64 a = b.audio_segs[st.first_seg].start_us, z = end_of(st);
+        for (i32 i = 0; i < n; i++) {
+            SoundPart p = out[i];
+            if (a >= p.to || z <= p.from) continue;
+            bool before = a > p.from, after = z < p.to;
+            if (before && after && n < cap) {
+                memmove(&out[i + 2], &out[i + 1], (n - i - 1) * sizeof *out);
+                out[i] = {p.from, a}, out[i + 1] = {z, p.to};
+                n++, i++;
+            } else if (before) {
+                out[i].to = a;
+            } else if (after) {
+                out[i].from = z;
+            } else {
+                memmove(&out[i], &out[i + 1], (n - i - 1) * sizeof *out);
+                n--, i--;
+            }
+        }
+    }
+    return n;
+}
+
 // The last index buffer_read_cached read, shared by the Timeline, saves and kill lists so each read takes only what
 // changed since. `forget` makes the next read a whole one (footage deleted mid-run, erase.cpp); `used` is the tick of
 // the last read, for buffer_cache_trim.

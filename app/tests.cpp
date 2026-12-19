@@ -1582,6 +1582,141 @@ TEST(test_clock_catch_up)
     T(!writer_jumped(&w, w.start_us + 10000000 + 20000));
     T(!writer_jumped(&w, w.start_us + 14000000));
     T(writer_jumped(&w, w.start_us + 10000000 + AUDIO_JUMP_US + 1000));
+    T(!writer_went_back(&w, w.start_us + 10000000 - 300000)); // a late packet
+    T(!writer_went_back(&w, w.start_us + 10000000 - AUDIO_BACK_US));
+    T(writer_went_back(&w, w.start_us + 10000000 - AUDIO_BACK_US - 1000));
+}
+
+// The clock goes back 5 s while an input is recorded: its sound goes on in a new file at once, and where both files
+// cover the same moments only the later one is played. Half a second back stays in one file. Another input's sound at
+// that time isn't touched.
+TEST(test_sound_clock_back)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-clockback-%u", temp, GetCurrentProcessId());
+    remove_tree(root);
+    SHCreateDirectoryExW(0, root.s, 0);
+
+    static AudioWorker w;
+    static AudioWriter writer;
+    static f32 pcm[480 * 2];
+    i64 n = 0;
+    auto start = [&](const char *path, i32 pid) {
+        w = {}, writer = {};
+        writer.wave = INVALID_HANDLE_VALUE, writer.wave_chunk = -1;
+        w.kind = AUDIO_MIC, w.wave_ms = 1, w.buffer_dir = root, w.pid = pid;
+        str_set(w.exe.s, "mic");
+        strcpy_s(w.path, path);
+    };
+    auto feed = [&](i64 *t, i32 packets) { // 10 ms each, as a capture hands them over
+        bool ok = true;
+        for (i32 k = 0; k < packets; k++, *t += 10000) {
+            for (i32 i = 0; i < 480; i++, n++) pcm[2 * i] = pcm[2 * i + 1] = 0.3f * sinf((f32)(n % 480) * 0.0576f);
+            ok &= !writer_take(&writer, &w, "", (const u8 *)pcm, sizeof pcm, *t);
+        }
+        return ok;
+    };
+    const i64 t0 = 1767268800000000, sec = 1000000;
+
+    start("", 0);
+    i64 t = t0;
+    T(feed(&t, 1500)); // 15 s
+    t -= 500000;
+    T(feed(&t, 250)); // half a second back: 2 s more in the same file
+    T(writer.start_us == t0 && llabs(writer_expected_us(&writer) - (t0 + 17 * sec)) < 50000);
+    t -= 5 * sec;
+    i64 again = t; // 12 s in
+    T(feed(&t, 1000));
+    T(writer.start_us == again && llabs(writer_expected_us(&writer) - (again + 10 * sec)) < 50000);
+    writer_finish(&writer, "mic");
+    start("another input", 0);
+    t = t0 + 2 * sec;
+    T(feed(&t, 1500));
+    writer_finish(&writer, "another");
+
+    static BufferIdx b;
+    b = {};
+    T(buffer_read(root, &b) && b.stream_count == 3);
+    i64 whole = 0;
+    for (i32 i = 0; i < b.audio_seg_count; i++) whole += b.audio_segs[i].end_us - b.audio_segs[i].start_us;
+    T(llabs(whole - 42 * sec) < 200000); // 17 s and 10 s of the first input, 15 s of the other
+    PlayList l = {};
+    play_list_buffer(&l, b, root, t0, t0 + 30 * sec);
+    T(l.lane_n == 3);
+    // The start of the first input's stream that plays at `at`; 0 = none, -1 = more than one
+    auto heard = [&](i64 at) {
+        i64 from = 0;
+        for (i32 k = 0; k < l.lane_n; k++) {
+            const AudioStreamInfo &st = b.streams[l.lanes[k].src];
+            bool in = false;
+            for (i32 c = l.lanes[k].first; c < l.lanes[k].first + l.lanes[k].n; c++)
+                in |= l.aclips[c].at_us <= at && at < l.aclips[c].end_us;
+            if (in && !st.path[0]) from = from ? -1 : st.start_us;
+        }
+        return from;
+    };
+    i32 wrong = 0;
+    for (i64 at = t0 + sec / 8; at < again + 10 * sec - sec / 8; at += sec / 4)
+        wrong += heard(at) != (at < again ? t0 : again);
+    T(wrong == 0);
+    play_list_free(&l);
+    buffer_idx_free(&b);
+    T(remove_tree(root));
+}
+
+// The clock goes back hours: an app recorded from 10 to 14 h goes on in a new file at 11 h. A clip of the moments
+// just before the step keeps its sound, and so does the old footage the new file hasn't reached; what it has reached
+// has the new sound alone.
+TEST(test_sound_clock_back_hours)
+{
+    const i64 sec = 1000000, hour = 3600 * sec;
+    static AudioStreamInfo st[3];
+    static AudioSeg segs[4];
+    for (AudioStreamInfo &s : st) s = {}, str_set(s.exe, "game.exe"), s.pid = 7, s.seg_count = 1;
+    for (AudioSeg &g : segs) g = {};
+    st[0].start_us = 10 * hour, st[0].first_seg = 0;
+    segs[0].start_us = 10 * hour, segs[0].end_us = 14 * hour;
+    st[1].start_us = 11 * hour, st[1].first_seg = 1, st[1].seg_count = 2;
+    segs[1].start_us = 11 * hour;
+    st[2].start_us = 10 * hour + 60 * sec, st[2].first_seg = 3, st[2].pid = 8; // the app's other process
+    segs[3].start_us = st[2].start_us, segs[3].end_us = 14 * hour;
+    BufferIdx b = {};
+    b.streams = st, b.stream_count = 3, b.audio_segs = segs, b.audio_seg_count = 4;
+    SaveWork *w = &g_save_work;
+    auto parts = [&](i64 from, i64 to, i32 s) { // how many stretches of stream s a save of [from, to) takes
+        w->buf = b;
+        w->cfg = {}, w->req = {};
+        w->req.audio = CLIP_AUDIO_DEFAULT;
+        w->stream_count = 3;
+        for (i32 i = 0; i < 3; i++)
+            w->streams[i] = i, w->stream_segs[i][0] = 0, w->stream_segs[i][1] = st[i].seg_count;
+        w->pieces[0] = {from, to, 0};
+        w->piece_count = 1, w->game_count = 0;
+        make_tracks(w);
+        make_graph(w, to - from, true);
+        return w->stream_parts[s];
+    };
+    // Moments after the step: the new file's first segment is listed, its second being written
+    segs[1].end_us = 11 * hour + 10 * sec;
+    segs[2].start_us = segs[1].end_us, segs[2].open = true;
+    T(parts(14 * hour - 30 * sec, 14 * hour, 0) == 1); // all of it, from the old file
+    T(strstr(w->graph, "atrim=start=14370.0") != 0);
+    T(parts(11 * hour + 2 * sec, 11 * hour + 8 * sec, 0) == 0); // recorded over
+    T(parts(11 * hour + 2 * sec, 11 * hour + 8 * sec, 1) == 1);
+    T(parts(11 * hour + 2 * sec, 11 * hour + 8 * sec, 2) == 1); // another process is heard with it
+    // Two and a half hours later
+    segs[2].open = false, segs[2].end_us = 13 * hour + hour / 2;
+    T(parts(13 * hour, 13 * hour + 30 * sec, 0) == 0 && w->stream_parts[1] == 1);
+    T(parts(14 * hour - 30 * sec, 14 * hour, 0) == 1);
+    T(parts(11 * hour - 5 * sec, 14 * hour, 0) == 2 && w->stream_parts[1] == 1); // before it and after it
+    // The old file's lane in Play, the same way
+    SoundPart p[4];
+    T(sound_parts(b, 0, p, 4) == 2 && p[0].to == 11 * hour && p[1].from == segs[2].end_us);
+    T(sound_parts(b, 1, p, 4) == 1 && p[0].from == INT64_MIN && p[0].to == INT64_MAX);
+    w->buf = {};
+    w->stream_count = w->piece_count = 0;
 }
 
 // ffmpeg.exe's arguments, for the fixtures that run it
@@ -4246,6 +4381,7 @@ TEST(test_play_engine)
             AudioStreamInfo &st = big.streams[k];
             snprintf(st.dir, sizeof st.dir, "s%d_app_old", k);
             str_set(st.exe, "old.exe");
+            st.pid = 100 + k;
             st.start_us = old_at + k;
             st.first_seg = b->audio_seg_count + k, st.seg_count = 1;
             AudioSeg &a = big.audio_segs[st.first_seg];
