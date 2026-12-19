@@ -6827,6 +6827,8 @@ struct BackupTest {
     ~BackupTest()
     {
         g_read_fail = 0;
+        g_backup_info = GetFileInformationByHandle;
+        g_backup_final = GetFinalPathNameByHandleW;
         g_app.paths.local_dir = was_local;
         DeleteCriticalSection(&g_backup.lock);
         g_backup.state = BACKUP_IDLE;
@@ -6977,6 +6979,104 @@ TEST(test_backup_same_folder)
     g_backup.to = path_join(b.root, L"from2");
     g_backup.cap_gb = -1;
     T(b.run() == BACKUP_DONE && g_backup.done == 2 && kept());
+}
+
+// Drives that give no IDs, as FAT32 for its top folder and some shares for all: the backup runs, deletes its own copies
+// and still sees that two folders are one. Without a real path the IDs do. With neither there is no run.
+static Path g_bt_root;
+
+static BOOL WINAPI bt_id_zero(HANDLE h, LPBY_HANDLE_FILE_INFORMATION info)
+{
+    BOOL ok = GetFileInformationByHandle(h, info);
+    info->nFileIndexHigh = info->nFileIndexLow = 0;
+    return ok;
+}
+
+static BOOL WINAPI bt_id_fails(HANDLE, LPBY_HANDLE_FILE_INFORMATION)
+{
+    SetLastError(ERROR_INVALID_FUNCTION);
+    return FALSE;
+}
+
+static DWORD WINAPI bt_path_fails(HANDLE, LPWSTR, DWORD, DWORD)
+{
+    SetLastError(ERROR_INVALID_FUNCTION);
+    return 0;
+}
+
+// The test's folders as shares: \\nas\from, \\nas\to
+static DWORD WINAPI bt_path_share(HANDLE h, LPWSTR out, DWORD cap, DWORD flags)
+{
+    wchar_t real[MAX_PATH];
+    const wchar_t *top = wcsrchr(g_bt_root.s, L'\\');
+    if (!GetFinalPathNameByHandleW(h, real, MAX_PATH, flags)) return 0;
+    const wchar_t *rest = wcsstr(real, top);
+    return rest ? (DWORD)swprintf(out, cap, L"\\\\?\\UNC\\nas%s", rest + wcslen(top)) : 0;
+}
+
+// Two names for one share, in turn
+static DWORD WINAPI bt_path_two_shares(HANDLE, LPWSTR out, DWORD cap, DWORD)
+{
+    static i32 calls;
+    return (DWORD)swprintf(out, cap, L"\\\\?\\UNC\\nas\\share %d", calls++ % 2);
+}
+
+TEST(test_backup_no_ids)
+{
+    const struct {
+        BOOL(WINAPI *info)(HANDLE, LPBY_HANDLE_FILE_INFORMATION);
+        DWORD(WINAPI *path)(HANDLE, LPWSTR, DWORD, DWORD);
+    } kinds[] = {{bt_id_zero, GetFinalPathNameByHandleW},
+                 {bt_id_fails, GetFinalPathNameByHandleW},
+                 {bt_id_fails, bt_path_share},
+                 {GetFileInformationByHandle, bt_path_fails}};
+    const wchar_t *a = L"Clips\\2026\\a.mp4", *c = L"Clips\\2026\\c.mp4", *fav = L"Data\\favourites.txt";
+    for (const auto &kind : kinds) {
+        BackupTest b(L"backup-no-ids");
+        g_bt_root = b.root;
+        g_backup_info = kind.info;
+        g_backup_final = kind.path;
+        b.put(b.from, a, "aaaa", 7200);
+        b.put(b.from, c, "cccccc", 9000);
+        b.put(b.from, fav, "one", 7200);
+        T(b.run() == BACKUP_DONE && g_backup.done == 3);
+        T(b.run() == BACKUP_DONE && !g_backup.total && !g_backup.blocked);
+        b.put(b.from, fav, "two, longer", 3600); // written over
+        T(b.run() == BACKUP_DONE && g_backup.done == 1 && !g_backup.blocked && b.holds(b.to, fav, "two, longer"));
+        // Past the cap, but the save folder's own file through a link: it stays. As a copy of its own it goes
+        b.gone(b.to, c);
+        T(CreateHardLinkW(path_join(b.to, c).s, path_join(b.from, c).s, 0) != 0);
+        g_backup.cap_gb = 16e-9f;
+        T(b.run() == BACKUP_DONE && !g_backup.dropped && b.holds(b.to, c, "cccccc") && b.holds(b.from, c, "cccccc"));
+        b.gone(b.to, c);
+        T(CopyFileW(path_join(b.from, c).s, path_join(b.to, c).s, TRUE) != 0);
+        T(b.run() == BACKUP_DONE && g_backup.dropped == 1 && b.holds(b.from, c, "cccccc"));
+        // Deleted for 30 days
+        b.gone(b.from, a);
+        b.run();
+        T(b.age() == 1 && b.run() == BACKUP_DONE && g_backup.dropped == 1 && !path_exists(path_join(b.to, a).s));
+        // The same folder, one inside it and one around it
+        b.put(b.from, a, "aaaa", 7200);
+        Path other = {};
+        swprintf(other.s, MAX_PATH, L"\\\\?\\%s", b.from.s);
+        const Path tos[] = {b.from, other, path_join(b.from, L"Backup"), b.root};
+        for (const Path &to : tos) {
+            g_backup.to = to;
+            T(b.run() == BACKUP_FAILED && strstr(g_backup.error, "are the same, or one is inside") && !g_backup.done);
+        }
+        T(b.holds(b.from, a, "aaaa") && b.holds(b.from, c, "cccccc"));
+    }
+    BackupTest b(L"backup-no-ids");
+    b.put(b.from, a, "aaaa", 7200);
+    g_backup_info = bt_id_fails;
+    // One folder that two shares show under two names: the file made in one is seen in the other
+    g_backup.to = b.from;
+    g_backup_final = bt_path_two_shares;
+    T(b.run() == BACKUP_FAILED && strstr(g_backup.error, "are the same, or one is inside"));
+    // Neither an ID nor a path
+    g_backup.to = b.to;
+    g_backup_final = bt_path_fails;
+    T(b.run() == BACKUP_FAILED && strstr(g_backup.error, "it can't be told") && !path_exists(path_join(b.to, a).s));
 }
 
 // Files in the backup folder that aren't the backup's copies: never deleted, written over or counted to the cap.

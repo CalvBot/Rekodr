@@ -319,12 +319,15 @@ static void backup_list(BackupList *l, i64 now)
 // Which folders the two are
 
 struct BackupFolder {
-    Path path; // without links and mapped drives in it
-    u32 volume;
-    u64 id;
+    Path path;  // the real one, without links and mapped drives in it
+    u32 volume; // 0 when the drive doesn't say
+    u64 id;     // 0 when the drive gives none: FAT32 doesn't for its top folder, some shares for nothing
 };
 
-// A folder's (or file's) volume and ID: 0, or the error. Some drives give no ID: that's an error too.
+static BOOL(WINAPI *g_backup_info)(HANDLE, LPBY_HANDLE_FILE_INFORMATION) = GetFileInformationByHandle; // tests' own
+static DWORD(WINAPI *g_backup_final)(HANDLE, LPWSTR, DWORD, DWORD) = GetFinalPathNameByHandleW;        // tests' own
+
+// What a folder (or file) is known by: 0, or the error when it has neither an ID nor a real path.
 static DWORD backup_folder(const wchar_t *path, BackupFolder *out)
 {
     *out = {};
@@ -332,22 +335,36 @@ static DWORD backup_folder(const wchar_t *path, BackupFolder *out)
                            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
     if (h == INVALID_HANDLE_VALUE) return GetLastError();
     BY_HANDLE_FILE_INFORMATION info;
-    DWORD err = GetFileInformationByHandle(h, &info) ? 0 : GetLastError();
-    DWORD n = err ? 0 : GetFinalPathNameByHandleW(h, out->path.s, MAX_PATH, 0);
-    if (!err && (!n || n >= MAX_PATH)) err = n ? ERROR_FILENAME_EXCED_RANGE : GetLastError();
+    if (g_backup_info(h, &info)) {
+        out->volume = info.dwVolumeSerialNumber;
+        out->id = ((u64)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    } else {
+        DWORD serial = 0;
+        if (GetVolumeInformationByHandleW(h, 0, 0, &serial, 0, 0, 0, 0)) out->volume = serial;
+    }
+    DWORD n = g_backup_final(h, out->path.s, MAX_PATH, 0);
+    DWORD err = !n ? GetLastError() : n >= MAX_PATH ? ERROR_FILENAME_EXCED_RANGE : 0;
     CloseHandle(h);
-    if (err) return err;
-    out->volume = info.dwVolumeSerialNumber;
-    out->id = ((u64)info.nFileIndexHigh << 32) | info.nFileIndexLow;
-    return out->id ? 0 : ERROR_NOT_SUPPORTED;
+    if (!err) return 0;
+    if (!out->id) return err;
+    // Some virtual drives have no real path: the one it was asked by, written the same way
+    Path full = {};
+    n = GetFullPathNameW(path, MAX_PATH, full.s, 0);
+    if (!n || n >= MAX_PATH) return ERROR_FILENAME_EXCED_RANGE;
+    bool done = !wcsncmp(full.s, L"\\\\?\\", 4), share = !done && !wcsncmp(full.s, L"\\\\", 2);
+    return swprintf(out->path.s, MAX_PATH, L"%s%s", done ? L"" : share ? L"\\\\?\\UNC\\" : L"\\\\?\\",
+                    full.s + (share ? 2 : 0)) < 0 ? ERROR_FILENAME_EXCED_RANGE : 0;
 }
 
-// Whether `in` is the folder `of` or inside it, going up from `in` to its drive or share. *err when a folder on the
-// way can't be read.
-static bool backup_within(const BackupFolder &in, const BackupFolder &of, DWORD *err)
+// Whether `in` is the folder `of` or inside it: by their real paths, then by the IDs of the folders from `in` up to its
+// drive or share, as one folder can have two paths there.
+static bool backup_within(const BackupFolder &in, const BackupFolder &of)
 {
+    size_t l = wcslen(of.path.s);
+    if (l && of.path.s[l - 1] == L'\\') l--;
+    if (!_wcsnicmp(in.path.s, of.path.s, l) && (!in.path.s[l] || in.path.s[l] == L'\\')) return true;
     BackupFolder at = in;
-    for (;;) {
+    for (i32 i = 0; of.id && i < MAX_PATH; i++) {
         if (at.volume == of.volume && at.id == of.id) return true;
         Path up = at.path;
         wchar_t *root = up.s + (wcsncmp(up.s, L"\\\\?\\", 4) ? 0 : 4);
@@ -358,8 +375,9 @@ static bool backup_within(const BackupFolder &in, const BackupFolder &of, DWORD 
         if (parts < (_wcsnicmp(root, L"UNC\\", 4) ? 1 : 3)) return false; // at a drive, or UNC\<server>\<share>
         wchar_t *slash = wcsrchr(root, L'\\');
         slash[parts == 1] = 0; // "C:\" keeps its backslash
-        if ((*err = backup_folder(up.s, &at)) != 0) return false;
+        if (backup_folder(up.s, &at)) return false; // not ours to read: the paths have told
     }
+    return false;
 }
 
 // Why the backup can't run between the two folders, "" when it can: they are one folder, under whatever names, one is
@@ -371,7 +389,7 @@ static void backup_folders_check(const Path &from, const Path &to, bool probe, B
     why[0] = 0;
     DWORD err = backup_folder(from.s, f);
     if (!err) err = backup_folder(to.s, t);
-    bool one = !err && (backup_within(*t, *f, &err) || (!err && backup_within(*f, *t, &err)));
+    bool one = !err && (backup_within(*t, *f) || backup_within(*f, *t));
     if (!one && !err && probe) {
         wchar_t name[48];
         LARGE_INTEGER tick;
@@ -588,9 +606,19 @@ static bool backup_free(const Path &to, u64 *bytes)
 // can't be told.
 static bool backup_two_files(const BackupFile &e)
 {
+    Path src = path_join(g_backup.from, e.rel), dst = path_join(g_backup.to, e.rel);
     BackupFolder s, d;
-    return !backup_folder(path_join(g_backup.from, e.rel).s, &s) && !backup_folder(path_join(g_backup.to, e.rel).s, &d) &&
-           (s.volume != d.volume || s.id != d.id);
+    if (backup_folder(src.s, &s) || backup_folder(dst.s, &d) || !_wcsicmp(s.path.s, d.path.s)) return false;
+    if (s.id && d.id && (s.volume == d.volume || s.id != d.id)) return s.id != d.id;
+    // Without IDs, or with one ID on what may be two shares of one drive: one file, held by us alone under the one name,
+    // can't be opened by the other
+    HANDLE held = CreateFileW(dst.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    if (held == INVALID_HANDLE_VALUE) return false;
+    HANDLE other = CreateFileW(src.s, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                               OPEN_EXISTING, 0, 0);
+    if (other != INVALID_HANDLE_VALUE) CloseHandle(other);
+    CloseHandle(held);
+    return other != INVALID_HANDLE_VALUE;
 }
 
 // Whether the backup's file still is the copy we left there, looked at just before it's deleted or written over. False
@@ -743,6 +771,7 @@ static void backup_run(bool measure)
     Path list = {};
     BackupOwns own = {};
     i32 listed = 0;
+    bool known = false; // whether the save folder is told from another one at its path later
     if (backup_dir_exists(g_backup.to.s)) { // a measure can come before the folder is made
         char why[160];
         BackupFolder from, to;
@@ -751,6 +780,7 @@ static void backup_run(bool measure)
             if (!measure) backup_fail(0, "%s", why);
             return;
         }
+        known = from.volume || from.id;
         list = backup_list_path(from, to);
         g_backup.list_hash = backup_rel_hash(list.s);
         DWORD err = 0;
@@ -799,7 +829,7 @@ static void backup_run(bool measure)
             e.older = e.changed = true;
             e.at_bk = false;
         }
-    backup_plan(l.f, l.n, backup_cap(g_backup.cap_gb, left + held), now, g_backup.sessions, listed > 0);
+    backup_plan(l.f, l.n, backup_cap(g_backup.cap_gb, left + held), now, g_backup.sessions, listed > 0 && known);
     // All of them before the list is written, as the next run renames none. One still being written makes room too: the
     // next run copies it
     u64 older = 0;
