@@ -2426,6 +2426,7 @@ static bool gpu_texture_bgra(i32 w, i32 h, ID3D11Texture2D **tex, ID3D11ShaderRe
 #include "editor.cpp"
 #include "evicons.cpp"
 #include "timeline.cpp"
+#include "oldlinks.cpp"
 #include "oldbuf.cpp"
 #include "streamdeck.cpp"
 #include "options.cpp"

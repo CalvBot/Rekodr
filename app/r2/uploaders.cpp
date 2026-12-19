@@ -416,6 +416,7 @@ static void r2_run_uploader(const R2Task &t)
     s.bytes = size.QuadPart;
     s.uploaded_us = now_us();
     s.lib_key = g_r2.work[t.slot].lib_key; // as known now (r2_source_known)
+    s.edited = g_r2.work[t.slot].edited;
     s.seconds = t.seconds;
     s.preview = t.preview;
     str_set(s.url, url);

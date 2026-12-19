@@ -4,7 +4,8 @@
 // History: <config_dir>\shares.tsv, one share a line, oldest first:
 //   key  version  state  bytes  uploaded_us  lib_key  host  paused  pause_us  page_w  page_h  url
 //   title  game  path  social  social_w  social_h  seconds  preview  marks
-// state: 0 plays, 1 removed, 2 lost (R2Share.lost).
+// state: 0 plays, 1 removed, 2 lost (R2Share.lost); for one not removed, 4 more when the clip was edited since
+// (R2Share.edited), and 8 more when it's to play again once it has that (R2Share.bring by hand).
 // A row as 0.3.1 wrote it is read too: it has `pinned` and `removed` (0 or 1 each) for `state`, and `hidden` after
 // `paused`. A line that can't be read stays in the file as it is (g_r2.unread), after the rows.
 
@@ -21,9 +22,10 @@ static bool r2_history_write(const Path &file, const R2Share *s, i32 n, const ch
     FILE *f = _wfopen(part.s, L"wb");
     if (!f) return false;
     for (i32 i = 0; i < n; i++) {
-        fprintf(f, "%s\t%d\t%d\t%lld\t%lld\t%llu\t%d\t%d\t%lld\t%d\t%d\t", s[i].key, s[i].version,
-                s[i].removed ? 1 : s[i].lost ? 2 : 0, s[i].bytes, s[i].uploaded_us, s[i].lib_key, (int)s[i].host,
-                (int)s[i].paused, s[i].pause_us, s[i].page_w, s[i].page_h);
+        i32 state = s[i].removed ? 1 : (s[i].lost ? 2 : 0) + (s[i].edited ? 4 : 0) + (s[i].bring == 2 ? 8 : 0);
+        fprintf(f, "%s\t%d\t%d\t%lld\t%lld\t%llu\t%d\t%d\t%lld\t%d\t%d\t", s[i].key, s[i].version, state, s[i].bytes,
+                s[i].uploaded_us, s[i].lib_key, (int)s[i].host, (int)s[i].paused, s[i].pause_us, s[i].page_w,
+                s[i].page_h);
         r2_tsv_field(f, s[i].url, false);
         r2_tsv_field(f, s[i].title, false);
         r2_tsv_field(f, s[i].game, false);
@@ -102,8 +104,11 @@ static i32 r2_history_read(const Path &file, R2Share *out, i32 max, char **unrea
             s = {};
             str_set(s.key, f[0]);
             s.version = atoi(f[1]);
-            s.removed = f[2][0] == '1';
-            s.lost = f[2][0] == '2';
+            i32 state = atoi(f[2]);
+            s.removed = (state & 3) == 1;
+            s.lost = (state & 3) == 2;
+            s.edited = (state & 4) != 0;
+            s.bring = state & 8 ? 2 : 0;
             s.bytes = _atoi64(f[3]);
             s.uploaded_us = _atoi64(f[4]);
             s.lib_key = _strtoui64(f[5], 0, 10);

@@ -598,10 +598,12 @@ TEST(test_share_link_update)
         s.expires_us = expires;
         s.bytes = 500;
     };
+    bool edited_again = false; // while its copy is on its way
     auto update = [&]() { // the edited clip's copy goes into it
         i32 slot = r2_new_job();
         u32 id = g_r2.jobs[slot].id;
         g_r2.work[slot].lib_key = 5;
+        if (edited_again) r2_clip_edited(5);
         str_set(g_r2.work[slot].title, "clip");
         g_r2.work[slot].src = file;
         g_net.job = id;
@@ -660,6 +662,53 @@ TEST(test_share_link_update)
     g_net = {};
     r = update();
     T(r.state == R2_FAILED && g_net.n == 0 && g_r2.shares[0].version == 1);
+
+    // An edited clip's link is marked until it has the clip as it is now: not when the upload fails, nor when the clip
+    // was edited again meanwhile
+    link();
+    r2_clip_edited(9);
+    T(!g_r2.shares[0].edited);
+    r2_clip_edited(5);
+    T(g_r2.shares[0].edited);
+    g_net = {};
+    r = update();
+    T(r.state == R2_DONE && !g_r2.shares[0].edited);
+    edited_again = true;
+    g_net = {};
+    r = update();
+    T(r.state == R2_DONE && g_r2.shares[0].edited);
+    edited_again = false;
+    g_net = {};
+    g_net.fail_on = "PUT";
+    g_net.fail_status = 500;
+    r = update();
+    T(r.state == R2_FAILED && g_r2.shares[0].edited);
+
+    // A paused one asked to play again plays from its new version on, its pause's mark deleted. It stays paused while
+    // that mark can't be deleted, and isn't brought back once removed or past its time
+    auto paused = [&]() {
+        link();
+        R2Share &s = g_r2.shares[0];
+        s.paused = 1, s.edited = true, s.bring = 2;
+        g_net = {};
+    };
+    paused();
+    r = update();
+    T(r.state == R2_DONE && g_r2.shares[0].version == 2 && !g_r2.shares[0].paused && !g_r2.shares[0].bring);
+    T(!g_r2.shares[0].edited && g_r2.shares[0].pause_us && net_count("DELETE") == 1);
+    paused();
+    g_net.fail_on = "DELETE";
+    g_net.fail_status = 500;
+    r = update();
+    T(r.state == R2_FAILED && g_r2.shares[0].paused == 1 && g_r2.shares[0].edited && g_r2.shares[0].bring == 2);
+    paused();
+    g_r2.shares[0].removed = true;
+    r = update();
+    T(r.state == R2_FAILED && g_net.n == 0);
+    paused();
+    g_r2.shares[0].expires_us = 1;
+    r = update();
+    T(r.state == R2_FAILED && g_net.n == 0 && g_r2.shares[0].paused == 1);
 
     // The playing link of a clip: a paused one isn't
     link();
@@ -1659,6 +1708,153 @@ TEST(test_share_clip_by_file)
     t.path[0] = 0, t.share = 0;
     ed.item = had_ed_item, ed.edit = had_edit, ed.dirty = had_dirty;
     lib.items[0] = had_item, lib.item_count = had_items;
+    SetEnvironmentVariableA("REKODR_MONITOR", set_mon ? had_mon : 0);
+    if (!set_test) SetEnvironmentVariableW(L"REKODR_TEST", 0);
+}
+
+// A link whose clip was edited since gets the clip as it is now: one at a time, not over a game, a save, the editor or
+// an edit that can't be read, nor while the bucket takes nothing. One that fails is tried again later and later, and
+// told once. A paused one gets it first when it's asked to play again.
+TEST(test_old_links)
+{
+    char had_mon[16] = {};
+    bool set_mon = GetEnvironmentVariableA("REKODR_MONITOR", had_mon, sizeof had_mon) != 0;
+    bool set_test = GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) != 0;
+    SetEnvironmentVariableA("REKODR_MONITOR", "off"); // the notice's window
+    if (!set_test) SetEnvironmentVariableW(L"REKODR_TEST", L"1");
+    HeldShares h(L"old");
+    Path save = g_app.config.save_dir = path_join(g_app.paths.config_dir, L"save");
+    SHCreateDirectoryExW(0, save_clips_dir(save, 2026).s, 0);
+    Path one = h.file(L"save\\Clips\\2026\\One.mp4", "one");
+
+    Library &lib = g_app.library;
+    Editor &ed = g_app.editor;
+    static LibItem had_item, had_ed_item;
+    static EditRecord had_edit, cut, kept;
+    had_item = lib.items[0], had_ed_item = ed.item, had_edit = ed.edit;
+    Path had_path = ed.path;
+    i32 had_items = lib.item_count;
+    bool had_dirty = ed.dirty, had_open = ed.open, had_scan = lib.scanning;
+    Str64 had_game = g_app.audio.game;
+    auto had_old = g_old_links;
+    g_old_links = {};
+    g_app.audio.game.s[0] = 0;
+    ed.dirty = ed.open = lib.scanning = false;
+    LibItem &card = lib.items[0];
+    memset(&card, 0, sizeof card);
+    str_set(card.name, "One"), str_set(card.ext, ".mp4");
+    card.year = 2026, card.key = 77, card.probed = true, card.info = h.m;
+    lib.item_count = 1;
+    cut = {};
+    cut.piece_count = 1, cut.pieces[0].from = 1, cut.pieces[0].to = 4;
+    Path edit = lib_edit_path(card);
+    T(edit_write(edit, cut) && edit_read(edit, &kept));
+
+    R2Share &s = h.link("AAAAAAAAAAAAAAAA", one.s);
+    s.lib_key = 77;
+    str_set(s.title, "One");
+    auto look = [&](bool saving = false) { // the job it started, 0 for none
+        g_share_q.count = 0; // the updates before left theirs
+        for (SaveJobView &v : g_app.saving.jobs) v = {};
+        g_app.saving.jobs_running = saving;
+        g_old_links.next_us = 1;
+        old_links_tick();
+        return g_old_links.job;
+    };
+    auto into = [&](u32 id, const R2Share &to) { // whether job `id` updates link `to`
+        R2Work *w = h.work(id);
+        return w && w->keep && !strcmp(w->reuse, to.key);
+    };
+    auto fail = [&](u32 id) {
+        ShareJob *j = h.job(id);
+        T(j && j->r2);
+        if (j) r2_job_end(j->r2, false, "", "No answer");
+        old_links_tick();
+        return !g_old_links.job;
+    };
+    auto told = [&] { // whether a notice came since the last look
+        bool is = g_toast_saved.open;
+        if (is) toast_hide(g_toast_saved);
+        return is;
+    };
+    told();
+
+    // The editor's save marks it
+    T(!look());
+    ed.item = card, ed.edit = kept, ed.path = one, ed.open = ed.dirty = true;
+    ed_save_record();
+    T(!ed.dirty && s.edited);
+    T(!look()); // still open in the editor
+    ed.open = false;
+
+    // What it waits for, none of it a try
+    str_set(g_app.audio.game.s, "game.exe");
+    T(!look());
+    g_app.audio.game.s[0] = 0;
+    T(!look(true));
+    g_r2.usage_us = 0;
+    T(!look());
+    g_r2.usage_us = now_us();
+    HANDLE held = CreateFileW(edit.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    T(held != INVALID_HANDLE_VALUE && !look());
+    CloseHandle(held);
+    T(!s.update_tries && s.edited && !told() && !look()); // looked at again a little later
+    s.update_next_us = 0;
+
+    // Its tries, each later than the one before, and told once
+    const i64 minute = 60ll * 1000000;
+    u32 id = look();
+    T(id && into(id, s) && fail(id) && told());
+    T(s.update_tries == 1 && s.edited && s.update_next_us > now_us() + 9 * minute && !look());
+    s.update_next_us = 0;
+    id = look();
+    T(id && fail(id) && !told() && s.update_tries == 2 && s.update_next_us > now_us() + 59 * minute);
+    for (i32 i = 0; i < 2; i++) {
+        s.update_next_us = 0;
+        id = look();
+        T(id && fail(id) && s.update_next_us > now_us() + 359 * minute && s.update_next_us < now_us() + 361 * minute);
+    }
+    T(!told());
+
+    // Paused: left alone until it's asked to play again, then it gets its new version first, at once by hand
+    s.paused = 2;
+    s.update_next_us = 0;
+    T(!look());
+    i32 tasks = g_r2.task_count;
+    r2_move(s.key, false, 0);
+    T(s.bring == 1 && s.paused == 2 && g_r2.task_count == tasks);
+    s.update_next_us = now_us() + minute;
+    T(!look());
+    r2_resume(s.key);
+    T(s.bring == 2 && s.paused == 2 && !s.update_tries && g_r2.task_count == tasks);
+    static R2Share read[4];
+    T(r2_history_read(r2_history_file(), read, 4) == 1 && read[0].edited && read[0].bring == 2);
+    id = look();
+    T(id && into(id, s) && fail(id) && told() && s.paused == 2);
+
+    // With a newer link of the clip that plays: still when it was asked for, not otherwise
+    R2Share &newer = h.link("BBBBBBBBBBBBBBBB", one.s);
+    newer.lib_key = 77;
+    s.update_next_us = 0;
+    id = look();
+    T(id && into(id, s) && fail(id));
+    told();
+    s.paused = s.bring = 0, s.update_next_us = 0;
+    T(!look());
+    g_r2.count = 1;
+
+    // One removed isn't brought back, and one that has the clip as it is now isn't uploaded again
+    s.removed = true;
+    T(!look());
+    s.removed = false;
+    share_made_add(1, 77, share_source_hash(one.s, &kept), s.url);
+    T(!look() && !s.edited);
+
+    told();
+    g_old_links = had_old;
+    g_app.audio.game = had_game;
+    lib.items[0] = had_item, lib.item_count = had_items, lib.scanning = had_scan;
+    ed.item = had_ed_item, ed.edit = had_edit, ed.path = had_path, ed.dirty = had_dirty, ed.open = had_open;
     SetEnvironmentVariableA("REKODR_MONITOR", set_mon ? had_mon : 0);
     if (!set_test) SetEnvironmentVariableW(L"REKODR_TEST", 0);
 }

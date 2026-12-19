@@ -436,7 +436,8 @@ static bool r2_upload_class_ok(const R2Conf &c, char *err, i32 cap); // account.
 
 // The upload step of a job, then the cleanup, while holding the bucket's upload lock. With `keep` the new cut goes
 // into the playing link t.key in place: the clip first, so a failed upload leaves the link as it was, then its
-// picture, small copy and page; nothing of the link is deleted on a failure or a late cancel.
+// picture, small copy and page; nothing of the link is deleted on a failure or a late cancel. A paused link that waits
+// for it (R2Share.bring) plays again from then on.
 static void r2_upload_held(const R2Task &t)
 {
     u32 job = 0;
@@ -457,7 +458,7 @@ static void r2_upload_held(const R2Task &t)
         AcquireSRWLockExclusive(&g_r2.lock);
         r2_load_locked();
         i32 at = r2_find_locked(t.key);
-        bool live = at >= 0 && g_r2.shares[at].host == HOST_R2 && r2_share_live(g_r2.shares[at]);
+        bool live = at >= 0 && r2_takes_clip(g_r2.shares[at], now_us());
         if (live) before = g_r2.shares[at];
         ReleaseSRWLockExclusive(&g_r2.lock);
         if (!live) { // paused, removed or past its time since: it isn't put back up for this
@@ -559,6 +560,11 @@ static void r2_upload_held(const R2Task &t)
         r2_delete_share(t.conf, key, page_w > 0, social == 1);
         str_set(err, "Cancelled");
     }
+    if (!err[0] && before.paused) {
+        char mark[R2_KEY_MAX];
+        r2_paused_key(key, mark);
+        if (!r2_delete_object(t.conf, mark)) str_set(err, "Couldn't let the link play again");
+    }
     DeleteFileW(t.file.s);
     if (t.social.s[0]) DeleteFileW(t.social.s);
     if (err[0]) {
@@ -585,7 +591,10 @@ static void r2_upload_held(const R2Task &t)
     R2Share &s = g_r2.shares[at];
     s.version++;
     s.removed = s.lost = s.coming = false;
-    s.paused = 0;
+    s.edited = g_r2.work[t.slot].edited;
+    s.update_tries = 0, s.update_next_us = 0;
+    if (before.bring == 2) s.pause_us = now_us(); // as a resume by hand (r2_run_move)
+    s.paused = s.bring = 0;
     s.host = HOST_R2;
     s.bytes = bytes + extra;
     s.uploaded_us = now_us();
@@ -617,6 +626,8 @@ static void r2_upload_held(const R2Task &t)
         at = r2_find_locked(key);
         if (at >= 0) {
             g_r2.shares[at] = before;
+            g_r2.shares[at].edited = true;
+            g_r2.shares[at].paused = g_r2.shares[at].bring = 0; // its pause's mark is gone
             r2_save_locked();
         }
         ReleaseSRWLockExclusive(&g_r2.lock);
@@ -787,6 +798,7 @@ static void r2_upload_first(const R2Task &t)
     s.bytes = social_bytes + pic_len + 4096;
     s.uploaded_us = now_us();
     s.lib_key = g_r2.work[t.slot].lib_key; // as known now (r2_source_known)
+    s.edited = g_r2.work[t.slot].edited;
     str_set(s.title, g_r2.work[t.slot].title);
     str_set(s.game, g_r2.work[t.slot].game);
     wide_to_utf8(g_r2.work[t.slot].src.s, s.path, sizeof s.path);

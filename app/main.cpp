@@ -837,6 +837,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             timeline_tick();
             backup_tick();
             r2_tick();
+            old_links_tick();
             toast_share_watch();
             raw_tick();
             telemetry_tick();

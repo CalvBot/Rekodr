@@ -663,6 +663,7 @@ static void ed_save_record()
     if (edit_write(lib_edit_path(ed.item), ed.edit)) {
         if (ed.save_told) log_line("editor: the edit of %s is saved now", log_tag(ed.item.name).s);
         ed.dirty = ed.save_wait = ed.save_told = false;
+        r2_clip_edited(ed.item.key); // its links play the old cut until they get this one (oldlinks.cpp)
         return;
     }
     ed.save_wait = true;

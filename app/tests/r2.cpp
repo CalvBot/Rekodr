@@ -414,6 +414,8 @@ TEST(test_r2)
     str_set(w[1].key, "def.mp4");
     w[1].removed = true;
     w[0].lost = true;
+    w[0].edited = true, w[0].bring = 2;
+    w[1].edited = true; // removed: not kept
     w[1].version = 1;
     w[1].host = HOST_CUSTOM;
     w[0].paused = 2;
@@ -434,6 +436,7 @@ TEST(test_r2)
     T(!strcmp(r[0].game, "Valorant") && !strcmp(r[0].path, w[0].path) && r[0].bytes == w[0].bytes);
     T(r[0].uploaded_us == w[0].uploaded_us && !r[0].removed && r[0].lost && !r[1].lost && r[0].version == 2);
     T(r[0].lib_key == w[0].lib_key && r[1].removed && !strcmp(r[1].key, "def.mp4"));
+    T(r[0].edited && r[0].bring == 2 && !r[1].edited && !r[1].bring);
     T(r[0].host == HOST_R2 && r[1].host == HOST_CUSTOM);
     T(r[0].paused == 2 && r[0].pause_us == w[0].pause_us && !r[1].paused);
     T(r[0].plays_today == -1 && r[0].plays_month == -1 && r[0].plays_24h == -1);

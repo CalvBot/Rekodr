@@ -114,12 +114,18 @@ struct R2Share {
     f32  seconds;     // how long the clip plays, for the page's title
     f32  preview;     // the small copy is the clip's first this many seconds (save_social_copy), 0 = all of it
     i64  expires_us;  // R2: when the link ends and cleanup deletes it from the bucket; 0 = never
+    bool edited;      // the clip was edited since: the link plays it as it was before (r2_clip_edited), until the clip
+                      // as it is now goes into the link (r2_upload_held)
     char marks[1024]; // the clip's markers for its page: r2_mark_entry each, split by R2_MARK_SEP (r2_probe_marks)
     // Not kept in the history:
     bool coming;      // the clip is still uploading (r2_upload_first): its page plays the small copy
     bool moving;      // a pause or resume is running
     bool deleting;    // asked to be deleted, its files not all out of the bucket yet (links-deleting.txt): hidden
                       // from the history, and tried again (r2_tick) until they've gone
+    u8   bring;       // paused, `edited` and asked to play again: once the new version is in. 1 automatic, 2 by hand,
+                      // which the history keeps
+    u8   update_tries;   // failed tries to put the new version in since the start (r2_update_failed)
+    i64  update_next_us; // when to try again
     u8   delete_tries;   // failed tries to delete it so far
     i64  delete_next_us; // when to try again
     i64  plays_today, plays_month, plays_24h; // GET requests for the file (local day, this month, the last 24
@@ -287,6 +293,7 @@ struct R2Work {
     i32        social_h;   // the small copy's height (r2_social_height)
     f64        preview;    // the small copy's preview length (save_social_copy), 0 = the whole clip
     i32        hours;      // how long the link lasts (share_link_hours), 0 = forever
+    bool       edited;     // the clip was edited since this job took it (r2_clip_edited)
     bool       keep;       // `reuse` is a playing link that gets this cut in place (r2_share_file's `update`)
 };
 
@@ -467,6 +474,13 @@ static bool r2_share_live(const R2Share &s, i64 now)
     return s.host == HOST_R2 || now - s.uploaded_us < (i64)(g_app.config.share_keep_days * 86400.0 * 1e6);
 }
 static bool r2_share_live(const R2Share &s) { return r2_share_live(s, now_us()); }
+
+// A bucket link that takes its clip's new version: one that plays, or a paused one that plays again with it (`bring`)
+static bool r2_takes_clip(const R2Share &s, i64 now)
+{
+    if (s.host != HOST_R2) return false;
+    return r2_share_live(s, now) || (s.paused && s.bring && !s.removed && !s.deleting && !r2_expired(s, now));
+}
 
 // The PC's local day a time falls on (days since 1601), for "the same day"; -1 for none.
 static i64 r2_day(i64 us)

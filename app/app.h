@@ -939,7 +939,7 @@ struct ShareJobView {
 // press wins: a Share still running for anything else is cancelled (share_press).
 static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, const EditRecord *edit,
                        const char *name, const char *game, u64 lib_key, const char *host = 0, bool quiet = false,
-                       const char *from = "");
+                       const char *from = "", const char *into = 0);
 static ShareJobView share_job(u32 id);
 static void share_cancel(u32 id);
 

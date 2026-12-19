@@ -3897,7 +3897,8 @@ static void lib_details_dialog()
         const R2Share &s = links[i];
         if (s.lib_key != it.key) continue;
         bool live = r2_share_live(s);
-        const char *state = live ? "Works" : s.paused && !s.removed ? "Paused" : s.removed ? "Removed" : "Ended";
+        const char *state = live ? (s.edited ? "Old version" : "Works")
+                                 : s.paused && !s.removed ? "Paused" : s.removed ? "Removed" : "Ended";
         char when[64];
         fmt_when(s.uploaded_us, when, sizeof when);
         snprintf(v, sizeof v, "%s - %s", state, when);
@@ -4941,14 +4942,17 @@ static f32 share_menu_link(ImVec2 o, f32 y, f32 W, u64 link_key)
     kit_tip("Open in browser");
     if (r2) {
         ImGui::SetCursorScreenPos(ImVec2(bx + 2 * (isz + igap), by));
-        if (share_menu_icon(paused ? ICON_PLAY : ICON_PAUSE, "##smpause", COL_TEXT, isz, !s.moving)) {
+        bool coming = s.bring && !s.update_tries; // after a try that failed, a click tries at once
+        if (share_menu_icon(paused ? ICON_PLAY : ICON_PAUSE, "##smpause", COL_TEXT, isz, !s.moving && !coming)) {
             if (s.paused) r2_resume(s.key);
             else r2_pause(s.key);
             log_line("library: link %s %s", s.key, s.paused ? "resumed" : "paused");
-            lib_note(false, s.paused ? "Link playing again: %s" : "Link paused: %s", s.title);
+            lib_note(false, !s.paused ? "Link paused: %s" : s.edited ? "Link plays again once it has your edit: %s"
+                                                                     : "Link playing again: %s", s.title);
             g_lib_note_link = true;
         }
-        kit_tip(s.moving ? (s.paused ? "Resuming..." : "Pausing...")
+        kit_tip(coming   ? "Plays again once it has your edit"
+                : s.moving ? (s.paused ? "Resuming..." : "Pausing...")
                 : s.paused == 2 ? "Paused until tomorrow: click to let it play again"
                 : s.paused ? "Paused: click to let it play again" : "Pause: nobody can play it until resumed");
     }

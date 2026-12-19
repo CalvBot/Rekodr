@@ -992,9 +992,11 @@ static u64 lib_card_key(const wchar_t *file); // library.cpp
 // it as it was before puts the clip as it is now into that link (one update at a time per clip; after the clip still
 // uploading into it, as copies and uploads go in the order they were asked for) and gives that link. `quiet`
 // (share_update_link) does only that update, with nothing on the clipboard; with no playing link it does nothing.
+// `into` is the key of the link it updates, 0 for the clip's newest that plays.
 // With no `lib_key` no link is looked up by card, but what's made still counts as its card's (lib_card_key).
 static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, const EditRecord *edit,
-                       const char *name, const char *game, u64 lib_key, const char *host, bool quiet, const char *from)
+                       const char *name, const char *game, u64 lib_key, const char *host, bool quiet, const char *from,
+                       const char *into)
 {
     if (host && !host[0]) host = 0;
     if (host) kind = SHARE_LINK;
@@ -1012,8 +1014,16 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
             if (u.source == source && share_out(u)) return share_give_again(u, hours);
     char ready[512];
     bool is_ready = !host && share_ready_link(lib_key, source, ready, sizeof ready);
-    if (quiet && is_ready) return 0; // its link has it as it is already
-    if (!is_ready && to_bucket && r2_playing_link(lib_key, playing, sizeof playing)) {
+    if (quiet && is_ready) { // ready, when that's the link to update: another one doesn't help it
+        static R2Share to;
+        char key[R2_KEY_MAX] = "";
+        if (into) str_set(key, into);
+        else r2_playing_link(lib_key, key, sizeof key);
+        is_ready = !key[0] || !r2_coming_state(key, &to) || !strcmp(to.url, ready);
+        if (is_ready) return 0; // its link has it as it is already
+    }
+    if (into) str_set(playing, into);
+    if (!is_ready && to_bucket && (into || r2_playing_link(lib_key, playing, sizeof playing))) {
         for (ShareJob &u : g_share.jobs) { // an update of this clip under way: this one if it's of the clip as it is
             if (!u.v.id || !u.update || u.lib_key != lib_key || u.v.state >= SHARE_DONE) continue;
             if (u.source == source || (quiet && !u.quiet)) { // a Share's own update stands
@@ -1069,7 +1079,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     if (!link && j.squeezed) j.v.kind = SHARE_SQUEEZED;
     j.hash = a.hash;
     char made[MAX_PATH * 3];
-    if (share_made_find(j.hash, made, sizeof made)) {
+    if (!quiet && share_made_find(j.hash, made, sizeof made)) { // an update goes into its own link
         j.v.reused = true;
         share_lasts(j, hours);
         share_end(j, true, made, "");
@@ -1113,11 +1123,11 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
 }
 
 // The clip was edited or replaced: a bucket link of it that plays gets the clip as it is now, with nothing on the
-// clipboard (share_start's `quiet`). The job's id, 0 when the clip has no such link or Share is busy.
+// clipboard (share_start's `quiet` and `into`). The job's id, 0 when the clip has no such link or Share is busy.
 static u32 share_update_link(const wchar_t *path, const MediaInfo &m, const EditRecord *edit, const char *name,
-                             const char *game, u64 lib_key)
+                             const char *game, u64 lib_key, const char *into = 0)
 {
-    return share_start(SHARE_LINK, path, m, edit, name, game, lib_key, 0, true);
+    return share_start(SHARE_LINK, path, m, edit, name, game, lib_key, 0, true, "", into);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

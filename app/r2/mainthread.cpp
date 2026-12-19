@@ -407,7 +407,8 @@ static void r2_link_lasts(const char *url, i32 hours)
     ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
-// The newest bucket link made from the library card `lib_key` that plays, its key in `key`. False for none.
+// The newest bucket link made from the library card `lib_key` that plays, or plays again once it has the clip's new
+// version (r2_takes_clip), its key in `key`. False for none.
 static bool r2_playing_link(u64 lib_key, char *key, i32 cap)
 {
     bool found = false;
@@ -416,12 +417,95 @@ static bool r2_playing_link(u64 lib_key, char *key, i32 cap)
     r2_load_locked();
     for (i32 i = g_r2.count - 1; i >= 0 && lib_key && !found; i--) {
         const R2Share &s = g_r2.shares[i];
-        if (s.lib_key != lib_key || s.host != HOST_R2 || !r2_share_live(s, now)) continue;
+        if (s.lib_key != lib_key || !r2_takes_clip(s, now)) continue;
         snprintf(key, cap, "%s", s.key);
         found = true;
     }
     ReleaseSRWLockExclusive(&g_r2.lock);
     return found;
+}
+
+// The clip of library card `lib_key` was edited: its links play it as it was before, also one still on its way, which
+// took it before the edit.
+static void r2_clip_edited(u64 lib_key)
+{
+    if (!lib_key) return;
+    bool any = false;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    for (i32 i = 0; i < g_r2.count; i++) {
+        R2Share &s = g_r2.shares[i];
+        if (s.lib_key == lib_key && !s.removed && !s.edited) s.edited = any = true;
+    }
+    for (i32 i = 0; i < COUNT(g_r2.jobs); i++) {
+        const R2Job &j = g_r2.jobs[i];
+        if (j.id && j.state < R2_DONE && g_r2.work[i].lib_key == lib_key) g_r2.work[i].edited = true;
+    }
+    if (any) r2_save_locked();
+    ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+// A link to put its clip's new version in now (oldlinks.cpp): `edited`, its next try due, and either its card's newest
+// that takes it or one that's to play again. None of the card `not_card`.
+static bool r2_old_link(u64 not_card, i64 now, R2Share *out)
+{
+    bool found = false;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    for (i32 i = g_r2.count - 1; i >= 0 && !found; i--) {
+        const R2Share &s = g_r2.shares[i];
+        if (!s.edited || !s.lib_key || s.lib_key == not_card || s.moving || s.coming || now < s.update_next_us ||
+            !r2_takes_clip(s, now)) continue;
+        found = true;
+        for (i32 k = i + 1; k < g_r2.count && !s.bring; k++)
+            if (g_r2.shares[k].lib_key == s.lib_key && r2_takes_clip(g_r2.shares[k], now)) found = false;
+        if (found) *out = s;
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return found;
+}
+
+// How long after a failed try the next one comes, so that a link that can't be updated doesn't use up the month's
+// requests
+static const i64 R2_UPDATE_AGAIN_US[] = {600ll * 1000000, 3600ll * 1000000, 6 * 3600ll * 1000000};
+
+// The link `key` didn't get its clip's new version: it's tried again later. How many tries have failed, 0 when it
+// doesn't wait for one any more.
+static i32 r2_update_failed(const char *key, i64 now)
+{
+    i32 tries = 0;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    i32 i = r2_find_locked(key);
+    if (i >= 0 && g_r2.shares[i].edited) {
+        R2Share &s = g_r2.shares[i];
+        if (s.update_tries < 255) s.update_tries++;
+        tries = s.update_tries;
+        s.update_next_us = now + R2_UPDATE_AGAIN_US[tries < COUNT(R2_UPDATE_AGAIN_US) ? tries - 1
+                                                                                     : COUNT(R2_UPDATE_AGAIN_US) - 1];
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return tries;
+}
+
+// The link `key` is looked at again for its update from `when` on, none of it a try: others go before it.
+static void r2_update_later(const char *key, i64 when)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    i32 i = r2_find_locked(key);
+    if (i >= 0) g_r2.shares[i].update_next_us = when;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+// The link `key`, which plays, has its clip as it is now after all (an edit changed back).
+static void r2_link_current(const char *key)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    i32 i = r2_find_locked(key);
+    if (i >= 0 && g_r2.shares[i].edited) {
+        g_r2.shares[i].edited = false;
+        r2_save_locked();
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
 // A link listed as still to finish (r2_coming_list): 0 not in the history, 1 there but not playing (paused, removed
@@ -762,8 +846,9 @@ static void r2_on_event(const Event &e)
 }
 
 // Queues a pause (how: 1 by hand, 2 too many reads in a day, 3 the month's reads) or a resume (how: 1 by hand, 0
-// automatic). Nothing resumes while the Worker stops sharing (r2_stopped_locked) or hasn't read the usage or the
-// billing, or the bucket stores or moves files as Infrequent Access.
+// automatic). A link whose clip was edited since gets the clip as it is now first, and plays again with that
+// (R2Share.bring, oldlinks.cpp). Nothing resumes while the Worker stops sharing (r2_stopped_locked) or hasn't read the
+// usage or the billing, or the bucket stores or moves files as Infrequent Access.
 static void r2_move(const char *key, bool pause, u8 how)
 {
     static R2Task t;
@@ -781,6 +866,15 @@ static void r2_move(const char *key, bool pause, u8 how)
               (g_r2.shares[i].paused != 0) != pause && (pause || !capped);
     if (!pause && capped)
         log_line("r2: %s stays paused: the clip pages stop sharing, or haven't read the usage or billing", key);
+    if (go && !pause && g_r2.shares[i].edited) {
+        R2Share &s = g_r2.shares[i];
+        if (!s.bring) log_line("r2: %s gets its clip's new version, then plays again", key);
+        if (how == 1) s.bring = 2, s.update_tries = 0, s.update_next_us = 0;
+        else if (!s.bring) s.bring = 1;
+        if (how == 1) r2_save_locked();
+        else g_r2.gen++;
+        go = false;
+    }
     if (go) {
         g_r2.shares[i].moving = true;
         g_r2.gen++;
