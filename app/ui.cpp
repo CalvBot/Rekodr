@@ -3128,7 +3128,8 @@ static void top_bar(f32 h)
         chip_r = ix - kit_px(12);
     }
 
-    // While the PC can't keep up: a chip that opens Options > Recording, the full line as its tip.
+    // While the PC can't keep up: a chip that opens Options > Recording, or Storage when it's the buffer's drive, the
+    // full line as its tip.
     if (rec.strain.s[0] && rec.recording && !rec.paused) {
         static const char label[] = ICON_WARNING "  Can't keep up";
         ImVec2 ls = ImGui::CalcTextSize(label);
@@ -3138,7 +3139,7 @@ static void top_bar(f32 h)
         if (ImGui::InvisibleButton("##strain", ImVec2(cw, ch))) {
             dev_click("top bar", "strain chip");
             g_app.ui.screen = SCREEN_OPTIONS;
-            g_app.options.tab = OPT_RECORDING;
+            g_app.options.tab = starts_with(rec.strain.s, "The buffer's drive") ? OPT_STORAGE : OPT_RECORDING;
         }
         bool hot = ImGui::IsItemHovered();
         kit_tip(rec.strain.s);

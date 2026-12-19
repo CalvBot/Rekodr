@@ -11045,7 +11045,7 @@ TEST(test_capture_drive_held)
     T(capture_code(t.c) == 0 && !rec_error(*t.c) && llabs(t.listed() - t.c->frames) <= 1);
 }
 
-// A full queue: the capture waits for room, no more than the queue holds is kept, one line says it in a minute, and
+// A full queue: the capture waits for room, no more than the queue holds is kept, one line in the log says it, and
 // every frame taken is written in the end. A stop waits past its patience while the drive still takes video: the
 // capture isn't left behind, and nothing is dropped.
 TEST(test_capture_drive_full)
@@ -11224,6 +11224,106 @@ TEST(test_capture_drive_shown)
     memcpy(g_rr.has, keep_has, sizeof keep_has);
 }
 
+// The whole recorder (recorder_thread) on a 30 fps test picture, with its buffer in `buffer`. Its end puts g_rec back.
+struct TestRecLoop {
+    RecSettings keep;
+    bool        keep_paused, keep_detected;
+    u8          keep_works[CODEC_COUNT];
+    HANDLE      keep_stop, keep_wake, thread;
+    TestRecLoop(const Path &buffer)
+    {
+        AcquireSRWLockExclusive(&g_rec.lock);
+        RecSettings &rs = g_rec.settings;
+        keep = rs;
+        keep_paused = g_rec.paused, keep_detected = g_rec.detected;
+        memcpy(keep_works, g_rec.works, sizeof keep_works);
+        keep_stop = g_rec.stop, keep_wake = g_rec.wake;
+        rs = {};
+        rs.buffer_dir = buffer;
+        rs.test_source = true;
+        rs.fps = 30;
+        rs.bitrate_mbps = 2;
+        rs.peak_factor = 2;
+        str_set(rs.codec.s, "h264");
+        str_set(rs.encoder.s, "auto");
+        str_set(rs.preset.s, "p1");
+        str_set(rs.rate_control.s, "vbr");
+        g_rec.paused = false;
+        g_rec.detected = true;
+        g_rec.works[0] = 1 << VENDOR_CPU;
+        g_rec.generation++;
+        g_rec.stop = CreateEventW(0, TRUE, FALSE, 0);
+        g_rec.wake = CreateEventW(0, FALSE, FALSE, 0);
+        ReleaseSRWLockExclusive(&g_rec.lock);
+        Event e;
+        while (event_take(&e)) {}
+        thread = thread_start(recorder_thread, 0);
+    }
+    ~TestRecLoop()
+    {
+        SetEvent(g_rec.stop);
+        bool ended = WaitForSingleObject(thread, 15000) == WAIT_OBJECT_0;
+        T(ended);
+        CloseHandle(thread);
+        Event e;
+        while (event_take(&e)) {}
+        AcquireSRWLockExclusive(&g_rec.lock);
+        if (ended) CloseHandle(g_rec.stop), CloseHandle(g_rec.wake);
+        g_rec.stop = ended ? keep_stop : g_rec.stop, g_rec.wake = ended ? keep_wake : g_rec.wake;
+        g_rec.settings = keep;
+        g_rec.paused = keep_paused, g_rec.detected = keep_detected;
+        memcpy(g_rec.works, keep_works, sizeof keep_works);
+        g_rec.generation++;
+        ReleaseSRWLockExclusive(&g_rec.lock);
+    }
+};
+
+// A drive that takes every write, but too slowly: once the queue is full the top bar's chip says so, with a line in the
+// log, and recording goes on. Both end once the drive keeps up.
+TEST(test_capture_drive_losing)
+{
+    wchar_t temp[MAX_PATH], path[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(path, MAX_PATH, L"%srekodr-tests-drivelosing-%lu.log", temp, GetCurrentProcessId());
+    DeleteFileW(path);
+    Recorder was = g_app.recorder;
+    Recorder &r = g_app.recorder;
+    r = {};
+    u32 keep_room = g_cap_room_ms;
+    {
+        TestDriveRun t(L"drive-losing", 1000000);
+        RemoveDirectoryW(t.run_dir.s); // the recorder makes its own
+        wcscpy_s(g_log_path, path);
+        g_test_drive.each_ms = 100;
+        g_cap_queue_max = 20;
+        g_cap_room_ms = 1000;
+        T(keep_on());
+        TestRecLoop loop(t.root);
+        Event e;
+        auto take = [&]() {
+            while (event_take(&e))
+                if (e.kind == EV_RECORDER && e.a != REC_BUFFER) recorder_on_event(e);
+        };
+        T(t.until([&]() { take(); return r.recording && r.strain.s[0]; }));
+        T(starts_with(r.strain.s, "The buffer's drive is too slow") && !r.last_error.s[0]);
+        Sleep(1500); // longer than the queue must have room for: it stays, as the drive is still slow
+        take();
+        T(r.recording && r.strain.s[0]);
+        g_test_drive.each_ms = 0;
+        T(t.until([&]() { take(); return !r.strain.s[0]; }, 8000) && r.recording);
+        log_flush();
+        g_log_path[0] = 0;
+    }
+    g_cap_room_ms = keep_room;
+    g_app.recorder = was;
+    char *log = read_file(path, 0);
+    const char *on = log ? strstr(log, "the buffer's drive is slow: ") : 0;
+    const char *off = on ? strstr(on, "the buffer's drive keeps up again") : 0;
+    T(on && off && !strstr(on + 1, "the buffer's drive is slow: ") && !strstr(off + 1, "keeps up again"));
+    free(log);
+    DeleteFileW(path);
+}
+
 // Only the first capture's writer gets the tests' drive: the next one's files are on another
 static volatile LONG g_test_drive_writer;
 static int test_drive_first(i64 us)
@@ -11255,14 +11355,6 @@ TEST(test_capture_drive_folder)
     GetTempPathW(MAX_PATH, temp);
     swprintf(path, MAX_PATH, L"%srekodr-tests-drivefolder-%lu.log", temp, GetCurrentProcessId());
     DeleteFileW(path);
-    AcquireSRWLockExclusive(&g_rec.lock);
-    static RecSettings keep;
-    keep = g_rec.settings;
-    bool keep_paused = g_rec.paused, keep_detected = g_rec.detected;
-    u8 keep_works[CODEC_COUNT];
-    memcpy(keep_works, g_rec.works, sizeof keep_works);
-    HANDLE keep_stop = g_rec.stop, keep_wake = g_rec.wake;
-    ReleaseSRWLockExclusive(&g_rec.lock);
     {
         TestDriveRun t(L"drive-folder", 2000000);
         RemoveDirectoryW(t.run_dir.s); // the recorder makes its own
@@ -11273,27 +11365,7 @@ TEST(test_capture_drive_folder)
         Path next = path_join(t.root, L"next"), run = {};
         LONG left = g_cap_abandoned;
         T(left == 0 && keep_on());
-        AcquireSRWLockExclusive(&g_rec.lock);
-        RecSettings &rs = g_rec.settings;
-        rs = {};
-        rs.buffer_dir = t.root;
-        rs.test_source = true;
-        rs.fps = 30;
-        rs.bitrate_mbps = 2;
-        rs.peak_factor = 2;
-        str_set(rs.codec.s, "h264");
-        str_set(rs.encoder.s, "auto");
-        str_set(rs.preset.s, "p1");
-        str_set(rs.rate_control.s, "vbr");
-        g_rec.paused = false;
-        g_rec.detected = true;
-        g_rec.works[0] = 1 << VENDOR_CPU;
-        g_rec.generation++;
-        g_rec.stop = CreateEventW(0, TRUE, FALSE, 0);
-        g_rec.wake = CreateEventW(0, FALSE, FALSE, 0);
-        ReleaseSRWLockExclusive(&g_rec.lock);
         Event e;
-        while (event_take(&e)) {}
         // What the recorder said last: 1 recording, 0 not; and since when
         i32 said = -1;
         u64 said_at = 0;
@@ -11306,7 +11378,7 @@ TEST(test_capture_drive_folder)
             }
             return said;
         };
-        HANDLE thread = thread_start(recorder_thread, 0);
+        TestRecLoop loop(t.root);
         T(t.until([&]() { return take() == 1; }));
         i64 from = test_drive_run(t.root, &t.run_dir);
         T(from != 0);
@@ -11329,19 +11401,6 @@ TEST(test_capture_drive_folder)
         T(t.until([&]() { return g_cap_abandoned == left; }, 60000));
         T(t.listed() >= (changed_us + 1500000 - from) * 30 / 1000000 - 15);
 
-        SetEvent(g_rec.stop);
-        T(WaitForSingleObject(thread, 15000) == WAIT_OBJECT_0);
-        CloseHandle(thread);
-        while (event_take(&e)) {}
-        AcquireSRWLockExclusive(&g_rec.lock);
-        CloseHandle(g_rec.stop);
-        CloseHandle(g_rec.wake);
-        g_rec.stop = keep_stop, g_rec.wake = keep_wake;
-        g_rec.settings = keep;
-        g_rec.paused = keep_paused, g_rec.detected = keep_detected;
-        memcpy(g_rec.works, keep_works, sizeof keep_works);
-        g_rec.generation++;
-        ReleaseSRWLockExclusive(&g_rec.lock);
         log_flush();
         g_log_path[0] = 0;
     }

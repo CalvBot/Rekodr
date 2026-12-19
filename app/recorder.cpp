@@ -34,7 +34,7 @@ enum RecEvent : i64 {
     REC_ERROR,        // text: what's wrong; empty when healthy again
     REC_BUFFER,       // b: oldest buffered video (us, 0 = none); text: "<buffer bytes> <free bytes> <folder>", the
                       // folder by its short name (rec_buffer_here)
-    REC_STRAIN,       // text: the encoder can't keep up, with a tip; empty when it can again
+    REC_STRAIN,       // text: the encoder or the buffer's drive can't keep up, with a tip; empty when it can again
     REC_PACE,         // text: a 10 s window while a game is played, "wall_ms|video_ms|frames|drops|late" (quality.cpp)
     // b: Recorder.cpu_fallback_to
     REC_CPU_FALLBACK, // text: an encoder gave way (it kept failing, or the forced one failed its test): why, and
@@ -1118,6 +1118,7 @@ enum { CAP_QUEUE = 1200, CAP_QUEUE_BYTES = 32 << 20 };
 static i32 g_cap_queue_max = CAP_QUEUE; // the tests fill a shorter one
 static u32 g_cap_slow_ms = 3000;        // a packet that has waited this long: the drive is slow (cap_drive)
 static u32 g_cap_stuck_ms = 15000;      // and one write that takes this long: it is stuck
+static u32 g_cap_room_ms = 10000;       // the queue had room for this long: no more video is lost (cap_losing)
 static int (*g_cap_drive_test)(i64 us); // the tests' slow or failing drive, asked before each packet's write
 
 // One thing for the writer: a packet, or the stream's parameters from the next segment on (another encoder, cap_put)
@@ -1136,6 +1137,9 @@ struct CapQueue {
     i32                head, n;
     i64                bytes;
     bool               closing;    // nothing more comes: the writer ends once it's empty
+    bool               waiting;    // the capture waits for room
+    bool               losing;     // it had to, so frames are lost, until cap_losing finds that over
+    u64                full_at;    // GetTickCount64 when it last waited
     volatile bool      failed;     // a write failed (Capture::error says how): the rest is dropped
     volatile i64       since;      // GetTickCount64 when the write in hand began, 0 for none
     volatile i64       drop_at;    // from this GetTickCount64 on nothing more is written (a quit), 0 = never
@@ -1231,6 +1235,21 @@ static CapDrive cap_drive(Capture *c)
     ReleaseSRWLockShared(&q.lock);
     if (since && now - since >= g_cap_stuck_ms) return CAP_DRIVE_STUCK;
     return slow ? CAP_DRIVE_SLOW : CAP_DRIVE_OK;
+}
+
+// Whether video is being lost because the queue is full: from the first wait for room until the drive keeps up again.
+// The log has a line for the start (cap_queue) and one for the end.
+static bool cap_losing(Capture *c)
+{
+    CapQueue &q = c->q;
+    bool slow = cap_drive(c) != CAP_DRIVE_OK;
+    AcquireSRWLockExclusive(&q.lock);
+    bool over = q.losing && !q.waiting && !slow && GetTickCount64() - q.full_at >= g_cap_room_ms;
+    if (over) q.losing = false;
+    bool losing = q.losing;
+    ReleaseSRWLockExclusive(&q.lock);
+    if (over) log_line("recorder: the buffer's drive keeps up again");
+    return losing;
 }
 
 // How much video waits to be written, in seconds
@@ -1525,22 +1544,23 @@ static DWORD WINAPI cap_writer(void *arg)
 // Queues `it` for the writer, which owns it from here, waiting while there's no room. False once a write has failed.
 static bool cap_queue(Capture *c, CapRun *r, CapItem it)
 {
-    static volatile i64 said; // GetTickCount64 of the last line about a full queue, in any capture
     CapQueue &q = c->q;
     it.bytes = it.pkt ? it.pkt->size : 0;
     auto full = [&]() { return q.n >= g_cap_queue_max || (q.n && q.bytes + it.bytes > CAP_QUEUE_BYTES); };
     AcquireSRWLockExclusive(&q.lock);
     if (!q.failed && full()) {
+        bool first = !q.losing;
+        q.waiting = q.losing = true;
         ReleaseSRWLockExclusive(&q.lock);
-        i64 t0 = now_us(), now = (i64)GetTickCount64();
-        if (!said || now - said >= 60000) {
-            said = now;
+        i64 t0 = now_us();
+        if (first)
             log_line("recorder: the buffer's drive is slow: %.1f s of video wait to be written, and frames are lost "
                      "until it catches up", cap_queued_secs(c));
-        }
         AcquireSRWLockExclusive(&q.lock);
         while (!q.failed && full()) SleepConditionVariableSRW(&q.space, &q.lock, INFINITE, 0);
         r->full_us += now_us() - t0;
+        q.waiting = false;
+        q.full_at = GetTickCount64();
     }
     bool ok = !q.failed;
     if (ok) {
@@ -2733,6 +2753,8 @@ static DWORD WINAPI recorder_thread(void *)
         // in a row under 92% of real time means the encoder is behind; three good ones clear it.
         i32 slow_windows = 0, good_windows = 0;
         bool strained = false;
+        char strain_tip[200] = "";
+        bool drive_slow = false; // video is lost as the buffer's drive is too slow (cap_losing): told in its place
         i32 code = -1;
         u32 generation = snap.generation;
         for (;;) {
@@ -2886,6 +2908,12 @@ static DWORD WINAPI recorder_thread(void *)
             // With video waiting for the buffer's drive (cap_drive), no new segment says nothing about the capture, and
             // another one would wait for the same drive: it's stopped only once a single write takes that long.
             CapDrive drive = cap_drive(cap);
+            if (cap_losing(cap) != drive_slow) {
+                drive_slow = !drive_slow;
+                rec_post(REC_STRAIN, 0, drive_slow ? "The buffer's drive is too slow, so some of the video is lost. "
+                                                     "Pick another drive in Options > Storage"
+                                        : strained ? strain_tip : "");
+            }
             bool waiting = wgc && drive == CAP_DRIVE_OK &&
                            (cap->in_pull || GetTickCount64() - (u64)cap->frame_tick < 3000);
             bool still = waiting && (!first_change || GetTickCount64() - first_change < 10000);
@@ -2954,16 +2982,15 @@ static DWORD WINAPI recorder_thread(void *)
                 window_out = o;
                 window_drops = dr;
                 window_late = lt;
-                if (announced && now.s.game && pace > 0) {
+                if (announced && now.s.game && pace > 0 && drive == CAP_DRIVE_OK && !drive_slow) {
                     if (pace < 0.92) { slow_windows++; good_windows = 0; }
                     else { good_windows++; slow_windows = 0; }
                     if (!strained && slow_windows >= 3) {
                         strained = true;
-                        char tip[200];
-                        snprintf(tip, sizeof tip, "The PC can't keep up: video is written at %d%% of real time. "
-                                 "Try a lower frame rate or size in Options > Recording", (int)(pace * 100));
+                        snprintf(strain_tip, sizeof strain_tip, "The PC can't keep up: video is written at %d%% of "
+                                 "real time. Try a lower frame rate or size in Options > Recording", (int)(pace * 100));
                         log_line("recorder: recording strained: pace %.2f", pace);
-                        rec_post(REC_STRAIN, 0, tip);
+                        rec_post(REC_STRAIN, 0, strain_tip);
                     } else if (strained && good_windows >= 3) {
                         strained = false;
                         log_line("recorder: recording keeps up again");
@@ -3040,7 +3067,7 @@ static DWORD WINAPI recorder_thread(void *)
         g_rec.run[0] = 0;
         ReleaseSRWLockExclusive(&g_rec.lock);
         if (announced) rec_post(REC_STOPPED, 0, "");
-        if (strained) rec_post(REC_STRAIN, 0, "");
+        if (strained || drive_slow) rec_post(REC_STRAIN, 0, "");
         if (s.hwnd && code >= 0 && (!announced || frozen)) {
             bad_hwnd = s.hwnd;
             ok_hwnd = 0;

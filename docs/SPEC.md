@@ -226,7 +226,8 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   to comes from `activity.tsv` by time. Each run records the shared clock's time of its first frame in
   `anchor.txt`, and the segment muxer lists finished segments in `list.csv`. The files are written on a thread of
   their own, behind a queue of 1,200 packets or 32 MB at most, so a drive that is slow for a few seconds costs no
-  frames. With the queue full the capture waits, and the log says so. A stop waits up to a minute for such a drive, but
+  frames. With the queue full the capture waits and frames are lost: the log and the "Can't keep up" chip say so
+  until the drive keeps up again. A stop waits up to a minute for such a drive, but
   5 s when the next run goes into another buffer folder, and the top bar doesn't say "Recording" meanwhile.
   A game's window is recorded or nothing is: one that closes records nothing until another is asked for, and one
   Graphics Capture can't record is recorded through its monitor only while it's in front. With capture on auto, such
