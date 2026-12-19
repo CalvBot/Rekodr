@@ -57,6 +57,7 @@ struct TlShared {
     BufferIdx         *spare; // the block the worker fills next; 0 while it's filling it
     BufferIdx         *ready; // filled, not taken by the main thread yet
     Path               ready_dir; // the folder `ready` was read from
+    u64                ready_since; // GetTickCount64 when its read began
     bool               preview_want;
     TlPreviewReq       req;
     bool               result_ready, result_ok;
@@ -133,6 +134,7 @@ static DWORD WINAPI tl_index_thread(void *)
         AcquireSRWLockExclusive(&g_tl.lock);
         g_tl.ready = b;
         g_tl.ready_dir = dir;
+        g_tl.ready_since = started;
         ReleaseSRWLockExclusive(&g_tl.lock);
         if (full || ms >= 500) DEV_LOG("timeline: %s buffer read in %llu ms", full ? "full" : "partial", ms);
         Event e = {};
@@ -391,6 +393,7 @@ static void tl_col_bg_tick(bool strip_shown);
 static void tl_peak_sums_take(const BufferIdx &b);
 static void tl_drawn_free();
 static void tl_quick_frames();
+static void tl_index_landed(u64 since);
 static void ui_grain_over(ImDrawList *dl, ImVec2 a0, ImVec2 a1); // ui.cpp
 
 static void tl_take_index(i64 ms)
@@ -400,9 +403,11 @@ static void tl_take_index(i64 ms)
     AcquireSRWLockExclusive(&g_tl.lock);
     BufferIdx *fresh = g_tl.ready;
     Path dir = g_tl.ready_dir;
+    u64 since = g_tl.ready_since;
     if (fresh) {
         g_tl.ready = 0;
         g_tl.spare = tl.idx; // the one drawn so far is filled next
+        if (g_tl.index_want) WakeConditionVariable(&g_tl.index_wake); // asked for while that one was read
     }
     ReleaseSRWLockExclusive(&g_tl.lock);
     if (!fresh) return;
@@ -416,8 +421,7 @@ static void tl_take_index(i64 ms)
     tl_colours_take(*fresh);
     tl_peak_sums_take(*fresh);
     tl.idx = fresh;
-    tl.loaded = true;
-    tl_quick_frames();
+    tl_index_landed(since);
     tl_make_rows();
 }
 
@@ -425,6 +429,33 @@ static void tl_play_stop();
 static void tl_play_close();
 static void adv_cam_sweep(); // adv_editor.cpp
 static void tl_frames_drop();
+
+// Whether the index is of the folder shown and as new as what's picked. Until it is, nothing picked is moved to fit it
+// or saved; what it holds may still be drawn.
+static bool tl_index_current()
+{
+    const Timeline &tl = g_app.timeline;
+    return tl.idx && tl.loaded && !tl.behind_ms;
+}
+
+// Footage was picked that the index may not have: an index kept while the Timeline is hidden isn't read again. Asks for
+// a read now.
+static void tl_index_behind()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.idx) return;
+    tl.behind_ms = GetTickCount64();
+    tl_ask_index();
+}
+
+// The read begun at `since` is the index drawn from now on
+static void tl_index_landed(u64 since)
+{
+    Timeline &tl = g_app.timeline;
+    tl.loaded = true;
+    if (since >= tl.behind_ms) tl.behind_ms = 0;
+    if (tl_index_current()) tl_quick_frames();
+}
 
 // The index is of a folder that isn't shown any more: Play, whose list is of that folder, closes, and nothing is
 // drawn until the index of the folder shown is read.
@@ -459,6 +490,7 @@ static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path
     tl_play_close(); // its list is of the folder shown
     tl.folder = _wcsicmp(folder.s, g_app.config.buffer_dir.s) ? folder : Path{};
     if (tl.idx && _wcsicmp(tl.idx_dir.s, tl.folder.s[0] ? tl.folder.s : g_app.config.buffer_dir.s)) tl_index_drop();
+    tl_index_behind();
     i64 span = to_us - from_us;
     tl.sel_in = from_us;
     tl.sel_out = to_us;
@@ -1114,7 +1146,7 @@ static bool tl_share(const char *host)
         log_line("timeline: share queued%s%s, from the clip", host ? " to " : "", host ? host : "");
         return true;
     }
-    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || !tl.idx) return false;
+    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || !tl_index_current()) return false;
     if (!tl_has_video(*tl.idx, tl.sel_in, tl.sel_out)) return false;
     // The copy and the clip are made side by side (save.cpp's two lanes)
     u32 id = share_start_range(tl.sel_in, tl.sel_out, tl.idx_dir, m, host, height, kind);
@@ -1655,7 +1687,8 @@ static void tl_name_reset(SaveKind kind)
 static bool tl_save(SaveKind kind, bool edit)
 {
     Timeline &tl = g_app.timeline;
-    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || tl_sharing() || !tl.idx) return false; // one job
+    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || tl_sharing() || !tl_index_current())
+        return false; // one job
     if (!tl_has_video(*tl.idx, tl.sel_in, tl.sel_out)) return false;
     u32 id = 0;
     if (kind == SAVE_SESSION)
@@ -2326,6 +2359,7 @@ static void tl_play_update()
         tl_play_close();
         return;
     }
+    if (tl.behind_ms && !tl.playing) return; // the playhead may be past its end: parked once it's read again
     u64 ms = GetTickCount64();
     if (tl.playing) {
         if (tl.playhead_us != tl.play_set_us) { // moved by hand: plays on from there
@@ -2571,12 +2605,13 @@ static void tl_clamp_view(i64 now)
     const BufferIdx &b = *tl.idx;
     i64 max_span = tl_max_span(b, now);
     if (tl.view_span_us < TL_MIN_SPAN) tl.view_span_us = TL_MIN_SPAN;
-    if (tl.view_span_us > max_span) tl.view_span_us = max_span;
+    bool current = tl_index_current(); // else how far back the footage goes isn't known yet
+    if (current && tl.view_span_us > max_span) tl.view_span_us = max_span;
     i64 margin = tl.view_span_us / 30; // room to see the now edge
     i64 latest = now + margin;
     if (tl.follow) tl.view_end_us = latest;
     i64 earliest = (b.oldest_us ? b.oldest_us : now - TL_DAY) - margin + tl.view_span_us;
-    if (tl.view_end_us < earliest) tl.view_end_us = earliest;
+    if (current && tl.view_end_us < earliest) tl.view_end_us = earliest;
     if (tl.view_end_us > latest) tl.view_end_us = latest;
     if (!tl.playhead_us && tl.view_end_us == latest) tl.follow = true;
 }
@@ -2969,7 +3004,7 @@ static void tl_clamp_selection(bool any_length = false)
 {
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
-    if (!tl.sel_in || !b.seg_count) return;
+    if (!tl.sel_in || !b.seg_count || !tl_index_current()) return;
     i64 lo = b.oldest_us, hi = b.newest_us;
     if (tl.sel_in < lo) tl.sel_in = lo;
     if (tl.sel_out > hi) tl.sel_out = hi;
@@ -3051,7 +3086,7 @@ static void tl_quick_pick(i64 now)
     if (!(tl.sel_in && tl.sel_out > tl.sel_in && now - tl.sel_out < 60 * TL_SEC)) {
         tl.sel_out = tl_on_frame(now - TL_SEC);
         tl.sel_in = tl.sel_out - 30 * TL_SEC;
-        tl.sel_unframed = !tl.idx || !tl.loaded;
+        tl.sel_unframed = !tl_index_current();
     }
     tl.playhead_us = tl.sel_in;
 }
@@ -3080,6 +3115,7 @@ static void timeline_quick()
     tl.follow = g_app.config.timeline_live;
     tl.view_span_us = 120 * TL_SEC;
     tl.view_end_us = now + tl.view_span_us / 30;
+    tl_index_behind();
     tl_quick_pick(now);
     log_line("timeline: quick save");
 }
@@ -6723,7 +6759,7 @@ static void tl_menus()
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("##selmenu")) {
         bool busy = tl.job_edit || tl_sharing();
-        bool can = !busy && tl_has_video(*tl.idx, tl.sel_in, tl.sel_out);
+        bool can = !busy && tl_index_current() && tl_has_video(*tl.idx, tl.sel_in, tl.sel_out);
         ImGui::BeginDisabled(!can);
         if (kit_menu_item(ICON_SAVE, "Save clip")) tl_clip_act(TL_ACT_SAVE);
         if (kit_submenu_begin(ICON_SHARE, "Share")) {
@@ -8393,7 +8429,7 @@ static void screen_timeline()
     // save panel.
     {
         bool busy = tl.job_edit || tl_sharing(); // waiting for the save to open the editor, or a Share's save
-        bool has_video = has_sel && tl_has_video(b, tl.sel_in, tl.sel_out);
+        bool has_video = has_sel && tl_index_current() && tl_has_video(b, tl.sel_in, tl.sel_out);
         bool can = has_video && !busy;
         f32 ty = y_tools, x = top.x, mid = floorf(ty + (fh - ImGui::GetFontSize()) / 2);
         const char *clock_w = g_app.config.clock_24h ? "00:00:00.000" : "00:00:00.000 pm";

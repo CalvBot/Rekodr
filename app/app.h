@@ -1265,6 +1265,7 @@ enum TimelineDrag : u8 { TL_DRAG_NONE, TL_DRAG_SEEK, TL_DRAG_NEW, TL_DRAG_RANGE,
 struct Timeline {
     BufferIdx    *idx;          // the index drawn (heap, swapped with the worker's; freed while hidden)
     bool          loaded;       // idx holds a read, not just zeroes
+    u64           behind_ms;    // GetTickCount64 when footage newer than idx was picked: a read begun since is waited for
     Path          idx_dir;      // the folder idx was read from
     Path          folder;       // the folder shown: a reviewed session's, when its footage isn't in the buffer;
                                 // empty = the buffer. Leaving the Timeline goes back to the buffer.

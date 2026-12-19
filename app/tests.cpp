@@ -4449,9 +4449,8 @@ TEST(test_timeline_quick_no_index)
     b.runs = &run, b.run_count = 1;
     b.segs = &seg, b.seg_count = 1;
     b.oldest_us = seg.start_us, b.newest_us = seg.end_us;
-    tl.loaded = true;
     i64 in = tl.sel_in, out = tl.sel_out;
-    tl_quick_frames();
+    tl_index_landed(GetTickCount64());
     T(tl.sel_in != in && llabs(tl.sel_in - in) <= 8334 && llabs(tl.sel_out - out) <= 8334);
     T(tl_on_frame(tl.sel_in) == tl.sel_in && tl_on_frame(tl.sel_out) == tl.sel_out);
     T(tl.playhead_us == tl.sel_in && !tl.sel_unframed);
@@ -4470,6 +4469,127 @@ TEST(test_timeline_quick_no_index)
     tl.view_end_us = was_end, tl.view_span_us = was_span;
     tl.quick = was_quick, tl.follow = was_follow;
     ui.shown = was_shown, ui.screen = was_screen;
+}
+
+// What the two tests below put back: the Timeline as it was, with no index thread started by what they ask for
+struct TlIndexTest {
+    Timeline keep;
+    bool shown;
+    Screen screen;
+    HANDLE thread;
+};
+static void tl_index_test_begin(TlIndexTest *t)
+{
+    t->keep = g_app.timeline;
+    t->shown = g_app.ui.shown, t->screen = g_app.ui.screen;
+    t->thread = g_tl.index_thread;
+    T(!t->thread);
+    g_tl.index_thread = (HANDLE)1;
+    g_app.ui.shown = true;
+    g_app.timeline.follow = false;
+    g_app.timeline.sel_in = g_app.timeline.sel_out = 0;
+    g_app.timeline.behind_ms = 0;
+}
+static void tl_index_test_end(const TlIndexTest &t)
+{
+    g_app.timeline = t.keep;
+    g_app.ui.shown = t.shown, g_app.ui.screen = t.screen;
+    g_tl.index_thread = t.thread;
+    g_tl.index_want = false;
+}
+static void tl_index_test_set(BufferIdx *b, VideoRun *run, VideoSeg *seg, i64 from, i64 to)
+{
+    *b = {}, *run = {}, *seg = {};
+    run->fps = 60, run->anchor_us = from;
+    seg->start_us = from, seg->end_us = to;
+    b->runs = run, b->run_count = 1;
+    b->segs = seg, b->seg_count = 1;
+    b->oldest_us = from, b->newest_us = to;
+}
+
+// Review of a session whose footage is in another folder than the one the index is of: what it selects and shows stays
+// until that folder's index is in, and is then kept to its footage
+TEST(test_timeline_review_other_folder)
+{
+    Timeline &tl = g_app.timeline;
+    static TlIndexTest t;
+    tl_index_test_begin(&t);
+    static BufferIdx b;
+    VideoRun run;
+    VideoSeg seg;
+    i64 now = now_us(), hour = 3600 * TL_SEC;
+    tl_index_test_set(&b, &run, &seg, now - 2 * hour, now);
+    tl.idx = &b, tl.loaded = true, tl.idx_dir = g_app.config.buffer_dir, tl.folder = {};
+    Path other = {};
+    wcscpy_s(other.s, L"C:\\rekodr-test-no-such-folder");
+    i64 from = now - 60 * hour, to = now - 59 * hour;
+    timeline_review(from, to, "Session", other);
+    i64 end = tl.view_end_us, span = tl.view_span_us;
+    for (i32 frame = 0; frame < 3; frame++) {
+        tl_clamp_view(now);
+        tl_clamp_selection();
+    }
+    T(tl.sel_in == from && tl.sel_out == to);
+    T(tl.view_end_us == end && tl.view_span_us == span);
+    T(!tl_save(SAVE_CLIP, false) && !tl_save(SAVE_SESSION, false));
+
+    // Its folder's index: it has the session but for its last ten minutes
+    tl_index_test_set(&b, &run, &seg, from - hour, to - 600 * TL_SEC);
+    tl.idx_dir = other;
+    tl_index_landed(GetTickCount64());
+    tl_clamp_selection();
+    T(tl_index_current() && tl.sel_in == from && tl.sel_out == to - 600 * TL_SEC);
+
+    // A folder with nothing to read: nothing to save, and the buffer's own index bounds the selection again
+    timeline_review(from, to, "Session", other);
+    b = {};
+    tl_index_landed(GetTickCount64());
+    tl_clamp_selection();
+    T(tl.sel_in == from && tl.sel_out == to && !tl_save(SAVE_SESSION, false));
+    tl_index_test_set(&b, &run, &seg, now - 2 * hour, now);
+    tl_index_landed(GetTickCount64());
+    tl_clamp_selection();
+    T(tl.sel_in >= now - 2 * hour && tl.sel_out <= now);
+    tl_index_test_end(t);
+}
+
+// The hotkey, and Review of a session just ended, with an index kept since the Library was closed: it ends before what
+// they pick, which stays as picked until the index is read again
+TEST(test_timeline_index_behind)
+{
+    Timeline &tl = g_app.timeline;
+    static TlIndexTest t;
+    tl_index_test_begin(&t);
+    static BufferIdx b;
+    VideoRun run;
+    VideoSeg seg;
+    for (i32 way = 0; way < 2; way++) {
+        i64 now = now_us();
+        tl_index_test_set(&b, &run, &seg, now - 3600 * TL_SEC, now - 40 * TL_SEC);
+        tl.idx = &b, tl.loaded = true, tl.idx_dir = g_app.config.buffer_dir, tl.folder = {};
+        tl.behind_ms = 0, tl.sel_in = tl.sel_out = 0;
+        if (way == 0) timeline_quick();
+        else timeline_review(now - 600 * TL_SEC, now - 5 * TL_SEC, "Session", g_app.config.buffer_dir);
+        i64 in = tl.sel_in, out = tl.sel_out;
+        T(out - in == (way ? 595 : 30) * TL_SEC && out > now - 6 * TL_SEC);
+        tl_clamp_selection();
+        T(tl.sel_in == in && tl.sel_out == out);
+        T(!tl_save(SAVE_CLIP, false) && !tl_save(SAVE_SESSION, false)); // Enter: not a stretch of the old index
+        T(tl_index_of(g_app.config.buffer_dir) == &b);                  // the Library's previews go on from it
+
+        // A read begun before the press lands: still behind
+        tl_index_landed(tl.behind_ms - 1);
+        tl_clamp_selection();
+        T(tl.sel_in == in && tl.sel_out == out && !tl_index_current());
+
+        // The one asked for, up to 2 s before now: the end gives way, the start stays
+        tl_index_test_set(&b, &run, &seg, now - 3600 * TL_SEC, way ? now : now - 2 * TL_SEC);
+        tl_index_landed(GetTickCount64());
+        tl_clamp_selection();
+        T(tl_index_current() && llabs(tl.sel_in - in) <= 8334);
+        T(way ? tl.sel_out == out : tl.sel_out == now - 2 * TL_SEC);
+    }
+    tl_index_test_end(t);
 }
 
 // Left while it plays, the Timeline stops at its next tick, with its playhead where it stopped: for the Library with
