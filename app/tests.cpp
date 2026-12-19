@@ -11435,6 +11435,16 @@ TEST(test_save_height)
     render_saved_undo(ss, clip, se);
     edit_read(edit, &r);
     T(r.height == 1080 && r.fade_out == 2);
+    // An edit that can't be written (a full drive, or an update being rolled back): the file stays as it was, and there
+    // is nothing to undo
+    CreateDirectoryW(file_new_tmp(edit).s, 0);
+    T(!render_saved_clip(ss, clip, "").wrote);
+    RemoveDirectoryW(file_new_tmp(edit).s);
+    InterlockedExchange(&g_going_back, 1);
+    T(!render_saved_clip(ss, clip, "").wrote);
+    InterlockedExchange(&g_going_back, 0);
+    edit_read(edit, &r);
+    T(r.height == 1080 && r.fade_out == 2);
     render_saved_undo(ss, clip, {}); // nothing written, nothing undone
     T(path_exists(edit.s));
     DeleteFileW(edit.s);
