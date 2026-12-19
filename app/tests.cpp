@@ -9645,6 +9645,121 @@ TEST(test_audio_fail_once)
     T(audio_fail_new(&last, 0x80070490u));
 }
 
+// A stream being recorded follows the buffer folder when it changes without a move: a missing drive that goes and
+// comes back, a folder picked that has footage of its own, and one picked while the drive is missing. Each file
+// starts where the one before it ended, at the wall clock time of its first sample.
+TEST(test_audio_folder_follow)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-soundfolder-%lu", temp, GetCurrentProcessId());
+    remove_tree(root);
+    static Paths keep_paths;
+    static Config keep_config;
+    static RecSettings keep_rec;
+    static BufMove keep_bm;
+    keep_paths = g_app.paths, keep_config = g_app.config, keep_rec = g_rec.settings, keep_bm = g_bm;
+    bool keep_loaded = g_app.sessions.loaded, keep_again = g_ses_away.again;
+    auto keep_gen = g_rec.generation;
+    LONG keep_serial = g_sup.config_serial;
+    g_app.sessions.loaded = false; // bm_pick leaves the sessions alone
+    g_bm = {};
+    Path local = path_join(root, L"local");
+    SHCreateDirectoryExW(0, local.s, 0);
+    g_app.paths.config_dir = g_app.paths.local_dir = local, g_app.paths.settings = path_join(local, L"settings.txt");
+    Path set = path_join(root, L"set"), def = path_join(root, L"def"), old = path_join(root, L"old");
+    Path other = path_join(root, L"other"), run = path_join(old, L"video\\20260101_120000_000");
+    SHCreateDirectoryExW(0, run.s, 0);
+    put_file(path_join(run, L"anchor.txt"), "1767268800000000 60");
+    Config &c = g_app.config;
+
+    static AudioWorker w;
+    static AudioWriter writer;
+    w = {}, writer = {};
+    writer.wave = INVALID_HANDLE_VALUE, writer.wave_chunk = -1;
+    w.kind = AUDIO_MIC, w.wave_ms = 1, w.buffer_dir = set;
+    str_set(w.exe.s, "mic");
+    static f32 pcm[480 * 2];
+    i64 t = 1767268800000000;
+    i64 n = 0;
+    auto feed = [&](i32 packets) { // 10 ms each, as a capture hands them over
+        bool ok = true;
+        for (i32 k = 0; k < packets; k++, t += 10000) {
+            for (i32 i = 0; i < 480; i++, n++) pcm[2 * i] = pcm[2 * i + 1] = 0.3f * sinf((f32)(n % 480) * 0.0576f);
+            ok &= !writer_take(&writer, &w, "", (const u8 *)pcm, sizeof pcm, t);
+        }
+        return ok;
+    };
+    static bool there;
+    auto present = [](const Path &) { return there; };
+    i64 at[6] = {};
+
+    // The setting's drive is missing: the default folder. Then it's back.
+    c.buffer_dir = set, c.buffer_want = {}, there = false;
+    T(config_buffer_follow(&c, def, present) && !wcscmp(c.buffer_dir.s, def.s));
+    audio_watch_config(c);
+    at[0] = t;
+    T(feed(300));
+    there = true;
+    T(config_buffer_follow(&c, def, present) && !wcscmp(c.buffer_dir.s, set.s));
+    audio_watch_config(c);
+    at[1] = t;
+    T(feed(300));
+    audio_watch_config(c); // settings saved, the folder as it was: the same file goes on
+    T(feed(50));
+    // A folder with footage of its own: recorded into as it is
+    T(bm_pick_kind(c.buffer_dir, false, old) == BM_PICK_OWN);
+    bm_pick(old);
+    T(!wcscmp(c.buffer_dir.s, old.s));
+    audio_watch_config(c);
+    at[2] = t;
+    T(feed(300));
+    // Its drive goes, and another folder is picked meanwhile: nothing to move. The second stream in `def`, named by
+    // the time it's made, as the first is.
+    there = false;
+    T(config_buffer_follow(&c, def, present) && !wcscmp(c.buffer_dir.s, def.s));
+    audio_watch_config(c);
+    at[3] = t;
+    T(feed(300));
+    T(bm_pick_kind(c.buffer_dir, c.buffer_want.s[0] != 0, other) == BM_PICK_EMPTY);
+    bm_pick(other);
+    T(!wcscmp(c.buffer_dir.s, other.s) && !bm_busy());
+    audio_watch_config(c);
+    at[4] = t;
+    T(feed(300));
+    at[5] = t;
+    // Nothing playing as it changes: the file ends, and no new one starts until there's sound
+    c.buffer_dir = set;
+    audio_watch_config(c);
+    T(writer_follow(&writer, &w) && !writer.open && !writer_follow(&writer, &w));
+    writer_finish(&writer, "mic");
+
+    static BufferIdx b;
+    b = {};
+    const Path dirs[5] = {def, set, old, def, other};
+    for (i32 i = 0; i < 5; i++) {
+        T(buffer_read(dirs[i], &b) && b.stream_count == (i == 0 || i == 3 ? 2 : 1));
+        i32 found = 0;
+        for (i32 k = 0; k < b.stream_count; k++) {
+            const AudioStreamInfo &st = b.streams[k];
+            if (st.start_us != at[i] || !st.seg_count) continue;
+            const AudioSeg &last = b.audio_segs[st.first_seg + st.seg_count - 1];
+            found += !last.open && _abs64(last.end_us - at[i + 1]) <= 25000; // an Opus packet
+        }
+        T(found == 1);
+    }
+    buffer_idx_free(&b);
+
+    g_app.paths = keep_paths, g_app.config = keep_config, g_rec.settings = keep_rec, g_bm = keep_bm;
+    g_app.sessions.loaded = keep_loaded, g_ses_away.again = keep_again;
+    g_rec.generation = keep_gen, g_sup.config_serial = keep_serial;
+    audio_watch_config(g_app.config);
+    g_aw.pending_set = 0;
+    g_audio_folder.dir = {};
+    T(remove_tree(root));
+}
+
 // A person in a Discord call through VoiceStreams: their track goes by a name from Options, else the exe's File
 // description (their username as typed), else the username in the exe's name, else their user id.
 TEST(test_voicestreams_names)

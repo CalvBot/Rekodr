@@ -725,6 +725,9 @@ static i32 audio_list_inputs(InputDevice *out, i32 cap, char *default_id, i32 de
 // ---------------------------------------------------------------------------------------------------------------
 // Workers: one thread per stream
 
+// The buffer folder of the settings last handed over (audio_watch_config). A stream under way goes on there.
+static struct { SRWLOCK lock; Path dir; } g_audio_folder;
+
 struct AudioWorker {
     // Set by the watcher before the thread starts, read-only after.
     bool      used;
@@ -733,7 +736,6 @@ struct AudioWorker {
     Str64     exe;
     char      path[MAX_PATH]; // its exe's full path (UTF-8): folder rules decide by it
     u32       pid; // the process tree's root (0 for an input)
-    Path      buffer_dir;
     i32       wave_ms; // the Waveform detail it started with
     // Shared between the watcher and the worker.
     volatile LONG stop;
@@ -742,8 +744,9 @@ struct AudioWorker {
     // The watcher's own.
     i64 last_playing_us;
     i64 last_heard_us; // last AE_HEARD posted
-    // The worker's own: the last failure logged, so a mic that keeps failing the same way is logged once.
-    u32 last_fail;
+    // The worker's own, buffer_dir set by the watcher before it starts.
+    Path buffer_dir; // where its files go (writer_follow)
+    u32  last_fail;  // the last failure logged, so a mic that keeps failing the same way is logged once
 };
 
 enum CaptureEnd { CAPTURE_STOP, CAPTURE_RESTART, CAPTURE_ERROR };
@@ -758,6 +761,38 @@ static bool audio_fail_new(u32 *last, u32 hr)
 
 #define AUDIO_PACKET_CAP (AUDIO_RATE * AUDIO_FRAME_BYTES) // one second, far more than one packet ever holds
 
+// Follows the buffer folder: in another one than w's, the file being written ends and the next packet starts one
+// there. The capture runs on meanwhile, so no sound is lost between the two. True when the folder changed.
+static bool writer_follow(AudioWriter *writer, AudioWorker *w)
+{
+    AcquireSRWLockShared(&g_audio_folder.lock);
+    bool other = g_audio_folder.dir.s[0] && _wcsicmp(g_audio_folder.dir.s, w->buffer_dir.s);
+    if (other) w->buffer_dir = g_audio_folder.dir;
+    ReleaseSRWLockShared(&g_audio_folder.lock);
+    if (other && writer->open) {
+        log_line("%s: the buffer folder changed: a new file there", w->exe.s);
+        writer_finish(writer, w->exe.s);
+    }
+    return other;
+}
+
+// Adds a packet of w's sound that started at `t_us`, starting a file when none is open, after a jump, and in a
+// buffer folder that changed. `device`: the input's endpoint id. 0, or what failed.
+static const char *writer_take(AudioWriter *writer, AudioWorker *w, const char *device, const u8 *packet, u32 bytes,
+                               i64 t_us)
+{
+    writer_follow(writer, w);
+    if (writer->open && writer_jumped(writer, t_us)) {
+        log_line("%s: the audio jumped %.1f s ahead (a sleep, or the clock catching up): a new file", w->exe.s,
+                 (t_us - writer_expected_us(writer)) / 1e6);
+        writer_finish(writer, w->exe.s);
+    }
+    if (!writer->open &&
+        !writer_open(writer, w->kind, w->exe.s, w->path, device, w->pid, w->buffer_dir, t_us, w->wave_ms))
+        return "starting the encoder";
+    return writer_place(writer, packet, bytes, t_us) ? 0 : "writing to the encoder (it stopped)";
+}
+
 // Captures until told to stop, the source fails, or (mic) the default device changes. Each call is one stream
 // folder, opened on the first packet so start_us is the first sample's time.
 static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
@@ -769,6 +804,7 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
     HANDLE ready = 0;
     AudioWriter writer = {};
     wchar_t mic_id[256] = {};
+    char device[128] = ""; // mic_id in UTF-8
     CaptureEnd end = CAPTURE_ERROR;
     const char *what = "";
     HRESULT hr = S_OK;
@@ -794,6 +830,7 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
             wcsncpy_s(mic_id, id, _TRUNCATE);
             CoTaskMemFree(id);
         }
+        wide_to_utf8(mic_id, device, sizeof device);
         char name[256];
         device_name(dev, name, sizeof name);
         if (!w->last_fail) log_named(w->path[0] ? "input: %s" : "mic: %s", name);
@@ -866,28 +903,14 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
             i64 t_us = qpc > 0 && !(buf_flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)
                            ? qpc_to_wall_us(qpc)
                            : now_us() - (i64)(bytes / AUDIO_FRAME_BYTES) * 1000000 / AUDIO_RATE;
-            if (writer.open && writer_jumped(&writer, t_us)) {
-                log_line("%s: the audio jumped %.1f s ahead (a sleep, or the clock catching up): a new file", w->exe.s,
-                         (t_us - writer_expected_us(&writer)) / 1e6);
-                writer_finish(&writer, w->exe.s);
-            }
-            if (!writer.open) {
-                what = "starting the encoder";
-                hr = E_FAIL;
-                char device[128];
-                wide_to_utf8(mic_id, device, sizeof device);
-                if (!writer_open(&writer, w->kind, w->exe.s, w->path, device, w->pid, w->buffer_dir, t_us, w->wave_ms))
-                    goto done;
-                what = "capturing";
-                hr = S_OK;
-            }
-            if (!writer_place(&writer, packet, bytes, t_us)) {
-                what = "writing to the encoder (it stopped)";
+            if (const char *failed = writer_take(&writer, w, device, packet, bytes, t_us)) {
+                what = failed;
                 hr = E_FAIL;
                 goto done;
             }
             any = true;
         }
+        if (!any && !got_event) writer_follow(&writer, w);
         if (!any && !got_event && writer.open && !writer_idle(&writer)) {
             what = "writing to the encoder (it stopped)";
             hr = E_FAIL;
@@ -1501,9 +1524,12 @@ static DWORD WINAPI audio_watch_thread(void *)
 // ---------------------------------------------------------------------------------------------------------------
 // The recorder's thread: the watcher runs in the recorder (record.cpp), which hands its events on to main.
 
-// Hands the watcher a copy of the settings.
+// Hands the watcher a copy of the settings, and the streams under way the buffer folder.
 static void audio_watch_config(const Config &config)
 {
+    AcquireSRWLockExclusive(&g_audio_folder.lock); // first: a stream the new settings start is in it
+    g_audio_folder.dir = config.buffer_dir;
+    ReleaseSRWLockExclusive(&g_audio_folder.lock);
     AcquireSRWLockExclusive(&g_aw.lock);
     memcpy(&g_aw.pending, &config, sizeof g_aw.pending);
     InterlockedExchange(&g_aw.pending_set, 1);
