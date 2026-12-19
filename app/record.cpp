@@ -250,7 +250,7 @@ static void rr_keep_state(const Event &e)
     AcquireSRWLockExclusive(&g_rr.state_lock);
     switch (e.a) {
     case REC_DETECTED: case REC_ERROR: case REC_STRAIN: case REC_CPU_FALLBACK: case REC_CAPTURE_FALLBACK:
-    case REC_BUFFER: case REC_STARTED:
+    case REC_BUFFER: case REC_STARTED: case REC_FITTED:
         g_rr.state[e.a] = e;
         g_rr.has[e.a] = true;
         break;
@@ -2063,6 +2063,7 @@ static void recorder_on_event(const Event &e)
         str_set(r.last_error.s, e.text);
         break;
     case REC_STRAIN: str_set(r.strain.s, e.text); break;
+    case REC_FITTED: str_set(r.fitted.s, e.text); break;
     case REC_CPU_FALLBACK:
         str_set(r.cpu_fallback.s, e.text[0] ? e.text : "no reason given");
         r.cpu_chip = true;

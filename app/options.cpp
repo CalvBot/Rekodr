@@ -3067,7 +3067,10 @@ static void opt_rows_video(f32 wide)
         res_items(items, notes, buf, 0);
         i32 sel = res_index(c.height);
         opt_warn(q.why[Q_RES]);
-        if (opt_row_combo("Resolution", "Never above the monitor's", "##res", items, notes, COUNT(items), &sel, wide)) {
+        const char *fitted = g_app.recorder.fitted.s;
+        char about[96] = "Never above the monitor's";
+        if (fitted[0]) snprintf(about, sizeof about, "The most this encoder takes is recorded: %s", fitted);
+        if (opt_row_combo("Resolution", about, "##res", items, notes, COUNT(items), &sel, wide)) {
             c.height = sel ? RES_HEIGHTS[sel - 1] : 0;
             log_line("options: resolution %d (0 = native)", c.height);
             options_apply(APPLY_RECORDER);

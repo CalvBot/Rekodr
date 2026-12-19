@@ -553,6 +553,8 @@ struct Recorder {
                                // the one used now; shown by the encoder setting until a run starts as set again
     bool   cpu_chip;           // the top-bar chip for it, until the player opens or dismisses it
     Str256 capture_fallback;   // Automatic capture moved to Desktop Duplication this run: why; empty = it didn't
+    Str64  fitted;             // the size recorded when the encoder can't take the one asked for, "4096x1152"; empty
+                               // when it can
     Str256 stepdown;           // the recorder kept dying, so it records with safer settings until a restart or a
                                // settings change: what it uses; empty = as set
     bool   encoders_known;     // the test encodes have finished

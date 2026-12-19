@@ -12185,6 +12185,59 @@ static bool test_gpu_scrub_frame(const Path &file, bool *gpu)
     return ok;
 }
 
+// A screen wider (or taller) than the encoder takes is recorded in its shape at the most it does take; any other
+// is left as it is, and one up to 4096 pixels isn't even tried
+TEST(test_encoder_size)
+{
+    static i32 most, tries;
+    auto takes = [](i32 w, i32 h) {
+        tries++;
+        return w <= most && h <= most;
+    };
+    const struct { i32 most, w, h, to_w, to_h, tries; } CASES[] = {
+        {4096, 5120, 1440, 4096, 1152, 2},  {4096, 7680, 2160, 4096, 1152, 2}, {4096, 1440, 5120, 1152, 4096, 2},
+        {4096, 5120, 2160, 4096, 1728, 2},  {8192, 5120, 1440, 5120, 1440, 1}, {8192, 10240, 4320, 8192, 3456, 2},
+        {4096, 10240, 4320, 4096, 1728, 3}, {4096, 3840, 2160, 3840, 2160, 0}, {4096, 4096, 2160, 4096, 2160, 0},
+        {1000, 5120, 1440, 5120, 1440, 2}};
+    for (const auto &c : CASES) {
+        i32 w = c.w, h = c.h;
+        most = c.most, tries = 0;
+        T(enc_fit_size(&w, &h, takes) == (c.to_w != c.w));
+        T(w == c.to_w && h == c.to_h && tries == c.tries);
+    }
+    // The captures scale to it
+    static RecSettings rs;
+    static CapSpec spec;
+    rs = {};
+    str_set(rs.codec.s, "h264");
+    rs.fps = 60, rs.width = 4096, rs.height = 1152;
+    {
+        AsRealCopy real; // a test copy's is the test picture; nothing is captured here
+        capture_spec(&spec, VENDOR_NVENC, rs, true);
+    }
+    T(strstr(spec.graph, ":width=4096:height=1152:"));
+
+    // Options says it, until a run needs no fitting
+    Str64 keep = g_app.recorder.fitted;
+    recorder_on_event({EV_RECORDER, REC_FITTED, 0, "4096x1152"});
+    T(!strcmp(g_app.recorder.fitted.s, "4096x1152"));
+    recorder_on_event({EV_RECORDER, REC_FITTED, 0, ""});
+    T(!g_app.recorder.fitted.s[0]);
+    g_app.recorder.fitted = keep;
+
+    // This PC's own encoders at 5120x1440: each takes it, or the size it's fitted to
+    for (i32 v = 0; v < VENDOR_CPU; v++)
+        for (i32 c = 0; c < 2; c++) {
+            if (!capture_probe(v, CODECS[c])) continue;
+            i32 w = 5120, h = 1440, w2 = 5120, h2 = 1440;
+            bool whole = capture_probe(v, CODECS[c], -1, w, h), fitted = enc_fit(v, CODECS[c], 0, &w, &h);
+            printf("  %s: 5120x1440 %s, records %dx%d\n", encoder_name(v, CODECS[c]), whole ? "taken" : "refused", w,
+                   h);
+            T(fitted == !whole && capture_probe(v, CODECS[c], -1, w, h));
+            T(enc_fit(v, CODECS[c], 0, &w2, &h2) == fitted && w2 == w && h2 == h); // as it was found
+        }
+}
+
 // Each GPU fallback, forced through REKODR_TEST_GPU on a PC whose GPU has it all. A missing NVENC fails its test
 // encode, so the detection and recording pick the next that works; with no GPU decoding the scrub gets frames in
 // memory and AV1 isn't offered; with no AV1 decoding AV1 goes to dav1d and isn't offered either; an encoder that

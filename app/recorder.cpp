@@ -40,6 +40,7 @@ enum RecEvent : i64 {
                       // the one used now
     REC_CAPTURE_FALLBACK, // text: Automatic capture moved to Desktop Duplication (Graphics Capture didn't start twice,
                           // or froze twice): why; empty when it is back on Graphics Capture or the setting changed
+    REC_FITTED,       // text: the size recorded when the encoder can't take the one asked for; empty when it can
     REC_STEPDOWN,     // main's own: the recorder kept dying, so it records with safer settings; text: which
     REC_KEYS,         // main's own, from the recorder's "refused": the hotkeys whose keys another program has
 };
@@ -777,7 +778,77 @@ static void capture_spec(CapSpec *c, i32 vendor, const RecSettings &s, bool wgc)
 // ---------------------------------------------------------------------------------------------------------------
 // Encoder detection
 
-static bool capture_probe(i32 vendor, const char *codec, i32 adapter = -1);
+static bool capture_probe(i32 vendor, const char *codec, i32 adapter = -1, i32 w = 256, i32 h = 256);
+
+// Fits w x h into what an encoder takes, in the same shape: GPU encoders make H.264 up to 4096 pixels a side and
+// newer codecs up to 8192, and most screens are within the first. `takes` tries a size, on an encoder that works.
+// False when w x h needs no fitting, or no smaller size works either.
+template <class F> static bool enc_fit_size(i32 *w, i32 *h, F takes)
+{
+    static const i32 SIDES[] = {8192, 4096};
+    i32 side = *w > *h ? *w : *h;
+    if (side <= SIDES[COUNT(SIDES) - 1] || takes(*w & ~1, *h & ~1)) return false;
+    for (i32 most : SIDES) {
+        if (most >= side) continue;
+        i32 fw = (i32)((i64)*w * most / side) & ~1, fh = (i32)((i64)*h * most / side) & ~1;
+        if (!takes(fw, fh)) continue;
+        *w = fw;
+        *h = fh;
+        return true;
+    }
+    return false;
+}
+
+// The same for `vendor`'s encoder of `codec` on GPU `gpu` (RecSettings.gpu), by test encodes. What was found is kept
+// while the recorder runs. The recorder thread's.
+static bool enc_fit(i32 vendor, const char *codec, i32 gpu, i32 *w, i32 *h)
+{
+    static struct { i32 vendor, codec, gpu, w, h, to_w, to_h; } known[8];
+    static i32 known_n;
+    if (vendor == VENDOR_CPU) return false; // takes any size
+    i32 c = codec_index(codec), from_w = *w, from_h = *h;
+    for (i32 i = 0; i < known_n && i < COUNT(known); i++) {
+        const auto &k = known[i];
+        if (k.vendor != vendor || k.codec != c || k.gpu != gpu || k.w != from_w || k.h != from_h) continue;
+        *w = k.to_w;
+        *h = k.to_h;
+        return *w != from_w || *h != from_h;
+    }
+    bool took = false;
+    bool fitted = enc_fit_size(w, h, [&](i32 tw, i32 th) {
+        took = capture_probe(vendor, codec, gpu - 1, tw, th);
+        return took;
+    });
+    if (!took) return false; // nothing to try, or nothing worked: tried again at the next run
+    known[known_n++ % COUNT(known)] = {vendor, c, gpu, from_w, from_h, *w, *h};
+    if (fitted)
+        log_line("recorder: %s can't take %dx%d: recording %dx%d", encoder_name(vendor, codec), from_w, from_h, *w, *h);
+    return fitted;
+}
+
+// Makes the size `s` records at one its encoder takes, before capture_spec. `said` is that size, or empty when the
+// one asked for stays.
+static void rec_fit(RecSettings *s, i32 vendor, char (&said)[32])
+{
+    said[0] = 0;
+    if (vendor < 0 || s->test_source || test_picture_only()) return;
+    i32 w = s->width, h = s->height, hz;
+    u64 hmon;
+    if ((w <= 0 || h <= 0) && !monitor_mode(s->output_idx, &w, &h, &hz, &hmon)) return;
+    if (!enc_fit(vendor, s->codec.s, s->gpu, &w, &h)) return;
+    s->width = w;
+    s->height = h;
+    snprintf(said, sizeof said, "%dx%d", w, h);
+}
+
+// Main hears the fitted size at the recorder's first run, and when it changes
+static void rec_fit_tell(const char *said)
+{
+    static char told[32] = "?";
+    if (!strcmp(told, said)) return;
+    str_set(told, said);
+    rec_post(REC_FITTED, 0, said);
+}
 
 // Whether the recorder kept dying down to the last step-down, the CPU encoder (record.cpp). A driver that crashes in
 // its own encoder's test would end each new recorder there, so no GPU encoder is tested then.
@@ -1908,19 +1979,19 @@ static bool probe_gpu_decodes(AVBufferRef *dev, const AVCodecContext *enc, const
     return ok;
 }
 
-// One small frame through the path a recording takes: uploaded to a D3D11 device (the captures' frames are BGRA
-// textures there), mapped like capture_filter does, then encoded. So a second GPU that can't take the captured
-// frames (an AMD iGPU next to an NVIDIA card) counts as missing. On the GPU Rekodr records with, or on DXGI adapter
-// `adapter` (System info's look at each GPU).
-static bool capture_probe(i32 vendor, const char *codec, i32 adapter)
+// One frame, a small one by default, through the path a recording takes: uploaded to a D3D11 device (the captures'
+// frames are BGRA textures there), mapped like capture_filter does, then encoded. So a second GPU that can't take the
+// captured frames (an AMD iGPU next to an NVIDIA card) counts as missing. On the GPU Rekodr records with, or on DXGI
+// adapter `adapter` (System info's look at each GPU).
+static bool capture_probe(i32 vendor, const char *codec, i32 adapter, i32 w, i32 h)
 {
     Capture c = {};
     media_init();
     t_media_lines = cap_line; // its errors say nothing while looking: they're not logged
     t_media_lines_ctx = &c;
     char graph[256];
-    if (vendor == VENDOR_CPU) snprintf(graph, sizeof graph, "color=s=256x256:r=30:d=0.1,format=yuv420p");
-    else snprintf(graph, sizeof graph, "color=s=256x256:r=30:d=0.1,format=bgra,hwupload%s", capture_filter(vendor));
+    if (vendor == VENDOR_CPU) snprintf(graph, sizeof graph, "color=s=%dx%d:r=30:d=0.1,format=yuv420p", w, h);
+    else snprintf(graph, sizeof graph, "color=s=%dx%d:r=30:d=0.1,format=bgra,hwupload%s", w, h, capture_filter(vendor));
     CapRun r = {};
     char idx[12];
     snprintf(idx, sizeof idx, "%d", adapter);
@@ -2393,6 +2464,9 @@ static DWORD WINAPI recorder_thread(void *)
             cap_list_dead_tail(video_dir, run);
         }
         bool wgc = use_wgc(s);
+        char fitted[32];
+        rec_fit(&s, vendor, fitted);
+        rec_fit_tell(fitted);
         capture_spec(&spec, vendor, s, wgc);
         bool on_monitor = wgc && !s.hwnd;
         Capture *cap = capture_start(spec, run_dir, on_monitor ? s.output_idx : -1, on_monitor ? s.hmonitor : 0);
@@ -2464,6 +2538,8 @@ static DWORD WINAPI recorder_thread(void *)
                 i32 np = window_plan(ns, &nfront);
                 if (!ns.hwnd && ns.output_idx == s.output_idx) ns.hmonitor = s.hmonitor; // checked when it started
                 bool nwgc = use_wgc(ns);
+                char fitted2[32] = "";
+                rec_fit(&ns, v2, fitted2);
                 if (v2 >= 0) capture_spec(&spec_now, v2, ns, nwgc);
                 // What the run can't go on through. Anything else (another window, the mouse, the encoder's options)
                 // is taken in place; a new window of another size can't be, and ends the run there.
@@ -2499,6 +2575,7 @@ static DWORD WINAPI recorder_thread(void *)
                         window_changes = 0;
                     }
                     s = ns;
+                    rec_fit_tell(fitted2);
                     front_only = nfront;
                     nudge = wgc && !s.hwnd ? (HMONITOR)(uintptr_t)s.hmonitor : 0;
                 }
