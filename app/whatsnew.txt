@@ -50,6 +50,7 @@ Fixed long sessions failing to save
 Fixed very large buffers growing past their size limit
 Fixed a slow quit
 Fixed a deleted clip's link that could still play, and deleting footage now says when a file couldn't be deleted
+Fixed shares that could send a clip without its cuts
 # 0.3.1
 Recording works when another ffmpeg is installed on the PC
 No recording gaps from mouse use on a still desktop
