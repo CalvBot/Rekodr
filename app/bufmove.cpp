@@ -14,6 +14,10 @@
 //
 // buffer-move.txt in the local folder names the move while it runs. A Rekodr closed mid-copy carries on at the next
 // start; one closed after the switch deletes the old copies then. The old files stay until the switch is saved.
+//
+// In the first minute after an update no move starts by itself: a rollback in it (update_rollback) brings back the
+// settings with the old folder, where the version before looks for the footage. Once one has begun, nothing is renamed
+// or deleted.
 
 static const wchar_t *const BM_ITEMS[] = {L"video",     L"audio",    L"cam",         L"activity.tsv",
                                           L"focus.tsv", L"gaps.tsv", L"gaps.pending"};
@@ -52,12 +56,14 @@ struct BufMove {
     i32           left;        // BM_DELETE: old files a pass couldn't delete
     char          note_dir[MAX_PATH * 3]; // the folder the note names, after it, cut in the middle to fit
 };
+static bool    g_bm_later; // bm_start waits for an update's first minute to end (bm_tick)
 static BufMove g_bm = {BM_IDLE, {}, {}, 0, 0, -1, false, 0, 0, "", "", 0, 0};
 
 static void bytes_text(i64 bytes, char *out, i32 cap); // options.cpp
 static void webcam_tick();                              // webcam.cpp
 static bool play_closing_wait(u32 ms);                  // play.cpp
 static void tl_play_let_go();                           // timeline.cpp
+static bool update_trial();                             // update.cpp
 
 static void sessions_buffer_moved(const Path &from, const Path &to); // sessions.cpp
 
@@ -510,7 +516,7 @@ static bool bm_delete_one(const wchar_t *rel, i64 size, void *ctx)
 {
     BufMove *m = (BufMove *)ctx;
     if (bm_size_of(bm_in(m->to, rel).s) < size) return true;
-    if (DeleteFileW(bm_in(m->from, rel).s)) InterlockedAdd64(&m->done, size);
+    if (delete_file(bm_in(m->from, rel).s)) InterlockedAdd64(&m->done, size);
     else if (delete_left_it()) m->left++;
     return true;
 }
@@ -578,6 +584,8 @@ static DWORD WINAPI bm_rename_thread(void *arg)
     SHCreateDirectoryExW(0, m->to.s, 0);
     i32 moved = 0;
     bool ok = bm_runs_only(m->from); // a folder with something else in it is copied run by run
+    FileChange change; // only over the renames: a rollback waits for it
+    ok = ok && change.ok;
     for (i32 i = 0; ok && i < COUNT(BM_ITEMS); i++) {
         const wchar_t *item = BM_ITEMS[i];
         Path a = path_join(m->from, item), b = path_join(m->to, item);
@@ -594,7 +602,7 @@ static DWORD WINAPI bm_rename_thread(void *arg)
     if (!ok) {
         for (i32 i = 0; i < moved; i++) MoveFileExW(path_join(m->to, BM_ITEMS[i]).s, path_join(m->from, BM_ITEMS[i]).s, 0);
         RemoveDirectoryW(m->to.s);
-        bm_fail(m, BM_RES_FAILED, "");
+        bm_fail(m, BM_RES_FAILED, "%s", change.ok ? "" : "the version before this one is coming back");
         return 0;
     }
     DeleteFileW(bm_readme(m->from).s);
@@ -780,6 +788,8 @@ static void bm_follow_save()
 
 static void bm_start()
 {
+    g_bm_later = update_trial();
+    if (g_bm_later) return;
     Path from = {}, to = {};
     if (!bm_state_read(&from, &to)) return bm_follow_save();
     g_bm.from = from;
@@ -797,6 +807,10 @@ static void bm_start()
 // Once a second and whenever the Buffer row is drawn: a thread that ended moves the move on.
 static void bm_tick()
 {
+    if (g_bm_later && !update_trial() && !going_back()) {
+        g_bm_later = false;
+        if (!bm_busy()) bm_start(); // busy: the player picked a folder meanwhile
+    }
     bm_readme_keep(bm_busy() ? Path{} : g_app.config.buffer_dir); // not mid-move: the old folder's goes as it empties
     if (bm_busy()) ui_wake(2); // the bar follows the copy
     if (!g_bm.thread || WaitForSingleObject(g_bm.thread, 0) != WAIT_OBJECT_0) return;

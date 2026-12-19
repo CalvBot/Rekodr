@@ -21954,6 +21954,88 @@ TEST(test_buffer_move)
       bm_size_of(bm_in(moved, L"gaps.pending").s) == 3);
     T(GetFileAttributesW(again.s) == INVALID_FILE_ATTRIBUTES);
 
+    // While an update is being rolled back (g_going_back, another thread's) nothing is renamed or deleted, and a failed
+    // rename doesn't go on as a copy
+    Path later = path_join(root, L"later");
+    g_bm = {};
+    g_bm.from = moved;
+    g_bm.to = later;
+    InterlockedExchange(&g_going_back, 1);
+    bm_rename_thread(&g_bm);
+    bm_hold_end();
+    T(g_bm.result == BM_RES_FAILED && g_bm.fail[0] && GetFileAttributesW(later.s) == INVALID_FILE_ATTRIBUTES);
+    put(bm_in(later, L"video\\run2\\v_00001.mkv"), 100);
+    g_bm.left = 0;
+    T(bm_delete_one(L"video\\run2\\v_00001.mkv", 100, &g_bm) && g_bm.left == 1);
+    T(bm_size_of(bm_in(moved, L"video\\run2\\v_00001.mkv").s) == 100);
+    InterlockedExchange(&g_going_back, 0);
+
+    // In an update's first minute a move left from before waits; then it goes on
+    Path keep_local = g_app.paths.local_dir, keep_buffer = g_app.config.buffer_dir;
+    u64 keep_started = g_update_started_ms;
+    g_app.paths.local_dir = path_join(root, L"local");
+    g_app.config.buffer_dir = later;
+    SHCreateDirectoryExW(0, g_app.paths.local_dir.s, 0);
+    bm_state_write(moved, later);
+    g_bm = {};
+    g_update_started_ms = GetTickCount64();
+    bm_start();
+    bm_tick();
+    T(!bm_busy() && !g_bm.thread && path_exists(bm_state_file().s));
+    T(bm_size_of(bm_in(moved, L"video\\run2\\v_00001.mkv").s) == 100);
+    g_update_started_ms = GetTickCount64() - UPDATE_TRIAL_MS;
+    InterlockedExchange(&g_going_back, 1); // a rollback begun at the minute's very end
+    bm_tick();
+    T(!bm_busy() && path_exists(bm_state_file().s));
+    InterlockedExchange(&g_going_back, 0);
+    bm_tick();
+    T(g_bm.phase == BM_DELETE);
+    for (i32 i = 0; i < 3000 && bm_busy(); i++) Sleep(10), bm_tick();
+    T(!bm_busy() && !path_exists(bm_state_file().s) && bm_size_of(bm_in(moved, L"video\\run2\\v_00001.mkv").s) == -1);
+    T(bm_size_of(bm_in(later, L"video\\run2\\v_00001.mkv").s) == 100);
+
+    // Rekodr quit in that minute: nothing has changed, and the next start moves the fallback folder's footage, the
+    // older version's and that minute's, into the save folder. Where a buffer is there already, it records into that
+    // one and both folders keep their footage.
+    static Config keep_config;
+    keep_config = g_app.config;
+    Paths keep_paths = g_app.paths;
+    wchar_t keep_home[MAX_PATH] = L"";
+    GetEnvironmentVariableW(L"REKODR_HOME", keep_home, MAX_PATH);
+    for (i32 both = 0; both < 2; both++) {
+        wchar_t home[16];
+        swprintf(home, COUNT(home), L"home%d", both);
+        Path dir = path_join(root, home), old = path_join(dir, L"buffer"), save = path_join(dir, L"save");
+        Path in = path_join(save, L"buffer");
+        SetEnvironmentVariableW(L"REKODR_HOME", dir.s);
+        SHCreateDirectoryExW(0, dir.s, 0);
+        g_app.paths.local_dir = g_app.paths.config_dir = dir;
+        g_app.paths.settings = path_join(dir, L"settings.txt");
+        g_app.config.save_dir = save, g_app.config.buffer_dir = old, g_app.config.buffer_want = {};
+        g_app.config.buffer_size_own = true;
+        put(bm_in(old, L"video\\run1\\v_00001.mkv"), 100); // the older version's
+        put(bm_in(old, L"video\\run2\\v_00001.mkv"), 200); // the first minute's
+        if (both) put(bm_in(in, L"video\\run3\\v_00001.mkv"), 300);
+        g_bm = {};
+        g_update_started_ms = GetTickCount64();
+        bm_start();
+        bm_tick();
+        T(!bm_busy() && !_wcsicmp(g_app.config.buffer_dir.s, old.s) && !path_exists(bm_state_file().s));
+        T(bm_size_of(bm_in(old, L"video\\run2\\v_00001.mkv").s) == 200);
+        g_bm = {}, g_bm_later = false, g_update_started_ms = 0; // the next start
+        bm_start();
+        for (i32 i = 0; i < 3000 && bm_busy(); i++) Sleep(10), bm_tick();
+        const Path &at = both ? old : in;
+        T(!bm_busy() && !_wcsicmp(g_app.config.buffer_dir.s, in.s));
+        T(bm_size_of(bm_in(at, L"video\\run1\\v_00001.mkv").s) == 100);
+        T(bm_size_of(bm_in(at, L"video\\run2\\v_00001.mkv").s) == 200);
+        if (both) T(bm_size_of(bm_in(in, L"video\\run3\\v_00001.mkv").s) == 300);
+    }
+    SetEnvironmentVariableW(L"REKODR_HOME", keep_home[0] ? keep_home : 0);
+    g_app.config = keep_config, g_app.paths = keep_paths;
+    g_update_started_ms = keep_started;
+    g_app.paths.local_dir = keep_local, g_app.config.buffer_dir = keep_buffer;
+
     // After the count: renamed on the same drive, copied where the footage fits with 2 GB to spare, else left
     i64 gb = (i64)1 << 30;
     T(bm_after_sizing(true, 0, 100 * gb) == BM_RENAME);

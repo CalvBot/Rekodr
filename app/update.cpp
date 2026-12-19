@@ -559,12 +559,15 @@ static bool update_put_back(const Path &self)
     return true;
 }
 
+// Whether this copy is in its first minute after an update, when a crash brings the version before it back
+static bool update_trial() { return g_update_started_ms && GetTickCount64() - g_update_started_ms < UPDATE_TRIAL_MS; }
+
 // From the crash handler. A copy an update started that crashes within its first minute puts the exe it replaced
 // back with the files it had (update_keep), ends its recorder, which would record on beside the old version's, and
 // writes its own version where checks pass it by (update_skip_write). True when the old exe is back.
 static bool update_rollback()
 {
-    if (!g_update_started_ms || GetTickCount64() - g_update_started_ms >= UPDATE_TRIAL_MS) return false;
+    if (!update_trial()) return false;
     Path self = {};
     GetModuleFileNameW(0, self.s, MAX_PATH);
     // This copy's other threads still run, and the library's may be moving a list: from here they change nothing the
