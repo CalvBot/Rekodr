@@ -818,6 +818,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             webcam_tick();
             soak_tick();
             pipe_publish();
+            tray_tick(hwnd);
         }
         return 0;
     case WM_APP_EVENT: {

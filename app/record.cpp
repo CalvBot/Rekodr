@@ -1451,12 +1451,23 @@ static void sup_command(const wchar_t *exe, wchar_t *out, i32 cap)
              paused ? L" --paused" : L"");
 }
 
+// Windows didn't start the recorder: main hears why it isn't recording. Returns the wait before the next try.
+static u32 sup_not_started(DWORD error)
+{
+    log_line("recorder: couldn't be started (%lu)", error);
+    char msg[96];
+    snprintf(msg, sizeof msg, "Windows couldn't start the recorder (%lu)", error);
+    sup_post(REC_ERROR, 0, msg);
+    return 5000;
+}
+
 // Starts `rekodr.exe record`, outside the job object main's children are in. Not while an update is rolled back: the
 // rollback ends the recorder, which writes the local folder's files too, and the version before starts its own.
-static bool sup_spawn()
+// Returns the wait before another try, 0 when it started.
+static u32 sup_spawn()
 {
     FileChange change;
-    if (!change.ok) return false;
+    if (!change.ok) return 5000;
     wchar_t exe[MAX_PATH], cmd[MAX_PATH + 48];
     GetModuleFileNameW(0, exe, MAX_PATH);
     sup_command(exe, cmd, COUNT(cmd));
@@ -1465,15 +1476,12 @@ static bool sup_spawn()
     // Main may itself be in a job (a launcher's, a terminal's): break away from it when that's allowed
     bool ok = CreateProcessW(exe, cmd, 0, 0, FALSE, CREATE_BREAKAWAY_FROM_JOB, 0, 0, &si, &pi) ||
               CreateProcessW(exe, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi);
-    if (!ok) {
-        log_line("recorder: couldn't be started (%lu)", GetLastError());
-        return false;
-    }
+    if (!ok) return sup_not_started(GetLastError());
     CloseHandle(pi.hThread);
     if (g_sup.process) CloseHandle(g_sup.process);
     g_sup.process = pi.hProcess;
     g_sup.pid = pi.dwProcessId;
-    return true;
+    return 0;
 }
 
 // The recorder's pid, 0 while none is running; for the soak samples (diag.cpp)
@@ -1630,10 +1638,8 @@ static DWORD WINAPI sup_thread(void *)
         // The recorder running already (left by a main that crashed), else a new one
         bool started = false;
         if (!sup_connect()) {
-            if (!sup_spawn()) {
-                wait = 5000;
-                continue;
-            }
+            wait = sup_spawn();
+            if (wait) continue;
             started = true;
             if (g_sup.spawned) g_sup.spawned();
             u64 until = GetTickCount64() + 10000;
@@ -1659,6 +1665,7 @@ static DWORD WINAPI sup_thread(void *)
         char line[1024];
         if (link_line(&g_sup.link, line, sizeof line, 5000) != 1 || strncmp(line, "hi ", 3)) {
             log_line("recorder: didn't say hello: ending it");
+            sup_post(REC_ERROR, 0, "the recorder didn't answer: starting it again");
             sup_end(false);
             wait = 1000;
             continue;
@@ -1880,6 +1887,7 @@ static void recorder_on_event(const Event &e)
         break;
     case REC_STARTED: {
         r.recording = true;
+        r.last_error.s[0] = 0; // also what main said of a recorder that died: the new one doesn't know of it
         r.vendor = (u8)e.b;
         if (!(e.b & 0x100)) { // started as set: no encoder gave way
             r.cpu_fallback.s[0] = 0;

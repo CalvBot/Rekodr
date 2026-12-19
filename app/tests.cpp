@@ -637,15 +637,84 @@ TEST(test_diag_keep_newest)
 TEST(test_tray_state)
 {
     for (i32 paused = 0; paused < 2; paused++) {
-        TrayState st = tray_state(false, paused != 0);
+        TrayState st = tray_state(false, paused != 0, paused ? "" : "Disk full");
         T(st.icon == 3 && !wcscmp(st.tip, L"Rekodr (finish the setup to record)") && !wcscmp(st.line, L"Finish setup"));
         T(!strcmp(st.command, "open") && !st.can_save); // "open" shows the setup at the page it was left on
     }
-    TrayState on = tray_state(true, false), off = tray_state(true, true);
+    TrayState on = tray_state(true, false, ""), off = tray_state(true, true, "Disk full");
     T(on.icon == 2 && !wcscmp(on.tip, L"Rekodr") && !wcscmp(on.line, L"Stop recording"));
     T(off.icon == 3 && !wcscmp(off.tip, L"Rekodr (not recording)") && !wcscmp(off.line, L"Start recording"));
     T(!strcmp(on.command, "toggle") && !strcmp(off.command, "toggle") && on.can_save && off.can_save);
     T(strstr(setup_welcome_line(false), "starts when you finish") && strstr(setup_welcome_line(true), "always recording"));
+}
+
+// The tray while recording should go on and doesn't: the pause icon and the reason in the tip, cut to what a tip
+// holds. It's told after half a minute without recording, so never for the seconds an ordinary stop takes, and not at
+// all while the player has it off, Games only waits or the setup isn't done.
+TEST(test_tray_not_recording)
+{
+    TrayState st = tray_state(true, false, "Windows couldn't start the recorder (5)");
+    T(st.icon == 3 && !wcscmp(st.tip, L"Rekodr (not recording: Windows couldn't start the recorder (5))"));
+    T(!wcscmp(st.line, L"Stop recording") && !strcmp(st.command, "toggle") && st.can_save);
+    char longer[256];
+    memset(longer, 'x', sizeof longer - 1);
+    longer[sizeof longer - 1] = 0;
+    st = tray_state(true, false, longer);
+    T(wcslen(st.tip) == 127 && !wcscmp(st.tip + 123, L"...)") && !wcsncmp(st.tip, L"Rekodr (not recording: x", 24));
+
+    // A recorder Windows doesn't start says why, and recording again takes back what was said
+    Recorder was = g_app.recorder;
+    TrayTrouble was_trouble = g_tray_trouble;
+    Recorder &r = g_app.recorder;
+    r.paused = r.recording = false;
+    r.last_error.s[0] = 0;
+    T(!tray_failing(r, true, false)); // starting: nothing is wrong yet
+    Event e;
+    while (event_take(&e)) {}
+    T(sup_not_started(5) == 5000);
+    while (event_take(&e))
+        if (e.kind == EV_RECORDER) recorder_on_event(e);
+    T(!strcmp(r.last_error.s, "Windows couldn't start the recorder (5)") && tray_failing(r, true, false));
+    T(!tray_failing(r, true, true) && !tray_failing(r, false, false)); // Games only waiting, the setup not done
+    r.paused = true;
+    T(!tray_failing(r, true, false));
+    r.paused = false;
+
+    // Told after 30 s of it on end, and until recording goes on
+    TrayTrouble t = {};
+    u64 now = 1000000;
+    for (i32 s = 0; s < 30; s++) T(!tray_trouble(&t, true, now += 1000));
+    T(tray_trouble(&t, true, now += 1000));
+    g_tray_trouble = t;
+    bool setup = g_app.config.setup_done;
+    g_app.config.setup_done = true;
+    T(tray_now().icon == 3 && wcsstr(tray_now().tip, L"not recording: Windows"));
+    g_app.config.setup_done = setup;
+    T(tray_trouble(&t, true, now += 60000)); // told stays told over a sleep
+    T(!tray_trouble(&t, false, now += 1000) && !t.since);
+
+    // Ordinary stops, up to 25 s each with a few seconds of recording between them, and a sleep in the middle of one
+    for (i32 stop : {3, 8, 16, 25}) {
+        for (i32 s = 0; s < stop; s++) T(!tray_trouble(&t, true, now += 1000));
+        for (i32 s = 0; s < 3; s++) T(!tray_trouble(&t, false, now += 1000));
+    }
+    for (i32 s = 0; s < 20; s++) T(!tray_trouble(&t, true, now += 1000));
+    T(!tray_trouble(&t, true, now += 3600 * 1000));
+    for (i32 s = 0; s < 20; s++) T(!tray_trouble(&t, true, now += 1000));
+    T(!tray_trouble(&t, false, now += 1000));
+
+    e = {};
+    e.kind = EV_RECORDER;
+    e.a = REC_STARTED;
+    e.b = VENDOR_CPU;
+    str_set(e.text, "libx264|20261219_120000_000|dxgi|0|auto");
+    recorder_on_event(e);
+    T(r.recording && !r.last_error.s[0] && !tray_failing(r, true, false));
+    e.a = REC_STOPPED, e.b = 0, e.text[0] = 0;
+    recorder_on_event(e); // a run change: what was wrong before isn't said again
+    T(!tray_failing(r, true, false));
+    g_app.recorder = was;
+    g_tray_trouble = was_trouble;
 }
 
 // A test copy run off screen (REKODR_MONITOR=off) has no tray icon; with the variable unset or "main" it has one
@@ -23721,7 +23790,7 @@ TEST(test_recorder_stop_while_starting)
 
     g_sup = {};
     g_sup.test_source = true;
-    T(sup_spawn());
+    T(!sup_spawn());
     HANDLE left = g_sup.process;
     wchar_t name[64];
     rec_pipe_name(name, COUNT(name));
