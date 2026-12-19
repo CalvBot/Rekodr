@@ -3850,6 +3850,35 @@ TEST(test_edit_run)
     T(!strcmp(p.streams[1].title, CAM_STREAM_TITLE) && !strcmp(p.streams[2].title, "Mix") &&
       !strcmp(p.streams[4].title, "Mic") && !strcmp(p.genre, "Test Game") && p.chapter_count == 2);
 
+    // Another program has the finished file open from before it's whole: the Keep is told as failed, and its file stays
+    // until it can have its name
+    static Path open_part;
+    static HANDLE open_file;
+    auto opens = [](void *) -> DWORD {
+        for (i32 i = 0; i < 6000; i++, Sleep(5)) {
+            open_file = CreateFileW(open_part.s, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0,
+                                    0);
+            if (open_file != INVALID_HANDLE_VALUE) break;
+        }
+        return 0;
+    };
+    u32 keep_ms = g_save_name_ms;
+    g_save_name_ms = 150;
+    open_part = path_join(e.out_dir, L"held.mp4.part");
+    str_set(e.stem, "held");
+    w->req = req;
+    HANDLE opener = thread_start(opens, 0);
+    T(edit_run(w, out, sizeof out) == SAVE_EV_FAILED && strstr(out, "listed after the next save"));
+    WaitForSingleObject(opener, INFINITE);
+    CloseHandle(opener);
+    made = path_join(e.out_dir, L"held.mp4");
+    T(open_file != INVALID_HANDLE_VALUE && path_exists(open_part.s) && !path_exists(made.s));
+    CloseHandle(open_file);
+    parts_name_waiting();
+    T(!path_exists(open_part.s) && export_probe(made, &p, err, sizeof err) && p.duration > 3.9 && p.duration < 4.2);
+    DeleteFileW(made.s);
+    g_save_name_ms = keep_ms;
+
     // Kept at a lower height: re-encoded smaller in its shape, the webcam, tracks and chapters kept
     e.edit.height = 90;
     str_set(e.stem, "lower");
@@ -15185,7 +15214,10 @@ TEST(test_render)
     put(made, "render 3");
     T(!render_swap(it, made, &err)); // as if not rendered while an original is in Source: left alone
     T(text(orig, got, sizeof got) && !strcmp(got, "original"));
-    DeleteFileW(made.s);
+    DeleteFileW(clip.s); // a first swap that got only halfway: the original in Source, nothing in Clips
+    T(render_swap(it, made, &err) && !err && !path_exists(made.s));
+    T(text(clip, got, sizeof got) && !strcmp(got, "render 3"));
+    T(text(orig, got, sizeof got) && !strcmp(got, "original"));
 
     RenderNote note = {123456789, 0xabcdef0123456789ull}, back;
     render_note_write(done, note);
@@ -27664,7 +27696,7 @@ TEST(test_parts_sweep)
     for (const Path *p : made) write_whole_file(p->s, "x");
     {
         PartNote a(dead);
-        parts_note(own, true); // listed, but not a .part
+        parts_note(own, PART_WRITING); // listed, but not a .part
         { PartNote b(ended); } // its job ended
         T(path_exists(path_join(root, L"parts.txt").s));
         a.part = {}; // the process dies with it listed: its destructor never takes it off
@@ -27677,6 +27709,93 @@ TEST(test_parts_sweep)
     for (const Path *p : made) DeleteFileW(p->s);
     RemoveDirectoryW(root.s);
     T(!path_exists(root.s)); // nothing else was left
+    g_app.paths = keep;
+}
+
+// A finished file another program has open gets its name once that lets go. One that stays open keeps its .part, also
+// over a crash, and gets its name at a later start or save: a free one when its own was taken since
+TEST(test_save_name_held)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    u32 keep_ms = g_save_name_ms;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-held-%lu", temp, GetCurrentProcessId());
+    Path away = path_join(root, L"away");
+    CreateDirectoryW(root.s, 0);
+    g_app.paths.local_dir = root;
+    Path list = path_join(root, L"parts.txt");
+    Path file = path_join(root, L"Clip.mp4"), part = path_join(root, L"Clip.mp4.part");
+    Path second = path_join(root, L"Clip (2).mp4"), dead = path_join(root, L"Dead.mp4.part");
+    static HANDLE held;
+    auto hold = [&] { // as a virus scanner reads a new file
+        held = CreateFileW(part.s, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+        return held != INVALID_HANDLE_VALUE;
+    };
+    auto let_go = [](void *) -> DWORD {
+        Sleep(300);
+        CloseHandle(held);
+        return 0;
+    };
+    const bool keeps[] = {true, false};
+    for (bool kept : keeps) { // a clip, then a copy that can be made again
+        write_whole_file(part.s, "x");
+        PartNote n(part);
+        T(hold());
+        HANDLE t = thread_start(let_go, 0);
+        T(save_give_name(&n, file, kept) && !n.whole && path_exists(file.s) && !path_exists(part.s));
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+        DeleteFileW(file.s);
+    }
+    T(!path_exists(list.s));
+    g_save_name_ms = 150;
+    write_whole_file(part.s, "x");
+    T(hold());
+    {
+        PartNote n(part);
+        T(!save_give_name(&n, file, false) && GetLastError() == ERROR_SHARING_VIOLATION && !n.whole);
+    }
+    T(!path_exists(list.s));
+    {
+        PartNote n(part);
+        T(!save_give_name(&n, file, true) && GetLastError() == ERROR_SHARING_VIOLATION && n.whole);
+    }
+    write_whole_file(dead.s, "x");
+    parts_note(dead, PART_WRITING);
+    parts_sweep(); // still open at the next start
+    T(path_exists(part.s) && !path_exists(file.s) && !path_exists(dead.s) && path_exists(list.s));
+    parts_name_waiting();
+    T(path_exists(part.s) && path_exists(list.s));
+    CloseHandle(held);
+    parts_sweep();
+    T(!path_exists(part.s) && path_exists(file.s) && !path_exists(list.s));
+    // Its name was taken by another clip
+    write_whole_file(part.s, "xy");
+    parts_note(part, PART_WHOLE);
+    parts_name_waiting();
+    T(!path_exists(part.s) && path_exists(file.s) && path_exists(second.s) && !path_exists(list.s));
+    // Its drive is away at a start: it's still listed once that is back
+    Path far_part = path_join(away, L"Far.mp4.part"), far_file = path_join(away, L"Far.mp4");
+    parts_note(far_part, PART_WHOLE);
+    parts_sweep();
+    T(path_exists(list.s));
+    CreateDirectoryW(away.s, 0);
+    write_whole_file(far_part.s, "x");
+    parts_sweep();
+    T(path_exists(far_file.s) && !path_exists(far_part.s) && !path_exists(list.s));
+    parts_note(far_part, PART_WHOLE); // deleted by hand
+    parts_sweep();
+    T(!path_exists(list.s));
+
+    DeleteFileW(far_file.s);
+    RemoveDirectoryW(away.s);
+    DeleteFileW(file.s);
+    DeleteFileW(second.s);
+    RemoveDirectoryW(root.s);
+    T(!path_exists(root.s)); // nothing else was left
+    g_save_name_ms = keep_ms;
     g_app.paths = keep;
 }
 

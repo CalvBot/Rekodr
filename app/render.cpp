@@ -196,6 +196,13 @@ static bool render_swap(const LibItem &it, const Path &made, DWORD *err)
         Path dir = src;
         *wcsrchr(dir.s, L'\\') = 0;
         SHCreateDirectoryExW(0, dir.s, 0);
+        // Left by a swap that got only halfway: the original is in Source, and the render takes the empty place
+        if (path_exists(src.s) && !path_exists(clip.s)) {
+            ok = MoveFileExW(made.s, clip.s, 0) != 0;
+            *err = ok ? 0 : GetLastError();
+            if (ok) projects_media_moved(clip, src);
+            return ok;
+        }
         if (path_exists(src.s)) {
             log_line("render: %s has an original in Source already; left as it is", log_tag(it.name).s);
             *err = ERROR_ALREADY_EXISTS;
@@ -203,10 +210,13 @@ static bool render_swap(const LibItem &it, const Path &made, DWORD *err)
         }
         ok = ReplaceFileW(clip.s, made.s, src.s, REPLACEFILE_IGNORE_MERGE_ERRORS, 0, 0) != 0;
         *err = ok ? 0 : GetLastError();
-        // The original went to Source but the render couldn't take its place: in it goes now, or the original back
-        if (!ok && GetLastError() == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 && !path_exists(clip.s) &&
-            !MoveFileExW(made.s, clip.s, 0))
-            MoveFileExW(src.s, clip.s, 0);
+        // The original went to Source but the render couldn't take its place: in it goes now, or the original back.
+        // Another program that has both open, as a virus scanner does, is waited for half a second.
+        if (*err == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2)
+            for (i32 i = 0; i < 20 && !path_exists(clip.s); i++) {
+                if (i) Sleep(25);
+                if (!MoveFileExW(made.s, clip.s, 0)) MoveFileExW(src.s, clip.s, 0);
+            }
         ok = ok || (path_exists(clip.s) && path_exists(src.s) && !path_exists(made.s));
     } else {
         ok = MoveFileExW(made.s, clip.s, path_exists(clip.s) ? MOVEFILE_REPLACE_EXISTING : 0) != 0;

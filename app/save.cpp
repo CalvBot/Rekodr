@@ -918,16 +918,27 @@ static Path work_file(const Path &dir, const wchar_t *fmt, i32 n)
 // <local_dir>\parts.txt: a path is listed before the file is written and taken off when its job ends. What's
 // still listed at the next start was left by a crash, and parts_sweep deletes it, so a dead .part never holds
 // a name ("(2)") or sits in a folder for good. Only these files are deleted, never another program's .part.
+// A finished file that can't get its name, as a virus scanner has it open, is listed as "whole<TAB><path>": it gets
+// the name later (parts_name_waiting).
 static SRWLOCK g_parts_lock = SRWLOCK_INIT;
+static const char PART_WHOLE_MARK[] = "whole\t";
+enum { PART_GONE, PART_WRITING, PART_WHOLE }; // how a .part is listed: not at all, half-written, finished
 
-static void parts_note(const Path &part, bool add)
+// The path in a line of parts.txt, and whether the file is finished
+static char *parts_line(char *line, bool *whole)
+{
+    *whole = starts_with(line, PART_WHOLE_MARK);
+    return line + (*whole ? sizeof PART_WHOLE_MARK - 1 : 0);
+}
+
+static void parts_note(const Path &part, i32 state)
 {
     char p8[MAX_PATH * 3];
     wide_to_utf8(part.s, p8, sizeof p8);
     Path list = path_join(g_app.paths.local_dir, L"parts.txt");
     AcquireSRWLockExclusive(&g_parts_lock);
     char *text = read_file(list.s, 0);
-    size_t cap = (text ? strlen(text) : 0) + strlen(p8) + 4;
+    size_t cap = (text ? strlen(text) : 0) + sizeof PART_WHOLE_MARK + strlen(p8) + 4;
     char *out = (char *)malloc(cap);
     if (out) {
         size_t n = 0;
@@ -936,12 +947,14 @@ static void parts_note(const Path &part, bool add)
             if (next) *next++ = 0;
             size_t len = strlen(line);
             if (len && line[len - 1] == '\r') line[--len] = 0;
-            if (!len || !_stricmp(line, p8)) continue;
+            bool whole;
+            if (!len || !_stricmp(parts_line(line, &whole), p8)) continue;
             memcpy(out + n, line, len);
             n += len;
             out[n++] = '\n';
         }
-        if (add) n += (size_t)snprintf(out + n, cap - n, "%s\n", p8);
+        if (state != PART_GONE)
+            n += (size_t)snprintf(out + n, cap - n, "%s%s\n", state == PART_WHOLE ? PART_WHOLE_MARK : "", p8);
         out[n] = 0;
         Path tmp = path_join(g_app.paths.local_dir, L"parts.txt.tmp");
         if (!n) delete_file(list.s);
@@ -980,25 +993,110 @@ static void save_free_name(const Path &dir, const wchar_t *stem, Path *file, Pat
     }
 }
 
-// Listed while it's alive: the .part a job writes
+// Listed while it's alive: the .part a job writes. A `whole` one stays listed.
 struct PartNote {
     Path part;
-    PartNote(const Path &p) : part(p) { parts_note(part, true); }
-    ~PartNote() { parts_note(part, false); }
+    bool whole = false; // finished, and waiting for its name
+    PartNote(const Path &p) : part(p) { parts_note(part, PART_WRITING); }
+    ~PartNote() { if (!whole) parts_note(part, PART_GONE); }
 };
 
-// At the start, before any save: the .part files a crash left are deleted, and the list with them.
-static void parts_sweep()
+static u32 g_save_name_ms = 5000; // how long a finished file's name is tried for (a test sets less)
+
+// Gives a job's finished .part its name. Another program that has the file open, as a virus scanner does with a new
+// one, stops that for a moment, so it's tried again for g_save_name_ms. With `keep`, a file that still can't get it
+// is `whole` then: it stays, and gets it later. False with the move's error left for GetLastError.
+static bool save_give_name(PartNote *n, const Path &file, bool keep)
 {
-    Path list = path_join(g_app.paths.local_dir, L"parts.txt");
-    char *text = read_file(list.s, 0);
+    for (u64 until = GetTickCount64() + g_save_name_ms;;) {
+        if (MoveFileExW(n->part.s, file.s, 0)) {
+            n->whole = false;
+            return true;
+        }
+        DWORD e = GetLastError();
+        // Listed at once, so that a crash while it's tried again doesn't get it deleted as half-written
+        if (keep && !n->whole) {
+            parts_note(n->part, PART_WHOLE);
+            n->whole = true;
+        }
+        bool held = e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION;
+        if (!held || GetTickCount64() >= until) {
+            SetLastError(e);
+            return false;
+        }
+        Sleep(50);
+    }
+}
+
+// What the player is told of a finished file that waits for its name
+static void save_waits_text(DWORD err, char *out, i32 cap)
+{
+    snprintf(out, cap, "couldn't name the new file (%d); it's listed after the next save or start", (int)err);
+}
+
+// The finished files that couldn't get their names get them now, or a free one when theirs was taken since. One that
+// still can't, or whose folder is away, stays listed. At the start, and before each job of the saves' worker.
+static void parts_name_waiting()
+{
+    AcquireSRWLockShared(&g_parts_lock);
+    char *text = read_file(path_join(g_app.paths.local_dir, L"parts.txt").s, 0);
+    ReleaseSRWLockShared(&g_parts_lock);
     for (char *line = text, *next; line && *line; line = next) {
         next = strchr(line, '\n');
         if (next) *next++ = 0;
         size_t len = strlen(line);
         if (len && line[len - 1] == '\r') line[--len] = 0;
+        bool whole;
+        char *p8 = parts_line(line, &whole);
+        if (!whole) continue;
+        Path part = {}, other = {};
+        utf8_to_wide(p8, part.s, MAX_PATH);
+        Path file = part, dir = part;
+        size_t n = wcslen(part.s);
+        wchar_t *slash = wcsrchr(dir.s, L'\\');
+        if (n < 9 || _wcsicmp(part.s + n - 9, L".mp4.part") || !slash) {
+            parts_note(part, PART_GONE);
+            continue;
+        }
+        file.s[n - 5] = 0;
+        *slash = 0;
+        if (!path_exists(part.s)) {
+            if (path_exists(dir.s)) parts_note(part, PART_GONE); // deleted or named by hand
+            continue;
+        }
+        if (save_name_taken(file)) {
+            Path stem = {};
+            swprintf(stem.s, MAX_PATH, L"%.*s", (i32)(n - 9 - (slash + 1 - dir.s)), part.s + (slash + 1 - dir.s));
+            save_free_name(dir, stem.s, &file, &other);
+        }
+        if (!MoveFileExW(part.s, file.s, 0)) {
+            log_line("save: %s is finished, but still can't get its name (%d)", p8, (int)GetLastError());
+            continue;
+        }
+        parts_note(part, PART_GONE);
+        char name[MAX_PATH * 3];
+        wide_to_utf8(file.s, name, sizeof name);
+        log_line("save: %s has its name now", name);
+    }
+    free(text);
+}
+
+// At the start, before any save: the .part files a crash left are deleted, and the finished ones get their names.
+static void parts_sweep()
+{
+    parts_name_waiting();
+    char *text = read_file(path_join(g_app.paths.local_dir, L"parts.txt").s, 0);
+    for (char *line = text, *next; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        size_t len = strlen(line);
+        if (len && line[len - 1] == '\r') line[--len] = 0;
+        bool whole;
+        parts_line(line, &whole);
+        if (whole) continue;
         Path p = {};
         utf8_to_wide(line, p.s, MAX_PATH);
+        parts_note(p, PART_GONE);
         size_t wn = wcslen(p.s);
         if (wn < 5 || _wcsicmp(p.s + wn - 5, L".part") || !path_exists(p.s)) continue;
         bool gone = DeleteFileW(p.s);
@@ -1007,7 +1105,6 @@ static void parts_sweep()
         else log_line("save: couldn't delete %s, left half-written (%d)", log_tag(line).s, (int)err);
     }
     free(text);
-    delete_file(list.s);
 }
 
 static bool save_media_cancelled(void *ctx) { return save_cancelled(((SaveWork *)ctx)->req.id); }
@@ -2117,16 +2214,21 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     // The clip's edit is in place before the clip has its name: the Library can list it the moment it does
     SavedEdit edit = {};
     if (code == 0 && req.kind == SAVE_CLIP && !req.source) edit = render_saved_clip(w->cfg, final_path, game_exe);
-    if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
+    if (code == 0 && save_give_name(&noted, final_path, !copy)) {
         snprintf(out, out_cap, "%s", final8);
         result = SAVE_EV_DONE;
         if (!copy) save_layers(w, clip_start, clip_end, final_path);
     } else {
         DWORD move_err = GetLastError();
-        render_saved_undo(w->cfg, final_path, edit);
-        DeleteFileW(part_path.s);
+        // One that gets its name later has its edit and layers then
+        if (noted.whole && !path_exists(final_path.s)) save_layers(w, clip_start, clip_end, final_path);
+        else render_saved_undo(w->cfg, final_path, edit);
+        if (!noted.whole) DeleteFileW(part_path.s);
         if (code == -2) {
             result = SAVE_EV_CANCELLED;
+        } else if (noted.whole) {
+            save_waits_text(move_err, out, out_cap);
+            result = SAVE_EV_FAILED;
         } else {
             if (code == 0) snprintf(out, out_cap, "couldn't rename the finished file (%d)", (int)move_err);
             else if (!out[0]) snprintf(out, out_cap, "the save failed");
@@ -4118,21 +4220,28 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     }
     i64 result;
     if (code == 0 && chapter_count && w->cfg.dev_xmp_markers) xmp_append(part_path, xmp_file, req.id);
-    if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
-        snprintf(out, out_cap, "%s", final8);
-        result = SAVE_EV_DONE;
+    bool named = code == 0 && save_give_name(&noted, final_path, req.kind == SAVE_KEEP);
+    DWORD move_err = GetLastError();
+    if (named || (noted.whole && !path_exists(final_path.s))) { // one that gets its name later has its layers then
         // A Keep carries the source's layers that play in it (a session's, for a clip cut from it)
         size_t root = wcslen(w->cfg.save_dir.s);
         if (req.kind == SAVE_KEEP && root && !_wcsnicmp(j.src.s, w->cfg.save_dir.s, root) && j.src.s[root] == L'\\' &&
             layers_carry(layers_video_path(w->cfg.save_dir, j.src), layers_video_path(w->cfg.save_dir, final_path),
                          chapter_spans, edit_spans(j, pc, np, chapter_spans)))
             log_line("keep %u: its layers carried over", req.id);
+    }
+    if (named) {
+        snprintf(out, out_cap, "%s", final8);
+        result = SAVE_EV_DONE;
     } else {
-        DeleteFileW(part_path.s);
+        if (!noted.whole) DeleteFileW(part_path.s);
         if (code == -2) {
             result = SAVE_EV_CANCELLED;
+        } else if (noted.whole) {
+            save_waits_text(move_err, out, out_cap);
+            result = SAVE_EV_FAILED;
         } else {
-            if (code == 0) snprintf(out, out_cap, "couldn't rename the finished file (%d)", (int)GetLastError());
+            if (code == 0) snprintf(out, out_cap, "couldn't rename the finished file (%d)", (int)move_err);
             else if (!out[0]) snprintf(out, out_cap, "the export failed");
             if (w->graph_len) { // the graph is the usual suspect: keep it for a look
                 FILE *g = _wfopen(path_join(w->cfg.work_dir, L"last-failed-graph.txt").s, L"wb");
@@ -4176,6 +4285,7 @@ static DWORD WINAPI save_thread(void *arg)
         char out[512];
         u64 started = GetTickCount64();
         w->method[0] = 0;
+        if (!share_lane) parts_name_waiting();
         i64 result = save_run(w, out, sizeof out);
         if (share_lane) InterlockedExchange(&g_share_busy, 0);
         if (result == SAVE_EV_DONE) log_line("save %u: took %.1f s", w->req.id, (GetTickCount64() - started) / 1000.0);
