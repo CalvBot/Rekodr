@@ -1,11 +1,13 @@
 // Global hotkeys ("Alt+F7" -> save 30s), held by the recorder (record.cpp) for as long as it runs, so they work
-// while main is down too. Hotkey i has id i + 1, and every kind of key ends as a WM_HOTKEY with that id on the
-// recorder's message window:
+// while main is down too. Every kind of key ends as a WM_HOTKEY on the recorder's message window, whose id says which
+// hotkey it is (hotkey_of):
 // - keyboard keys, with any of Ctrl, Alt, Shift and Win, through RegisterHotKey;
 // - the mouse's side and middle buttons ("Mouse4", "Ctrl+Mouse5"), through a low-level mouse hook. The click still
 //   reaches the game;
 // - controller buttons, one or held together ("PadBack+PadA"), read through XInput (Xbox and compatible pads).
 // The mouse hook and the controller reads run on their own thread, and only while a hotkey uses them.
+// A key or mouse hotkey also works with Shift, Ctrl or both held on top, as when sprinting or crouching in a game,
+// unless those keys are a hotkey of their own (hotkeys_plan).
 
 #include <xinput.h>
 #pragma comment(lib, "xinput.lib")
@@ -140,10 +142,14 @@ static HoldVerdict hotkey_hold_verdict(bool down, u64 held_ms)
 // The input thread: the mouse hook and the controller reads.
 
 enum { INPUT_SET = WM_APP + 1 };
-struct InputBind { HotkeyKeys keys; i32 index; };
+enum { HOTKEY_MAX = COUNT(((Config *)0)->hotkeys) };
+// What Shift and Ctrl may be doing besides a hotkey's own keys: nothing first, both last
+static const u32 HOTKEY_HELD[] = {0, MOD_SHIFT, MOD_CONTROL, MOD_SHIFT | MOD_CONTROL};
+enum { HOTKEY_BINDS = HOTKEY_MAX * COUNT(HOTKEY_HELD) };
+struct InputBind { HotkeyKeys keys; i32 index, held; }; // hotkey `index` with HOTKEY_HELD[held] on top
 static struct {
     SRWLOCK   lock;
-    InputBind binds[16]; // the mouse and controller hotkeys
+    InputBind binds[HOTKEY_BINDS]; // the mouse and controller hotkeys
     i32       count;
     HWND      target;    // gets WM_HOTKEY
     DWORD     tid;
@@ -225,13 +231,50 @@ static void hotkey_input_set(const InputBind *binds, i32 n, HWND hwnd)
     for (i32 i = 0; i < 50 && g_input.tid && !PostThreadMessageW(g_input.tid, INPUT_SET, 0, 0); i++) Sleep(2);
 }
 
-static i32 g_hotkeys_registered;
+// A bind's id as a Windows hotkey, and the hotkey a WM_HOTKEY's id is of
+static i32 hotkey_id(const InputBind &b) { return b.held * HOTKEY_MAX + b.index + 1; }
+static i32 hotkey_of(WPARAM id) { return ((i32)id - 1) % HOTKEY_MAX; }
+
+static bool hotkey_same(const HotkeyKeys &a, const HotkeyKeys &b)
+{
+    return a.vk == b.vk && a.mods == b.mods && a.pad == b.pad;
+}
+
+// Every combination that presses one of the hotkeys that work while `game` is played, into `out` (HOTKEY_BINDS): each
+// one's own keys first, then those with Shift or Ctrl held on top, then with both. Own keys always win, and the fewer
+// held on top the better: with F6 and Shift+F6 set, Ctrl+Shift+F6 is Shift+F6's. Returns how many.
+static i32 hotkeys_plan(const Config &c, const char *game, InputBind *out)
+{
+    i32 n = 0;
+    for (i32 held = 0; held < COUNT(HOTKEY_HELD); held++)
+        for (i32 i = 0; i < c.hotkey_count; i++) {
+            InputBind b = {{}, i, held};
+            HotkeyKeys &k = b.keys;
+            if (!hotkey_active(c, i, game) || !hotkey_parse(c.hotkeys[i].keys.s, &k)) continue;
+            u32 more = HOTKEY_HELD[held];
+            if (more && (k.pad || (k.mods & more))) continue;
+            // AltGr is Ctrl+Alt to Windows: with Alt+E set, AltGr+E still types its character
+            bool types = (k.vk >= '0' && k.vk <= '9') || (k.vk >= 'A' && k.vk <= 'Z');
+            if ((more & MOD_CONTROL) && (k.mods & MOD_ALT) && types) continue;
+            k.mods |= more;
+            bool had = false;
+            for (i32 j = 0; j < n; j++) had |= hotkey_same(out[j].keys, k);
+            if (had && (more || !(k.pad || hotkey_is_mouse(k)))) continue;
+            out[n++] = b;
+        }
+    return n;
+}
+
+// Windows' own, but for the tests, which take no key of this PC
+static decltype(&RegisterHotKey) g_hotkey_take = RegisterHotKey;
+static decltype(&UnregisterHotKey) g_hotkey_free = UnregisterHotKey;
+static i32 g_hotkeys_ours[HOTKEY_BINDS], g_hotkeys_ours_count; // the ids Windows gave
 
 // Drops every hotkey (while Options sets one's keys, so pressing them doesn't fire the old one).
 static void hotkeys_clear(HWND hwnd)
 {
-    for (i32 i = 0; i < g_hotkeys_registered; i++) UnregisterHotKey(hwnd, i + 1);
-    g_hotkeys_registered = 0;
+    for (i32 i = 0; i < g_hotkeys_ours_count; i++) g_hotkey_free(hwnd, g_hotkeys_ours[i]);
+    g_hotkeys_ours_count = 0;
     hotkey_input_set(0, 0, hwnd);
 }
 
@@ -240,9 +283,9 @@ static void hotkeys_clear(HWND hwnd)
 static void hotkeys_apply(const Config &c, HWND hwnd, const char *game)
 {
     hotkeys_clear(hwnd);
-    g_hotkeys_registered = c.hotkey_count;
-    InputBind binds[COUNT(c.hotkeys)];
-    i32 n = 0;
+    InputBind plan[HOTKEY_BINDS], binds[HOTKEY_BINDS];
+    i32 n = 0, planned = hotkeys_plan(c, game, plan);
+    bool works[HOTKEY_MAX] = {};
     // What's set is logged when it differs from the last time, not on every apply
     static char told[4096];
     char now[4096];
@@ -250,17 +293,23 @@ static void hotkeys_apply(const Config &c, HWND hwnd, const char *game)
     now[0] = 0;
     for (i32 i = 0; i < c.hotkey_count; i++) {
         HotkeyKeys k;
-        if (!hotkey_active(c, i, game)) continue;
-        if (!hotkey_parse(c.hotkeys[i].keys.s, &k)) {
+        if (hotkey_active(c, i, game) && !hotkey_parse(c.hotkeys[i].keys.s, &k))
             log_line("hotkey %s: not a key combination", c.hotkeys[i].keys.s);
+    }
+    for (i32 p = 0; p < planned; p++) {
+        const InputBind &b = plan[p];
+        i32 i = b.index;
+        if (b.keys.pad || hotkey_is_mouse(b.keys)) binds[n++] = b;
+        else if (b.held && !works[i]) continue;
+        else if (g_hotkey_take(hwnd, hotkey_id(b), b.keys.mods, b.keys.vk)) {
+            g_hotkeys_ours[g_hotkeys_ours_count++] = hotkey_id(b);
+            works[i] = true;
+        } else {
+            // With Shift or Ctrl on top another program may have them: the hotkey itself works all the same
+            if (!b.held) log_line("hotkey %s: taken by another program (%d)", c.hotkeys[i].keys.s, (int)GetLastError());
             continue;
         }
-        if (k.pad || hotkey_is_mouse(k)) binds[n++] = {k, i};
-        else if (!RegisterHotKey(hwnd, i + 1, k.mods, k.vk)) {
-            log_line("hotkey %s: taken by another program (%d)", c.hotkeys[i].keys.s, (int)GetLastError());
-            continue;
-        }
-        if (nl < (i32)sizeof now)
+        if (!b.held && nl < (i32)sizeof now)
             nl += snprintf(now + nl, sizeof now - nl, "%s%s -> %s", nl ? ", " : "", c.hotkeys[i].keys.s,
                            c.hotkeys[i].action.s);
     }

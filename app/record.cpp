@@ -909,7 +909,7 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_APP_EVENT: return 0; // drained by the loop
-    case WM_HOTKEY: rr_hotkey_run(hotkey_pressed(hwnd, g_app.config, (i32)wp - 1)); return 0;
+    case WM_HOTKEY: rr_hotkey_run(hotkey_pressed(hwnd, g_app.config, hotkey_of(wp))); return 0;
     case WM_TIMER:
         if (wp == TIMER_HOLD) rr_hotkey_run(hotkey_hold_tick(hwnd, g_app.config));
         return 0;

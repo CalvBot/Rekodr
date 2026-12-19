@@ -12709,6 +12709,130 @@ TEST(test_hotkey_capture_left)
     remove_tree(root);
 }
 
+// A key or mouse hotkey works with Shift, Ctrl or both held too; keys that are a hotkey of their own stay that one's.
+// Windows is stood in for, so no key of this PC is taken.
+static struct { i32 id; UINT mods, vk; } g_fake_keys[HOTKEY_BINDS];
+static i32 g_fake_key_count;
+static UINT g_fake_other_mods[4], g_fake_other_vk; // the combinations of one key that another program has
+static i32 g_fake_other_count;
+
+static BOOL WINAPI fake_key_take(HWND, int id, UINT mods, UINT vk)
+{
+    bool had = false;
+    for (i32 i = 0; i < g_fake_other_count; i++) had |= g_fake_other_vk == vk && g_fake_other_mods[i] == mods;
+    for (i32 i = 0; i < g_fake_key_count; i++) had |= g_fake_keys[i].vk == vk && g_fake_keys[i].mods == mods;
+    if (had || g_fake_key_count == COUNT(g_fake_keys)) {
+        SetLastError(ERROR_HOTKEY_ALREADY_REGISTERED);
+        return FALSE;
+    }
+    g_fake_keys[g_fake_key_count++] = {id, mods, vk};
+    return TRUE;
+}
+
+static BOOL WINAPI fake_key_free(HWND, int id)
+{
+    for (i32 i = 0; i < g_fake_key_count; i++)
+        if (g_fake_keys[i].id == id) {
+            g_fake_keys[i] = g_fake_keys[--g_fake_key_count];
+            return TRUE;
+        }
+    return FALSE;
+}
+
+// The hotkey that pressing `keys` runs, -1 for none
+static i32 fake_key_press(const char *keys)
+{
+    HotkeyKeys k;
+    if (!hotkey_parse(keys, &k)) return -2;
+    for (i32 i = 0; i < g_fake_key_count; i++)
+        if (g_fake_keys[i].vk == k.vk && g_fake_keys[i].mods == k.mods) return hotkey_of((WPARAM)g_fake_keys[i].id);
+    return -1;
+}
+
+static i32 planned_key(const InputBind *plan, i32 n, const char *keys)
+{
+    HotkeyKeys k;
+    i32 found = -1;
+    if (!hotkey_parse(keys, &k)) return -2;
+    for (i32 i = 0; i < n; i++)
+        if (hotkey_same(plan[i].keys, k)) found = found < 0 ? plan[i].index : -3; // -3: twice
+    return found;
+}
+
+TEST(test_hotkeys_held_too)
+{
+    static Config c;
+    c = {};
+    auto set = [&](i32 i, const char *keys, const char *game = "") {
+        c.hotkeys[i] = {};
+        str_set(c.hotkeys[i].keys.s, keys);
+        str_set(c.hotkeys[i].game.s, game);
+        str_set(c.hotkeys[i].action.s, "save 30s");
+        if (c.hotkey_count <= i) c.hotkey_count = i + 1;
+    };
+    g_hotkey_take = fake_key_take, g_hotkey_free = fake_key_free;
+    g_fake_key_count = g_fake_other_count = 0;
+    set(0, "Alt+F6");
+    hotkeys_apply(c, 0, "");
+    T(fake_key_press("Alt+F6") == 0 && fake_key_press("Shift+Alt+F6") == 0 && fake_key_press("Ctrl+Alt+F6") == 0 &&
+      fake_key_press("Ctrl+Shift+Alt+F6") == 0);
+    T(fake_key_press("F6") == -1 && fake_key_press("Shift+F6") == -1 && fake_key_press("Win+Alt+F6") == -1);
+    // Its own keys win, wherever they are in the list; both held goes to the hotkey that needs the least on top
+    set(0, "F6"), set(1, "Shift+F6"), set(2, "Ctrl+F7"), set(3, "F7");
+    hotkeys_apply(c, 0, "");
+    T(fake_key_press("F6") == 0 && fake_key_press("Shift+F6") == 1 && fake_key_press("Ctrl+F6") == 0 &&
+      fake_key_press("Ctrl+Shift+F6") == 1);
+    T(fake_key_press("F7") == 3 && fake_key_press("Ctrl+F7") == 2 && fake_key_press("Shift+F7") == 3 &&
+      fake_key_press("Ctrl+Shift+F7") == 2);
+    // One game's own keys win in it; elsewhere they are the every-game hotkey with Shift held
+    c.hotkey_count = 0;
+    set(0, "F6"), set(1, "Shift+F6", "game.exe");
+    hotkeys_apply(c, 0, "game.exe");
+    T(fake_key_press("Shift+F6") == 1);
+    hotkeys_apply(c, 0, "");
+    T(fake_key_press("Shift+F6") == 0);
+    // Another program has Shift+F6: the rest works, and a hotkey whose own keys it has takes none
+    g_fake_other_vk = VK_F6, g_fake_other_count = 1;
+    g_fake_other_mods[0] = MOD_NOREPEAT | MOD_SHIFT;
+    hotkeys_apply(c, 0, "");
+    T(fake_key_press("F6") == 0 && fake_key_press("Shift+F6") == -1 && fake_key_press("Ctrl+F6") == 0);
+    g_fake_other_mods[0] = MOD_NOREPEAT;
+    hotkeys_apply(c, 0, "");
+    T(g_fake_key_count == 0);
+    g_fake_other_count = 0;
+    // AltGr goes on typing: to Windows it is Ctrl+Alt
+    c.hotkey_count = 0;
+    set(0, "Alt+E");
+    hotkeys_apply(c, 0, "");
+    T(fake_key_press("Alt+E") == 0 && fake_key_press("Shift+Alt+E") == 0 && fake_key_press("Ctrl+Alt+E") == -1 &&
+      fake_key_press("Ctrl+Shift+Alt+E") == -1);
+    // Every key given back
+    hotkeys_clear(0);
+    T(g_fake_key_count == 0 && g_hotkeys_ours_count == 0);
+    g_hotkey_take = RegisterHotKey, g_hotkey_free = UnregisterHotKey;
+
+    // Mouse buttons the same; controller buttons as they are; a full list of them fits
+    static InputBind plan[HOTKEY_BINDS];
+    c.hotkey_count = 0;
+    set(0, "Mouse4"), set(1, "Ctrl+Mouse4"), set(2, "PadA");
+    i32 n = hotkeys_plan(c, "", plan);
+    T(planned_key(plan, n, "Mouse4") == 0 && planned_key(plan, n, "Shift+Mouse4") == 0 &&
+      planned_key(plan, n, "Ctrl+Mouse4") == 1 && planned_key(plan, n, "Ctrl+Shift+Mouse4") == 1);
+    T(n == 5 && planned_key(plan, n, "PadA") == 2);
+    for (i32 i = 0; i < HOTKEY_MAX; i++) {
+        char keys[8];
+        snprintf(keys, sizeof keys, "F%d", i + 1);
+        set(i, keys);
+    }
+    n = hotkeys_plan(c, "", plan);
+    T(n == HOTKEY_BINDS);
+    bool told_apart = true;
+    for (i32 i = 0; i < n; i++)
+        told_apart &= hotkey_of((WPARAM)hotkey_id(plan[i])) == plan[i].index &&
+                      hotkey_id(plan[i]) == plan[i].held * HOTKEY_MAX + plan[i].index + 1;
+    T(told_apart);
+}
+
 TEST(test_hotkeys)
 {
     HotkeyKeys k;
