@@ -275,8 +275,8 @@ static decltype(&UnregisterHotKey) g_hotkey_free = UnregisterHotKey;
 static i32 g_hotkeys_ours[HOTKEY_BINDS], g_hotkeys_ours_count; // the ids Windows gave
 
 // The hotkeys whose keys another program has. One for a game that isn't played keeps its last answer.
-static const u64 HOTKEY_RETRY_MS = 3000, HOTKEY_REFUSED_MS = 2000; // refused that long, main hears of it
-struct HotkeyRefused { HotkeyKeys keys; Str64 text; u64 since; };
+static const u64 HOTKEY_RETRY_MS = 3000, HOTKEY_REFUSED_MS = 2000; // still refused that long after, main hears of it
+struct HotkeyRefused { HotkeyKeys keys; Str64 text; u64 since, last; }; // the first time refused and the latest
 static struct {
     HotkeyRefused k[HOTKEY_MAX];
     i32           count;
@@ -296,13 +296,16 @@ static void hotkey_refused_set(const HotkeyKeys &k, const char *text, bool refus
         if (!refused) {
             log_line("hotkey %s: the other program let go of it", text);
             hotkey_refused_drop(i);
+        } else {
+            g_hotkeys_refused.k[i].last = GetTickCount64();
         }
         return;
     }
     if (!refused || i == HOTKEY_MAX) return;
     log_line("hotkey %s: taken by another program (%lu)", text, err);
     HotkeyRefused &r = g_hotkeys_refused.k[g_hotkeys_refused.count++];
-    r = {k, {}, GetTickCount64()};
+    r = {k};
+    r.since = r.last = GetTickCount64();
     str_set(r.text.s, text);
 }
 
@@ -373,7 +376,10 @@ static void hotkeys_retry(const Config &c, HWND hwnd, const char *game, u64 now_
     bool freed = false;
     for (i32 i = g_hotkeys_refused.count - 1; i >= 0; i--) {
         HotkeyRefused r = g_hotkeys_refused.k[i];
-        if (!g_hotkey_take(hwnd, HOTKEY_TRY_ID, r.keys.mods, r.keys.vk)) continue;
+        if (!g_hotkey_take(hwnd, HOTKEY_TRY_ID, r.keys.mods, r.keys.vk)) {
+            g_hotkeys_refused.k[i].last = now_ms;
+            continue;
+        }
         g_hotkey_free(hwnd, HOTKEY_TRY_ID); // a press meanwhile runs nothing
         hotkey_refused_set(r.keys, r.text.s, false, 0);
         freed = true;
@@ -381,15 +387,15 @@ static void hotkeys_retry(const Config &c, HWND hwnd, const char *game, u64 now_
     if (freed) hotkeys_apply(c, hwnd, game);
 }
 
-// The refused keys for main, a tab between them. False while one was only just refused: it may be let go at once, as
-// when a program is started again.
-static bool hotkeys_refused_text(char *out, i32 cap, u64 now_ms)
+// The refused keys for main, a tab between them. False until each was refused again HOTKEY_REFUSED_MS or more after the
+// first time: one may be let go at once, as when a program is started again.
+static bool hotkeys_refused_text(char *out, i32 cap)
 {
     out[0] = 0;
     i32 n = 0;
     for (i32 i = 0; i < g_hotkeys_refused.count; i++) {
         const HotkeyRefused &r = g_hotkeys_refused.k[i];
-        if (now_ms < r.since + HOTKEY_REFUSED_MS) return false;
+        if (r.last < r.since + HOTKEY_REFUSED_MS) return false;
         if (n + (i32)strlen(r.text.s) + 2 <= cap) n += snprintf(out + n, cap - n, "%s%s", n ? "\t" : "", r.text.s);
     }
     return true;

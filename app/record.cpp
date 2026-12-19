@@ -804,10 +804,10 @@ static void rr_tell_am()
 }
 
 // The hotkeys whose keys another program has, when that changed: Options and a popup say so.
-static void rr_tell_refused(u64 now_ms)
+static void rr_tell_refused()
 {
     char keys[sizeof g_rr.told_refused], line[sizeof keys + 16];
-    if (!g_rr.au_live || !hotkeys_refused_text(keys, sizeof keys, now_ms)) return;
+    if (!g_rr.au_live || !hotkeys_refused_text(keys, sizeof keys)) return;
     if (g_rr.told_refused_any && !strcmp(keys, g_rr.told_refused)) return;
     snprintf(line, sizeof line, "refused %s", keys);
     if (!link_send(&g_rr.link, line)) return;
@@ -841,7 +841,7 @@ static void rr_tick()
     rr_tell_am();
     if (!is_test_copy() && !InterlockedCompareExchange(&g_rr.keys_off, 0, 0))
         hotkeys_retry(g_app.config, g_app.msg_hwnd, g_app.audio.game.s, ms);
-    rr_tell_refused(ms);
+    rr_tell_refused();
     markers_retry();
 }
 

@@ -12866,8 +12866,22 @@ TEST(test_hotkeys_refused)
     hotkeys_apply(c, 0, "");
     u64 now = GetTickCount64();
     T(fake_key_press("Alt+F6") == -1 && fake_key_press("Shift+Alt+F6") == -1 && fake_key_press("Alt+F8") == 1);
-    T(!hotkeys_refused_text(list, sizeof list, now)); // it may be let go at once
-    T(hotkeys_refused_text(list, sizeof list, now + HOTKEY_REFUSED_MS) && !strcmp(list, "Alt+F6"));
+    T(!hotkeys_refused_text(list, sizeof list)); // it may be let go at once
+    // Tried again right after, then let go: main never hears of it, however late it asks
+    hotkeys_retry(c, 0, "", now);
+    T(!hotkeys_refused_text(list, sizeof list));
+    g_fake_other_count = 0;
+    T(!hotkeys_refused_text(list, sizeof list));
+    hotkeys_retry(c, 0, "", now + HOTKEY_RETRY_MS);
+    T(hotkeys_refused_text(list, sizeof list) && !list[0] && fake_key_press("Alt+F6") == 0);
+    // Not let go: main hears of it after the next try
+    g_fake_other_count = 1;
+    g_fake_key_count = g_hotkeys_ours_count = 0;
+    hotkeys_apply(c, 0, "");
+    T(!hotkeys_refused_text(list, sizeof list));
+    now += 2 * HOTKEY_RETRY_MS;
+    hotkeys_retry(c, 0, "", now);
+    T(hotkeys_refused_text(list, sizeof list) && !strcmp(list, "Alt+F6"));
     // Tried again: nothing changes while the other program has it, and nothing is taken or given back
     auto holds = [] {
         static char ids[HOTKEY_BINDS * 4 + 1];
@@ -12903,7 +12917,7 @@ TEST(test_hotkeys_refused)
     T(fake_key_press("Alt+F6") == -1);
     hotkeys_retry(c, 0, "", now + 2 * HOTKEY_RETRY_MS);
     T(fake_key_press("Alt+F6") == 0 && fake_key_press("Ctrl+Alt+F6") == 0 && fake_key_press("Alt+F8") == 1);
-    T(hotkeys_refused_text(list, sizeof list, now) && !list[0]);
+    T(hotkeys_refused_text(list, sizeof list) && !list[0]);
 
     // Only with Shift on top: the hotkey works, so there is nothing to tell
     g_fake_other_count = 1;
@@ -24644,20 +24658,20 @@ TEST(test_recorder_commands)
         memcpy(g_rust_view, views, sizeof views);
         for (i32 g = 0; g < AMG_COUNT; g++) g_am.state[g] = states[g];
         // And the hotkeys whose keys another program has, the same way
-        u64 now = GetTickCount64();
         HotkeyKeys f6;
         T(hotkey_parse("Alt+F6", &f6));
         g_hotkeys_refused.count = 0;
         hotkey_refused_set(f6, "Alt+F6", true, 0);
         g_rr.told_refused_any = false;
-        rr_tell_refused(now);
+        rr_tell_refused();
         T(!heard(far_end[0], text, sizeof text)[0]); // only just refused
-        rr_tell_refused(now + 60000);
+        g_hotkeys_refused.k[0].last += HOTKEY_REFUSED_MS;
+        rr_tell_refused();
         T(!strcmp(heard(far_end[0], text, sizeof text), "refused Alt+F6\n"));
-        rr_tell_refused(now + 61000);
+        rr_tell_refused();
         T(!heard(far_end[0], text, sizeof text)[0]);
         hotkey_refused_set(f6, "Alt+F6", false, 0);
-        rr_tell_refused(now + 62000);
+        rr_tell_refused();
         T(!strcmp(heard(far_end[0], text, sizeof text), "refused \n"));
         char refused[32] = "refused Alt+F6\tF9";
         sup_line(refused, &beat, &moved);
