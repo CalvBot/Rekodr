@@ -207,6 +207,7 @@ static const char *ob_blocked(i32 i)
     if (g_ob.del_thread) return "another folder is being deleted";
     if (ob_busy()) return "its size is still being counted";
     if (bm_busy()) return "the buffer is moving";
+    if (!g_app.sessions.loaded) return "the sessions aren't read yet, so some in it may not be counted";
     if (sessions_saving_in(o.dir)) return "a session in it is being saved";
     return 0;
 }

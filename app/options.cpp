@@ -6261,7 +6261,8 @@ static void opt_old_buffer_row(i32 i)
         char done[32];
         bytes_text(g_ob.del_done, done, sizeof done);
         snprintf(sub, sizeof sub, "Deleting, %s of %s", done, size);
-    } else if (draft) {
+    } else if (!g_app.sessions.loaded) str_set(sub, "Delete waits until the list of sessions can be read");
+    else if (draft) {
         if (unsaved) snprintf(sub, sizeof sub, "Save deletes it and %d unsaved session%s", unsaved, unsaved == 1 ? "" : "s");
         else str_set(sub, "Save deletes it");
         sub_col = COL_RED;
@@ -6313,7 +6314,8 @@ static void opt_old_buffer_row(i32 i)
     // Its unsaved sessions: a game icon and how many
     f32 cx = tx + text_w + gap, cy = floorf(y + (fh - g_font_small->FontSize) / 2);
     char count[16];
-    snprintf(count, sizeof count, ICON_GAME " %d", unsaved);
+    if (g_app.sessions.loaded) snprintf(count, sizeof count, ICON_GAME " %d", unsaved);
+    else str_set(count, ICON_GAME " -");
     u32 ccol = unsaved == 0 ? COL_FAINT : draft ? COL_RED : COL_TEXT;
     opt_text_at(dl, g_font_small, ImVec2(cx, cy), ccol, count, cx + chip_w);
     ImGui::SetCursorScreenPos(ImVec2(cx, y));

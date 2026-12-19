@@ -25412,6 +25412,12 @@ TEST(test_old_buffers)
     ob_use_cost(0, now_us(), &gone, &hit);
     T(gone == 0 && hit == 0);
 
+    // While sessions.txt can't be read nobody knows what is in them: neither deleted nor made the buffer
+    ss.loaded = false;
+    T(ob_blocked(0) && ob_blocked(1) && !ob_delete(0) && bm_has_buffer(a));
+    ss.loaded = true;
+    T(!ob_blocked(0) && !ob_blocked(1));
+
     // A session being saved from it holds the delete back; the buffer is never deleted
     ss.items[0].state = SES_SAVING;
     T(ob_blocked(0) && !ob_delete(0));
