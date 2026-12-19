@@ -10899,6 +10899,16 @@ TEST(test_timeline_rename_later)
     r.job = 0;
     ed_check_pending();
     T(!g_app.editor.pending_job); // a failed save opens nothing
+    // The Clip saved popup's Edit: its clip, rendered meanwhile, is the card listed with the original in Source
+    bool had_scanning = lib.scanning;
+    lib.scanning = false;
+    lib.items[0].rendered = true, lib.items[0].probed = false;
+    wide_to_utf8(lib_playable_path(lib.items[0]).s, g_app.editor.pending, sizeof g_app.editor.pending);
+    g_app.editor.pending_since = 0;
+    ed_check_pending();
+    T(g_app.editor.pending[0]); // found: opened once it's probed
+    g_app.editor.pending[0] = 0;
+    lib.scanning = had_scanning;
     sv.jobs[0] = {};
     T(tl_ren_later_step(TlRenameLater{41, "x"}) == TL_REN_DROP); // gone
 

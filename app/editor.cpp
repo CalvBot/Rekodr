@@ -1033,10 +1033,8 @@ static void ed_check_pending()
     }
     if (!ed.pending[0]) return;
     Library &lib = g_app.library;
-    wchar_t want[MAX_PATH];
-    utf8_to_wide(ed.pending, want, MAX_PATH);
-    for (i32 i = 0; i < lib.item_count; i++) {
-        if (_wcsicmp(lib_item_path(lib.items[i]).s, want)) continue;
+    i32 i = lib_find_file(ed.pending); // by its original or its rendered copy
+    if (i >= 0) {
         if (!lib.items[i].probed) return; // found, not probed yet
         ed.pending[0] = 0;
         editor_open(lib.items[i]);
