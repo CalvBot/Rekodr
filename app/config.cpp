@@ -1710,14 +1710,16 @@ static bool config_load(Config *c, const Paths &paths)
     return true;
 }
 
-// What Reset all settings keeps: the privacy choices (the setup's Help development page) and the folders, which are the
-// save folder, the buffer's and the backup's. The buffer's limits stay with its folder: smaller ones would delete the
-// footage in it, unsaved sessions too. So does the backup's limit; whether backups run is a setting, and is cleared.
+// What Reset all settings keeps: the privacy choices (the setup's Help development page, and Look up games online),
+// Update by itself, and the folders, which are the save folder, the buffer's and the backup's. The buffer's limits
+// stay with its folder: smaller ones would delete the footage in it, unsaved sessions too. So does the backup's limit;
+// whether backups run is a setting, and is cleared.
 // settings_reset (install.cpp) writes them to kept.txt in the settings folder, and the first run after it takes them
 // from there. Uninstall's Also remove my settings deletes kept.txt with the rest.
 static const char *const KEPT_KEYS[] = {"send_stats",   "send_crashes", "save_dir",    "buffer_dir",
                                         "buffer_hours", "buffer_gb",    "min_free_gb", "buffer_by_size",
-                                        "buffer_size_own", "backup_dir", "backup_cap_gb"};
+                                        "buffer_size_own", "backup_dir", "backup_cap_gb",
+                                        "game_lookup",     "auto_update"};
 
 static Path config_kept_path(const Paths &paths)
 {
@@ -1731,6 +1733,7 @@ static bool config_kept_write(const Config &c, const Paths &paths)
     if (!f) return false;
     fprintf(f, "send_stats = %s\nsend_crashes = %s\n", c.send_stats ? "true" : "false",
             c.send_crashes ? "true" : "false");
+    fprintf(f, "game_lookup = %d\nauto_update = %s\n", c.game_lookup ? 1 : 0, c.auto_update ? "true" : "false");
     auto path = [&](const char *key, const Path &p) {
         char u[MAX_PATH * 3];
         wide_to_utf8(p.s, u, sizeof u);
@@ -1746,7 +1749,7 @@ static bool config_kept_write(const Config &c, const Paths &paths)
     return file_new_done(f, file);
 }
 
-// Sets c's privacy choices and folders from kept.txt, if there is one, and with `take` deletes the file. Returns
+// Sets c's KEPT_KEYS from kept.txt, if there is one, and with `take` deletes the file. Returns
 // whether there was one.
 static bool config_kept_read(Config *c, const Paths &paths, bool take)
 {

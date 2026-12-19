@@ -7113,7 +7113,7 @@ static void opt_reset_popup()
         {ICON_VIDEO, "Clips", "With names, games and markers"},
         {ICON_LIBRARY, "Sessions", "With their footage"},
         {ICON_FOLDER, "Folders", "Buffer, save and backup"},
-        {ICON_VIEW, "Privacy choices", "Crash reports and usage stats"},
+        {ICON_VIEW, "Privacy and updates", "Stats, crash reports, game lookup"},
     };
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 a = ImGui::GetCursorScreenPos();

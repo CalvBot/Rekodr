@@ -22910,8 +22910,8 @@ TEST(test_uninstall_parts)
 // A settings reset (Options' Reset all settings, uninstall's Also remove my settings) deletes the settings, sign-ins
 // and caches, and keeps the library: sessions.txt as it was, every session's buffer folder with its footage, and the
 // files of names, games, folders, markers, comments and shares. Here the buffer is inside the settings folder.
-// Options' reset keeps the privacy choices and the save, buffer and backup folders in kept.txt, which the next first
-// run takes; uninstall's deletes it.
+// Options' reset keeps the privacy choices, Update by itself and the save, buffer and backup folders in kept.txt, which
+// the next first run takes; uninstall's deletes it.
 TEST(test_settings_reset)
 {
     wchar_t temp[MAX_PATH];
@@ -23011,7 +23011,7 @@ TEST(test_settings_reset)
     }
     T(sparse);
 
-    c.send_stats = false, c.send_crashes = true;
+    c.send_stats = false, c.send_crashes = true, c.game_lookup = c.auto_update = false;
     c.buffer_by_size = true, c.buffer_size_own = false, c.buffer_gb = 1230, c.buffer_hours = 31, c.min_free_gb = 7;
     c.backup_on = true, c.backup_dir = path_join(root, L"backup"), c.backup_cap_gb = 456;
     settings_reset(paths, c, false, install_delete_now);
@@ -23033,7 +23033,7 @@ TEST(test_settings_reset)
     T(first.buffer_by_size && !first.buffer_size_own && first.buffer_gb == 1230 && first.buffer_hours == 31 &&
       first.min_free_gb == 7);
     T(!wcscmp(first.backup_dir.s, c.backup_dir.s) && first.backup_cap_gb == 456 && !first.backup_on);
-    T(!first.send_stats && first.send_crashes && !here(kept));
+    T(!first.send_stats && first.send_crashes && !first.game_lookup && !first.auto_update && !here(kept));
     T(!wcscmp(setup_buffer_for(first.save_dir, first.save_dir, first.buffer_dir, fallback).s, c.buffer_dir.s));
     // The pruning under those limits leaves the session whole; sized afresh, 200 GB at most, the buffer would lose some
     if (sparse) {
@@ -23058,8 +23058,10 @@ TEST(test_settings_reset)
     static Config usual;
     usual = c;
     usual.buffer_dir = config_buffer_in(c.save_dir, paths);
+    usual.game_lookup = usual.auto_update = true;
     T(config_kept_write(usual, paths));
     config_first_run(&first, paths);
+    T(first.game_lookup && first.auto_update);
     T(!wcscmp(first.buffer_dir.s, path_join(c.save_dir, L"buffer").s));
     T(!wcscmp(setup_buffer_for(first.save_dir, old_buffer, first.buffer_dir, fallback).s,
               path_join(old_buffer, L"buffer").s));
