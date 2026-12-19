@@ -9596,8 +9596,8 @@ TEST(test_library_lists_unread)
         lib.message[0] = 0;
         lib_favourite_set("games", "Rust", true);
         T(lib.message[0] && !lib.favourite_count);
-        T(same(folders, FOLDERS) && same(favourites, FAVOURITES));
         t_fail_times = 0;
+        T(same(folders, FOLDERS) && same(favourites, FAVOURITES));
         T(!lib_lists_load()); // not asked again yet
         g_lib_lists_try_ms = 0;
         T(lib_lists_load() && !lib.folders_unread && lib.folder_count == 2 && lib.favourite_count == 1);
