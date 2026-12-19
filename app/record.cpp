@@ -867,6 +867,10 @@ static void rr_marker(const Event &e)
 static void rr_away_apply()
 {
     LONG off = g_away.locked || g_away.gone;
+    if (off && !g_away_off) {
+        InterlockedIncrement(&g_away_count);
+        InterlockedExchange64(&g_away_at, qpc_100ns());
+    }
     if (InterlockedExchange(&g_away_off, off) == off) return;
     if (off)
         log_line("recorder: %s: no mic, webcam%s until that ends",

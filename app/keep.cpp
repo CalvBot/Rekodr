@@ -116,6 +116,8 @@ struct AwayState {
 };
 static AwayState g_away; // the recorder's main thread
 static volatile LONG g_away_off; // locked or gone
+static volatile LONG g_away_count; // how many times it has begun...
+static volatile i64  g_away_at;    // ...and when it last did (qpc_100ns), set after the count (worker_cut)
 
 static bool away_mics() { return InterlockedCompareExchange(&g_away_off, 0, 0) != 0; } // and the webcam
 static bool away_apps() { return AWAY_STOPS_APPS && away_mics(); }

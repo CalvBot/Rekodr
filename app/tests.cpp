@@ -13541,6 +13541,85 @@ TEST(test_away)
     g_away = {};
 }
 
+// A stream that ends with sound still waiting (a write waited for the drive): what is from before the lock or the stop
+// is written, to the frame, and nothing after it. 480 frames are 10 ms, 100000 in the packets' clock.
+TEST(test_sound_before_end)
+{
+    AwayState keep_away = g_away;
+    g_away = {};
+    rr_away_apply();
+    u64 by = 0;
+    bool over = false, away = false;
+    AudioWorker w;
+    auto start = [&](AudioKind kind) {
+        w = {}, by = 0;
+        w.kind = kind;
+        w.away_count = g_away_count;
+    };
+    auto takes = [&](i64 at, u64 ms, bool timed = true) { return worker_takes(&w, timed, at, 480, ms, &by, &over); };
+    auto notice = [](WPARAM what) { rr_power_proc(0, WM_WTSSESSION_CHANGE, what, 0); };
+
+    start(AUDIO_APP);
+    i64 now = qpc_100ns();
+    T(!worker_ending(&w) && takes(now, 1000) == 480 && !over && takes(0, 1000, false) == 480 && !over && !by);
+
+    // A stop. The second one changes nothing
+    worker_stop_begin(&w);
+    i64 cut = w.stop_at;
+    T(worker_ending(&w) && cut >= now && cut <= qpc_100ns());
+    Sleep(2);
+    worker_stop_begin(&w);
+    T(w.stop_at == cut && worker_cut(&w, &away) == cut && !away);
+    T(takes(cut - 20000000, 1000) == 480 && !over && by == 1000 + AUDIO_END_MS);
+    T(takes(cut - 100000, 1000) == 480 && !over);
+    T(takes(0, 1000, false) == 480 && !over); // no time: kept
+    T(takes(cut - 50000, 1000) == 240 && over);
+    T(!takes(cut, 1000) && over);
+    T(!takes(cut + 10000000, 1000) && over);
+    // Only for so long, with a time or without
+    T(takes(cut - 20000000, by - 1) == 480 && !over);
+    T(!takes(cut - 20000000, by) && over);
+    T(!takes(0, by, false) && over);
+
+    // A lock, with a stop after it: the lock's moment counts
+    for (AudioKind kind : {AUDIO_MIC, AUDIO_APP}) {
+        start(kind);
+        now = qpc_100ns();
+        notice(WTS_SESSION_LOCK);
+        cut = worker_cut(&w, &away);
+        if (kind == AUDIO_APP && !AWAY_STOPS_APPS) {
+            T(cut == INT64_MAX && !away);
+        } else {
+            T(away && cut >= now && cut <= qpc_100ns());
+            T(takes(cut - 100000, 1000) == 480 && !over && takes(cut - 50000, 1000) == 240 && over);
+            T(!takes(cut, 1000) && over);
+            T(!takes(0, 1000, false) && !over); // no time: dropped, and the next one is looked at
+            Sleep(2);
+            worker_stop_begin(&w);
+            T(worker_cut(&w, &away) == cut && away && !takes(0, 1000, false));
+            // Unlocked again before the stream noticed: it ends all the same, at the lock
+            w.stop = 0;
+            notice(WTS_SESSION_UNLOCK);
+            T(!worker_away(&w) && worker_ending(&w) && worker_cut(&w, &away) == cut && away);
+            // Locked a second time: nothing that waits is written
+            notice(WTS_SESSION_LOCK);
+            T(!takes(cut - 100000, 1000) && over);
+        }
+        notice(WTS_SESSION_UNLOCK);
+    }
+
+    // Started as the PC was being locked: nothing is written. One started after the lock goes on
+    notice(WTS_SESSION_LOCK);
+    start(AUDIO_MIC);
+    T(worker_ending(&w) && !takes(qpc_100ns() - 10000000, 1000) && over);
+    notice(WTS_SESSION_UNLOCK);
+    start(AUDIO_MIC);
+    T(!worker_ending(&w) && takes(qpc_100ns(), 1000) == 480 && !over);
+
+    g_away = keep_away;
+    rr_away_apply();
+}
+
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
 // apps, lookups, markers or log lines naming an app, and that holds afterwards for moments in the off stretch. Games
 // only, with no game in front, records nothing.

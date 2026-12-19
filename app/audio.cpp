@@ -42,6 +42,8 @@ static const i64 AUDIO_GAP_US    = 20000;    // pad gaps longer than this with s
 static const i64 AUDIO_LATE_US   = 40000;    // ...and trim audio arriving later than this, keeping the stream on time
 static const i64 AUDIO_JUMP_US   = 5000000;  // a gap longer than this (a sleep, the clock catching up) ends the file
 static const i64 AUDIO_BACK_US   = 1000000;  // ...and so does a packet this much before the end of what's written
+static const i64 AUDIO_KEEP_MS   = 3000;     // Windows keeps this much of a stream's sound while a write waits for the drive
+static const u64 AUDIO_END_MS    = 500;      // a stream that ends writes what waits from before its end for this long
 
 enum AudioEventKind : u8 {
     AE_NONE,
@@ -463,8 +465,8 @@ static bool writer_jumped(const AudioWriter *w, i64 t_us) { return t_us - writer
 
 // Whether a packet at `t_us` comes after the clock went back (a run's new anchor, once the system clock was set back
 // or the clock had drifted ahead of it). Trimmed, the sound would be silent for that long and then go on in the old
-// file: the file ends, and the packet starts a new one, as the picture starts a new run. Packets come at most a
-// fraction of a second late, so they never get here; a smaller step loses that much sound (writer_place).
+// file: the file ends, and the packet starts a new one, as the picture starts a new run. Packets come in order, so
+// one read late never gets here; a smaller step loses that much sound (writer_place).
 static bool writer_went_back(const AudioWriter *w, i64 t_us) { return writer_expected_us(w) - t_us > AUDIO_BACK_US; }
 
 // Nothing arrived for a while (the app is quiet): fill with silence up to shortly before now.
@@ -746,8 +748,10 @@ struct AudioWorker {
     char      path[MAX_PATH]; // its exe's full path (UTF-8): folder rules decide by it
     u32       pid; // the process tree's root (0 for an input)
     i32       wave_ms; // the Waveform detail it started with
+    LONG      away_count; // g_away_count as it started
     // Shared between the watcher and the worker.
     volatile LONG stop;
+    volatile i64  stop_at; // when (qpc_100ns), set before `stop`
     volatile LONG finished;
     HANDLE        thread;
     // The watcher's own.
@@ -807,6 +811,48 @@ static const char *writer_take(AudioWriter *writer, AudioWorker *w, const char *
 
 static bool worker_away(const AudioWorker *w);
 
+// The moment (qpc_100ns) from which a stream's sound isn't written, INT64_MAX while it goes on. `away`: because of a
+// lock, not only a stop. A lock that came and went during one slow write ends the stream too.
+static i64 worker_cut(const AudioWorker *w, bool *away)
+{
+    i64 cut = INT64_MAX;
+    *away = false;
+    if (w->kind == AUDIO_MIC || AWAY_STOPS_APPS) {
+        LONG n = g_away_count;
+        i64 at = g_away_at;
+        *away = n != w->away_count || worker_away(w);
+        // More than one, or one as the stream started: the first one's moment isn't known, so nothing more is written
+        if (*away) cut = n - w->away_count == 1 && g_away_count == n ? at : 0;
+    }
+    if (w->stop && w->stop_at < cut) cut = w->stop_at;
+    return cut;
+}
+
+static bool worker_ending(const AudioWorker *w)
+{
+    bool away;
+    return worker_cut(w, &away) != INT64_MAX;
+}
+
+// How many frames of a packet are written: all while the stream goes on, then those from before its end. `timed`: `at`
+// is its first frame's time (qpc_100ns). One without a time is kept on a stop and dropped on a lock. `over`: nothing
+// after it is written either, as it reaches past the end or AUDIO_END_MS are gone since the end was first seen
+// (`end_by`, 0 before), so a slow drive holds up a stop by that and one write at most.
+static u32 worker_takes(const AudioWorker *w, bool timed, i64 at, u32 frames, u64 now_ms, u64 *end_by, bool *over)
+{
+    bool away;
+    i64 cut = worker_cut(w, &away);
+    *over = false;
+    if (cut == INT64_MAX) return frames;
+    if (!*end_by) *end_by = now_ms + AUDIO_END_MS;
+    *over = now_ms >= *end_by;
+    if (*over) return 0;
+    if (!timed) return away ? 0 : frames;
+    i64 n = at < cut ? (cut - at) * AUDIO_RATE / 10000000 : 0;
+    *over = n < frames;
+    return *over ? (u32)n : frames;
+}
+
 // Captures until told to stop, the source fails, or (mic) the default device changes. Each call is one stream
 // folder, opened on the first packet so start_us is the first sample's time.
 static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
@@ -824,6 +870,9 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
     HRESULT hr = S_OK;
     u64 mic_checked = GetTickCount64();
     bool warned_big = false;
+    UINT32 kept = 0; // the sound Windows keeps until it's read, in frames
+    bool over = false; // the stream has ended and nothing more is written...
+    u64 end_by = 0;    // ...and the latest that happens (worker_takes)
     WAVEFORMATEX fmt = {};
     DWORD flags = 0;
 
@@ -866,7 +915,13 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
             AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
     if (w->kind == AUDIO_APP) flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
     what = "initializing the capture";
-    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2000000 /* 200 ms */, 0, &fmt, 0);
+    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, AUDIO_KEEP_MS * 10000, 0, &fmt, 0);
+    if (FAILED(hr)) { // that much may be refused: 200 ms then, on a new client, as a failed one can't be used again
+        client->Release();
+        client = 0;
+        hr = audio_client_open(dev, w->pid, &client);
+        if (SUCCEEDED(hr)) hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2000000, 0, &fmt, 0);
+    }
     if (FAILED(hr)) goto done;
     ready = CreateEventW(0, FALSE, FALSE, 0);
     hr = client->SetEventHandle(ready);
@@ -880,8 +935,13 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
     what = "capturing";
     if (w->last_fail) log_line("%s: audio capture works again", w->exe.s);
     w->last_fail = 0;
-    while (!w->stop && !worker_away(w)) {
-        if (w->kind == AUDIO_MIC && !w->path[0] && GetTickCount64() - mic_checked >= 3000) {
+    if (SUCCEEDED(client->GetBufferSize(&kept)))
+        log_line("%s: Windows keeps %.2f s of its sound", w->exe.s, kept / (f64)AUDIO_RATE);
+    else
+        log_line("%s: Windows doesn't say how much of its sound it keeps", w->exe.s);
+    for (;;) {
+        bool ending = worker_ending(w); // what waits is read once more then
+        if (!ending && w->kind == AUDIO_MIC && !w->path[0] && GetTickCount64() - mic_checked >= 3000) {
             mic_checked = GetTickCount64();
             wchar_t now[256];
             default_mic_id(now, COUNT(now));
@@ -891,9 +951,9 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
                 goto done;
             }
         }
-        bool got_event = WaitForSingleObject(ready, 200) == WAIT_OBJECT_0;
+        bool got_event = WaitForSingleObject(ready, ending ? 0 : 200) == WAIT_OBJECT_0;
         bool any = false;
-        for (;;) {
+        while (!over) {
             UINT32 next = 0;
             hr = capture->GetNextPacketSize(&next);
             if (FAILED(hr)) goto done;
@@ -914,9 +974,12 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
             else memcpy(packet, data, bytes);
             capture->ReleaseBuffer(frames);
 
-            i64 t_us = qpc > 0 && !(buf_flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)
-                           ? qpc_to_wall_us(qpc)
-                           : now_us() - (i64)(bytes / AUDIO_FRAME_BYTES) * 1000000 / AUDIO_RATE;
+            bool timed = qpc > 0 && !(buf_flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR);
+            i64 t_us = timed ? qpc_to_wall_us(qpc)
+                             : now_us() - (i64)(bytes / AUDIO_FRAME_BYTES) * 1000000 / AUDIO_RATE;
+            bytes = AUDIO_FRAME_BYTES *
+                    worker_takes(w, timed, (i64)qpc, bytes / AUDIO_FRAME_BYTES, GetTickCount64(), &end_by, &over);
+            if (!bytes) continue;
             if (const char *failed = writer_take(&writer, w, device, packet, bytes, t_us)) {
                 what = failed;
                 hr = E_FAIL;
@@ -924,6 +987,7 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
             }
             any = true;
         }
+        if (ending || over) break;
         if (!any && !got_event) writer_follow(&writer, w);
         if (!any && !got_event && writer.open && !writer_idle(&writer)) {
             what = "writing to the encoder (it stopped)";
@@ -956,14 +1020,14 @@ static DWORD WINAPI audio_worker_thread(void *arg)
     CoInitializeEx(0, COINIT_MULTITHREADED);
     u8 *packet = (u8 *)VirtualAlloc(0, AUDIO_PACKET_CAP, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     CHECK(packet, "couldn't allocate an audio packet buffer (%d)", (int)GetLastError());
-    while (!w->stop && !worker_away(w)) {
+    while (!worker_ending(w)) {
         CaptureEnd end = audio_capture(w, packet);
         if (end == CAPTURE_STOP) break;
         if (end == CAPTURE_RESTART) continue;
         // An app's stream just ends; the watcher starts a new one if the app plays again. The mic retries every
         // 5 s (a headset unplugged with no other mic, say).
         if (w->kind == AUDIO_APP) break;
-        for (i32 i = 0; i < 50 && !w->stop && !worker_away(w); i++) Sleep(100);
+        for (i32 i = 0; i < 50 && !worker_ending(w); i++) Sleep(100);
     }
     VirtualFree(packet, 0, MEM_RELEASE);
     CoUninitialize();
@@ -1156,6 +1220,7 @@ static AudioWorker *worker_start(AudioKind kind, const char *exe, const char *pa
     w->buffer_dir = g_aw.config.buffer_dir;
     w->wave_ms = g_aw.config.wave_ms;
     w->last_playing_us = now_us();
+    w->away_count = g_away_count;
     w->thread = thread_start(audio_worker_thread, w);
 
     Event e = {};
@@ -1170,6 +1235,8 @@ static AudioWorker *worker_start(AudioKind kind, const char *exe, const char *pa
 // Stopping is two steps so several streams can finish their last segment at the same time.
 static void worker_stop_begin(AudioWorker *w)
 {
+    if (w->stop) return;
+    InterlockedExchange64(&w->stop_at, qpc_100ns());
     InterlockedExchange(&w->stop, 1);
 }
 
