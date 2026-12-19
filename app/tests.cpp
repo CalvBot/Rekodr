@@ -6794,14 +6794,17 @@ TEST(test_cache_old_delete)
     for (const wchar_t *s : subs) SHCreateDirectoryExW(0, path_join(o.local, s).s, 0);
     const wchar_t *gone[] = {L"local\\thumbs\\c-1.jpg", L"local\\thumbs\\posters\\p-1.jpg",
                              L"local\\gamedb\\lookups\\a.json", L"local\\arttex\\a.png", L"local\\update\\a.exe",
-                             L"local\\cam-1.mp4", L"local\\preview-1.mp4", L"play\\cam-2.mp4",
+                             L"local\\cam-0123456789abcdef.mp4", L"local\\preview-1.mp4",
+                             L"play\\cam-00000000000000a2.mp4",
                              L"play\\preview-22.mp4", L"share\\a.mp4", L"Data\\Clip.wave",
                              L"buffer\\video\\r1\\colours.bin"};
     const wchar_t *kept[] = {L"local\\sessions.txt", L"local\\cache\\Thumbnails\\c-2.jpg", L"local\\cam.txt",
                              L"local\\update\\skip.txt", L"play\\mine.mp4", L"Data\\Clip.rkdr",
                              L"Data\\Clip.layers.txt", L"buffer\\video\\r1\\v_00000.mkv",
                              L"buffer\\video\\r1\\list.csv", L"buffer\\video\\mine\\colours.bin",
-                             L"play\\preview-2.mp4.part", L"play\\preview-me.mp4", L"local\\preview-.mp4"};
+                             L"play\\preview-2.mp4.part", L"play\\preview-me.mp4", L"local\\preview-.mp4",
+                             L"play\\cam-2.mp4", L"play\\cam-front door.mp4", L"local\\cam-0123456789abcdef0.mp4",
+                             L"play\\cam-0123456789abcdef 2.mp4"};
     for (const wchar_t *f : gone) put_file(path_join(root, f), "x");
     for (const wchar_t *f : kept) put_file(path_join(root, f), "x");
     put_file(path_join(o.local, L"gamedb\\packs.txt"), "GT Test Pack\r\n");
