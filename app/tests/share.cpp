@@ -1532,6 +1532,86 @@ TEST(test_share_clip_card)
     T(j && j->v.state < SHARE_DONE && !j->lib_key);
 }
 
+// A link length picked in the Share menu counts for a link that was there already, from now: one made from the clip as
+// it is, with and without its host picked, one whose clip still uploads, one an update is under way for, and one still
+// being made when Share is pressed again. With none picked a link keeps its end.
+TEST(test_share_length_again)
+{
+    HeldShares h(L"length");
+    Path clip = h.file(L"clip.mp4", "one"), next = h.file(L"next.mp4", "two 2");
+    u64 card = lib_file_key_w(clip.s), source = share_source_hash(clip.s, 0);
+    const i64 hour = 3600ll * 1000000, end = now_us() + 5 * hour;
+    R2Share &s = h.link("AAAAAAAAAAAAAAAA", clip.s);
+    s.lib_key = card;
+    s.expires_us = end;
+    auto lasts = [&](const R2Share &x, i32 hours) {
+        i64 left = x.expires_us - now_us() - hours * hour;
+        return left <= 0 && left > -hour / 60;
+    };
+    auto share = [&](i32 pick, const char *host) {
+        g_share_link_hours = pick;
+        g_held_copied[0] = 0;
+        u32 id = share_start(SHARE_LINK, clip.s, h.m, 0, "clip", "", card, host);
+        T(g_share_link_hours == -1 && id);
+        return id;
+    };
+
+    // Ready: given again
+    share_made_add(share_aims(true, clip.s, h.m, 0).hash, card, source, s.url);
+    share(-1, 0);
+    T(!strcmp(g_held_copied, s.url) && s.expires_us == end);
+    share(168, 0);
+    T(!strcmp(g_held_copied, s.url) && lasts(s, 168));
+    share(0, 0);
+    T(!s.expires_us); // forever
+
+    // With the bucket picked: found by what was made
+    g_made.count = 0;
+    share_made_add(share_aims(true, clip.s, h.m, 0, "bucket").hash, 0, source, s.url);
+    s.lib_key = 0;
+    s.expires_us = end;
+    share(-1, "bucket");
+    T(!strcmp(g_held_copied, s.url) && s.expires_us == end);
+    share(48, "bucket");
+    T(!strcmp(g_held_copied, s.url) && lasts(s, 48));
+    s.lib_key = card;
+    g_made.count = 0;
+
+    // Out, its clip still uploading
+    for (ShareJob &j : g_share.jobs) j = {};
+    ShareJob &a = g_share.jobs[0];
+    a.v.id = ++g_share.next_id, a.v.kind = SHARE_LINK, a.v.state = SHARE_UPLOADING;
+    a.source = source, a.lib_key = card, a.handed = true;
+    str_set(a.v.url, s.url);
+    s.expires_us = end;
+    T(share(-1, 0) == a.v.id && s.expires_us == end);
+    T(share(72, 0) == a.v.id && !strcmp(g_held_copied, s.url) && lasts(s, 72));
+
+    // An edit's update of it under way: the Share waits on that
+    a.handed = false, a.update = a.quiet = true;
+    a.v.url[0] = 0;
+    s.expires_us = end;
+    T(share(96, 0) == a.v.id);
+    share_end(a, true, s.url, "");
+    T(lasts(s, 96) && !strcmp(g_held_copied, s.url));
+
+    // Another clip's, pressed again with a length while its link is being made
+    g_made.count = 0;
+    auto press = [&](i32 pick) {
+        g_share_link_hours = pick;
+        u32 id = share_start(SHARE_LINK, next.s, h.m, 0, "next", "", 0, "bucket");
+        T(g_share_link_hours == -1);
+        return id;
+    };
+    u32 id = press(-1);
+    ShareJob *j = h.job(id);
+    T(j && j->v.state < SHARE_DONE && press(24) == id);
+    R2Share &made = h.link("BBBBBBBBBBBBBBBB", next.s);
+    made.expires_us = end;
+    if (j) share_end(*j, true, made.url, "");
+    T(lasts(made, 24) && lasts(s, 96));
+}
+
 // A bucket that stores or moves files as Infrequent Access (no free tier: a single write bills) stops an upload
 // after the room check and before anything is written to it; one whose class can't be read stops it too. A
 // Standard one lets it go.

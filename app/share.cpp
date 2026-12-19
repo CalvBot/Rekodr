@@ -539,6 +539,8 @@ struct ShareJob {
     bool handed;    // the link went out before its upload ended (R2Job.early): on the clipboard, with its sound
     bool update;    // puts the clip as it is now into its playing bucket link (r2_share_file's `update`)
     bool quiet;     // started by an edit, not a Share: nothing on the clipboard, no sound, not on the toast
+    bool picked;    // a link length was picked for a link that may not be new (share_lasts): it lasts `hours` once
+    i32  hours;     // it's out
     char name[200];
     // A Share of the buffer (share_start_range): the copy's save, and what the clip saved after it is shared with
     u32  copy;
@@ -577,6 +579,23 @@ static ShareJob *share_new_job()
 
 static void share_log_end(const ShareJob &j);
 
+// The length picked for the link of `j` (`hours`, below 0: none, so a link made before keeps its end) counts from now:
+// at once when the link is out, else as it's given out.
+static void share_lasts(ShareJob &j, i32 hours)
+{
+    if (hours < 0 || j.v.kind != SHARE_LINK) return;
+    j.picked = !j.v.url[0];
+    j.hours = hours;
+    if (!j.picked) r2_link_lasts(j.v.url, hours);
+}
+
+// The link of `j` is `url`, with the length picked for it meanwhile
+static void share_url(ShareJob &j, const char *url)
+{
+    str_set(j.v.url, url);
+    if (j.picked) share_lasts(j, j.hours);
+}
+
 // Ends a job: the result goes on the clipboard, with the done sound, and is kept for next time.
 static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
 {
@@ -592,7 +611,7 @@ static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
     }
     if (!j.out_ms) j.out_ms = GetTickCount64();
     if (j.v.kind == SHARE_LINK) {
-        str_set(j.v.url, what);
+        share_url(j, what);
         if (j.handed || j.quiet) { // on the clipboard already, or not for it
             if (!j.v.reused && j.hash) share_made_add(j.hash, j.lib_key, j.source, what);
             log_line("share %u: made %s (it went out early)", j.v.id, what);
@@ -692,7 +711,7 @@ static void share_poll()
                 if (r.early && !j.handed && !j.quiet) { // ready to paste: the card is up, the clip still to come
                     j.handed = j.v.early = true;
                     j.out_ms = GetTickCount64();
-                    str_set(j.v.url, r.url); // the view shows the link as given
+                    share_url(j, r.url); // the view shows the link as given
                     ImGui::SetClipboardText(r.url);
                     sound_event(SOUND_SHARE_READY);
                     log_line("share %u: the link went out early: %s", j.v.id, r.url);
@@ -836,34 +855,49 @@ static bool share_out(const ShareJob &j)
     return j.v.id && j.handed && j.v.state < SHARE_DONE && !j.cancelled && share_made_there(j.v.url);
 }
 
-// The link of `j` (share_out) on the clipboard again. Its id.
-static u32 share_give_again(const ShareJob &j)
+// The length picked for the press being handled, -1 for none: it goes with this press.
+static i32 share_take_hours()
 {
+    i32 hours = g_share_link_hours;
+    g_share_link_hours = -1;
+    return hours;
+}
+
+// The link of `j` (share_out) on the clipboard again, lasting `hours` from now when a length was picked. Its id.
+static u32 share_give_again(ShareJob &j, i32 hours)
+{
+    share_lasts(j, hours);
     ImGui::SetClipboardText(j.v.url);
     sound_event(SOUND_SHARE_READY);
     log_line("share %u: gave its link again, the clip still uploading", j.v.id);
-    g_share_link_hours = -1; // a length picked goes with this press
     return j.v.id;
 }
 
-// The same for Share `id`, when its link is out
+// Share `id` pressed again while it runs: its link on the clipboard again when it's out, and a length picked counts
 static void share_again(u32 id)
 {
-    for (const ShareJob &j : g_share.jobs)
-        if (id && j.v.id == id && share_out(j)) share_give_again(j);
+    i32 hours = share_take_hours();
+    for (ShareJob &j : g_share.jobs) {
+        if (!id || j.v.id != id) continue;
+        if (share_out(j)) share_give_again(j, hours);
+        else if (j.v.state < SHARE_DONE) share_lasts(j, hours);
+    }
 }
 
 // A Share pressed, `press` saying what (the clip or range, the kind, the host): the newest press wins. A Share still
 // running for the same press is that Share: its id, its link given again when it's out. Any other Share running (not
 // an edit's quiet update) is cancelled at once, its copy and upload stopped and its files deleted, with nothing on
 // the clipboard (ShareJobView.replaced); one whose link is out (`handed`) runs on, as the link may be posted. 0 when
-// this press starts a new one.
-static u32 share_press(u64 press)
+// this press starts a new one. `hours` is the link length picked for it (share_lasts).
+static u32 share_press(u64 press, i32 hours = -1)
 {
-    for (const ShareJob &j : g_share.jobs) {
+    for (ShareJob &j : g_share.jobs) {
         if (!j.v.id || j.v.state >= SHARE_DONE || j.quiet || j.cancelled || j.press != press) continue;
-        if (!j.handed) return j.v.id;
-        if (share_out(j)) return share_give_again(j);
+        if (!j.handed) {
+            share_lasts(j, hours);
+            return j.v.id;
+        }
+        if (share_out(j)) return share_give_again(j, hours);
     }
     for (ShareJob &j : g_share.jobs) {
         if (!j.v.id || j.v.state >= SHARE_DONE || j.quiet || j.cancelled || j.handed) continue;
@@ -969,15 +1003,14 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     u64 source = share_source_hash(path, edit);
     u64 press = fnv64(&kind, sizeof kind, source);
     press = fnv64(host ? host : "", host ? strlen(host) : 0, press);
+    i32 hours = quiet ? -1 : share_take_hours();
     if (!quiet)
-        if (u32 same = share_press(press)) return same;
-    i32 hours = quiet ? -1 : g_share_link_hours;
-    if (!quiet) g_share_link_hours = -1;
+        if (u32 same = share_press(press, hours)) return same;
     char playing[R2_KEY_MAX] = "";
     bool to_bucket = kind == SHARE_LINK && (!host || !_stricmp(host, "bucket") || !_stricmp(host, "r2"));
     if (!quiet && (!host || to_bucket))
-        for (const ShareJob &u : g_share.jobs)
-            if (u.source == source && share_out(u)) return share_give_again(u);
+        for (ShareJob &u : g_share.jobs)
+            if (u.source == source && share_out(u)) return share_give_again(u, hours);
     char ready[512];
     bool is_ready = !host && share_ready_link(lib_key, source, ready, sizeof ready);
     if (quiet && is_ready) return 0; // its link has it as it is already
@@ -986,6 +1019,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
             if (!u.v.id || !u.update || u.lib_key != lib_key || u.v.state >= SHARE_DONE) continue;
             if (u.source == source || (quiet && !u.quiet)) { // a Share's own update stands
                 if (!quiet) u.quiet = false; // a Share waits on it, and gets the link as it ends
+                share_lasts(u, hours);
                 return u.v.id;
             }
             share_cancel(u.v.id);
@@ -1020,6 +1054,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     if (is_ready) {
         j.v.kind = SHARE_LINK;
         j.v.reused = true;
+        share_lasts(j, hours);
         share_end(j, true, ready, "");
         return j.v.id;
     }
@@ -1037,6 +1072,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     char made[MAX_PATH * 3];
     if (share_made_find(j.hash, made, sizeof made)) {
         j.v.reused = true;
+        share_lasts(j, hours);
         share_end(j, true, made, "");
         return j.v.id;
     }
@@ -1130,9 +1166,8 @@ static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaIn
     press = fnv64(&height, sizeof height, press);
     press = fnv64(&kind, sizeof kind, press);
     press = fnv64(host ? host : "", host ? strlen(host) : 0, press);
-    if (u32 same = share_press(press)) return same;
-    i32 hours = g_share_link_hours;
-    g_share_link_hours = -1;
+    i32 hours = share_take_hours();
+    if (u32 same = share_press(press, hours)) return same;
     ShareJob *jp = share_new_job();
     if (!jp) return 0;
     ShareJob &j = *jp;

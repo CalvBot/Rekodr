@@ -1093,7 +1093,7 @@ static bool tl_share_replace(i64 a, i64 z, const char *host, u8 pick)
     key = fnv64(&g_app.config.share_height, sizeof g_app.config.share_height, key);
     bool out = tl.share_step == TL_SHARE_RUNNING && share_job(tl.share).early;
     if (tl_sharing() && key == tl.share_key) {
-        if (out) share_again(tl.share);
+        if (tl.share_step == TL_SHARE_RUNNING) share_again(tl.share);
         return false;
     }
     if (out) {

@@ -392,6 +392,21 @@ static R2UrlState r2_url_state(const char *url)
     return st;
 }
 
+// The bucket link `url` lasts `hours` from now (0: forever), as picked as it was given again. An uploader's link keeps
+// its own time.
+static void r2_link_lasts(const char *url, i32 hours)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    for (i32 i = 0; i < g_r2.count; i++) {
+        R2Share &s = g_r2.shares[i];
+        if (s.host != HOST_R2 || strcmp(s.url, url)) continue;
+        s.expires_us = r2_expiry(now_us(), hours);
+        r2_save_locked();
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
 // The newest bucket link made from the library card `lib_key` that plays, its key in `key`. False for none.
 static bool r2_playing_link(u64 lib_key, char *key, i32 cap)
 {
