@@ -17486,6 +17486,24 @@ TEST(test_markers_held_file)
     g_markers.try_ms = 0;
     markers_pickup();
     T(markers_in(T0, T0 + 9000000, got, 8) == 2 && !strcmp(got[1].note, "mine"));
+    // Another thread's first read fails while main reads the file: it's still read, and followed, after that
+    fresh();
+    put_file(file, two);
+    static bool raced;
+    raced = false;
+    g_read_fail = [](const wchar_t *, i32) -> DWORD {
+        if (!raced) raced = g_markers.unread = true;
+        return 0;
+    };
+    markers_pickup();
+    g_read_fail = 0;
+    T(raced && g_markers.unread && !g_markers.loaded);
+    g_markers.try_ms = 0;
+    markers_pickup();
+    T(g_markers.loaded && !g_markers.unread && markers_in(T0, T0 + 9000000, got, 8) == 2);
+    put_file(file, "1765000000000000\tred\tthe only one\n");
+    markers_pickup();
+    T(markers_in(T0, T0 + 9000000, got, 8) == 1);
 
     fresh();
     g_markers.loaded = true;

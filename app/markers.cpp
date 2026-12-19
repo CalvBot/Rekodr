@@ -490,6 +490,11 @@ static void markers_pickup()
         return;
     }
     AcquireSRWLockExclusive(&g_markers.lock);
+    if (g_markers.unread) { // another thread's first read failed meanwhile: the next look adds the file to what it has
+        ReleaseSRWLockExclusive(&g_markers.lock);
+        free(read);
+        return;
+    }
     g_markers.loaded = true;
     bool differs = read->count != g_markers.count;
     for (i32 i = 0; i < read->count && !differs; i++) {
