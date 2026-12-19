@@ -407,6 +407,7 @@ static void tl_take_index(i64 ms)
     if (!fresh) return;
     tl.idx_dir = dir;
     if (!tl.loaded) {
+        tl.failed_key = 0; // a frame that failed may have been asked of the folder shown before
         log_line("timeline: buffer read in %lld ms: %d video segments in %d runs, %d audio streams, %d activity lines",
                  ms, fresh->seg_count, fresh->run_count, fresh->stream_count, fresh->activity_count);
     }
@@ -423,6 +424,28 @@ static void tl_play_close();
 static void adv_cam_sweep(); // adv_editor.cpp
 static void tl_frames_drop();
 
+// The index is of a folder that isn't shown any more: Play, whose list is of that folder, closes, and nothing is
+// drawn until the index of the folder shown is read.
+static void tl_index_drop()
+{
+    Timeline &tl = g_app.timeline;
+    tl_play_close();
+    if (!tl.idx) return;
+    tl.loaded = false;
+    tl_frames_drop();
+    tl_drawn_free();
+    tl_ask_index();
+}
+
+// Every frame: whether the folder shown is still the one the index was read from. The buffer's folder changes when
+// it's moved.
+static void tl_folder_check()
+{
+    Timeline &tl = g_app.timeline;
+    const Path &shown = tl.folder.s[0] ? tl.folder : g_app.config.buffer_dir;
+    if (tl.idx && tl.loaded && _wcsicmp(tl.idx_dir.s, shown.s)) tl_index_drop();
+}
+
 // Opens the timeline on a stretch of the buffer, to look at it before saving: the stretch is selected and fills
 // the view, the playhead is at its start, and the session box has its name. The session popup's Review, and the
 // unsaved sessions in the Library. `folder` is where the footage is: the Timeline shows that folder until it's left.
@@ -433,12 +456,7 @@ static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path
     tl_play_stop();
     tl_play_close(); // its list is of the folder shown
     tl.folder = _wcsicmp(folder.s, g_app.config.buffer_dir.s) ? folder : Path{};
-    if (tl.idx && _wcsicmp(tl.idx_dir.s, tl.folder.s[0] ? tl.folder.s : g_app.config.buffer_dir.s)) {
-        tl.loaded = false; // the other folder's index: none drawn until it's read
-        tl_frames_drop();
-        tl_drawn_free();
-        tl_ask_index();
-    }
+    if (tl.idx && _wcsicmp(tl.idx_dir.s, tl.folder.s[0] ? tl.folder.s : g_app.config.buffer_dir.s)) tl_index_drop();
     i64 span = to_us - from_us;
     tl.sel_in = from_us;
     tl.sel_out = to_us;
@@ -1493,12 +1511,7 @@ static void timeline_tick()
     bool shown = tl_visible();
     if (tl.folder.s[0] && g_app.ui.screen != SCREEN_TIMELINE) {
         tl.folder = {};
-        if (tl.idx) {
-            tl.loaded = false;
-            tl_frames_drop();
-            tl_drawn_free();
-            tl_ask_index();
-        }
+        tl_index_drop();
     }
     if (!started || (shown && !was_shown)) adv_cam_sweep();
     static bool retried;
@@ -1969,7 +1982,7 @@ static void tl_play_start(i64 at, bool range = false)
     tl.row_play[0] = 0;
     tl_status_drop(true);
     tl.play_error[0] = 0;
-    if (!b.newest_us) return;
+    if (!tl.loaded || !b.newest_us) return;
     i64 from = tl_play_from(at);
     if (!tl.eng || tl.parked_us != at) tl_play_park(from, at);
     if (!tl.eng) {
@@ -2270,7 +2283,7 @@ static void tl_play_update()
         return;
     }
     const BufferIdx &b = *tl.idx;
-    if (!b.newest_us) {
+    if (!tl.loaded || !b.newest_us) {
         tl_play_close();
         return;
     }
@@ -7016,6 +7029,7 @@ static void screen_timeline()
         if (!tl.follow && !tl.playhead_us) tl_live_to(false, now);
     }
     tl_check_job();
+    tl_folder_check();
     const BufferIdx &b = *tl.idx;
     // While an edge is being dragged the view holds still, even when following now: the time under the mouse must
     // not slide away (at 1 min shown, now moves a pixel every few frames).
