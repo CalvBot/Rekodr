@@ -201,6 +201,8 @@ static u32 r2_share_file(const wchar_t *path, const char *title, const char *gam
     if (hosts && !_stricmp(hosts, "bucket")) hosts = "r2";
     if (hosts && !strcmp(hosts, "r2"))
         if (const char *why = r2_bucket_refuses()) return r2_fail_now(slot, why);
+    if (!w.reuse[0]) // an entry used again needs no room
+        if (const char *why = r2_list_full(slot)) return r2_fail_now(slot, why);
     if (hosts) str_set(w.hosts, hosts);
     w.aim = aim;
     w.limit = limit;
@@ -242,6 +244,7 @@ static u32 r2_share_copy(u32 save, const MediaInfo &info, const char *hosts, i64
     w.hours = hours < 0 ? g_app.config.share_link_hours : hours;
     if (!strcmp(hosts, "r2"))
         if (const char *why = r2_bucket_refuses()) return r2_fail_now(slot, why);
+    if (const char *why = r2_list_full(slot)) return r2_fail_now(slot, why);
     str_set(w.hosts, hosts);
     w.aim = aim;
     w.limit = limit;

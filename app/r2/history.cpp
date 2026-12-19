@@ -422,16 +422,35 @@ static void r2_replace_locked(const char *key)
     if (i >= 0) r2_drop_locked(i);
 }
 
-// A full history makes room for one more: the oldest entry whose link no longer plays, else the oldest not being
-// deleted (its delete is still to be tried again).
-static void r2_room_locked()
+// Whether an entry stays in a full history: its link plays, or its files are still in the bucket (paused, or its delete
+// is to be tried again). Without its entry a link couldn't be paused or deleted any more.
+static bool r2_keeps_entry(const R2Share &s) { return r2_share_live(s) || r2_in_bucket(s); }
+
+static const char R2_LIST_FULL[] = "Your list of links is full: delete old ones first, in Options > Sharing";
+
+// Room in the history for one more: when it's full, the oldest entry that needn't stay goes. False when all must.
+static bool r2_room_locked()
 {
-    if (g_r2.count < R2_MAX_SHARES) return;
-    i32 drop = -1, oldest = -1;
-    for (i32 i = 0; i < g_r2.count && drop < 0; i++) {
-        const R2Share &s = g_r2.shares[i];
-        if (!r2_share_live(s) && !r2_in_bucket(s)) drop = i;
-        else if (oldest < 0 && !s.deleting) oldest = i;
-    }
-    r2_drop_locked(drop >= 0 ? drop : oldest >= 0 ? oldest : 0);
+    if (g_r2.count < R2_MAX_SHARES) return true;
+    for (i32 i = 0; i < g_r2.count; i++)
+        if (!r2_keeps_entry(g_r2.shares[i])) {
+            r2_drop_locked(i);
+            return true;
+        }
+    return false;
+}
+
+// Why job `slot` can't make a new link: the history has no room for it beside the links the other jobs are making.
+// 0 when it can.
+static const char *r2_list_full(i32 slot)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    i32 stay = 0;
+    for (i32 i = 0; i < g_r2.count; i++) stay += r2_keeps_entry(g_r2.shares[i]);
+    for (i32 i = 0; i < COUNT(g_r2.jobs); i++)
+        stay += i != slot && g_r2.jobs[i].id && g_r2.jobs[i].state < R2_DONE && !g_r2.work[i].keep &&
+                !g_r2.work[i].key[0]; // once it has a key, its link is in the history
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return stay < R2_MAX_SHARES ? 0 : R2_LIST_FULL;
 }

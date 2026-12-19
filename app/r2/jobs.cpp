@@ -578,7 +578,12 @@ static void r2_upload_held(const R2Task &t)
     if (strcmp(t.replace, key)) r2_replace_locked(t.replace);
     i32 at = r2_find_locked(key);
     if (at < 0) {
-        r2_room_locked();
+        if (!r2_room_locked()) { // filled up since the job began (r2_list_full)
+            ReleaseSRWLockExclusive(&g_r2.lock);
+            r2_delete_share(t.conf, key, page_w > 0, social == 1);
+            r2_job_end(job, false, "", R2_LIST_FULL);
+            return;
+        }
         at = g_r2.count++;
         g_r2.shares[at] = {};
         str_set(g_r2.shares[at].key, key);
@@ -788,7 +793,12 @@ static void r2_upload_first(const R2Task &t)
 
     char url[512];
     AcquireSRWLockExclusive(&g_r2.lock);
-    r2_room_locked();
+    if (!r2_room_locked()) { // filled up since the job began (r2_list_full)
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        r2_delete_share(t.conf, key, true, true);
+        r2_job_end(job, false, "", R2_LIST_FULL);
+        return;
+    }
     i32 at = g_r2.count++;
     R2Share &s = g_r2.shares[at];
     s = {};

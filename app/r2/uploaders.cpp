@@ -405,7 +405,12 @@ static void r2_run_uploader(const R2Task &t)
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_load_locked();
     r2_replace_locked(t.replace);
-    r2_room_locked();
+    if (!r2_room_locked()) { // filled up since the job began (r2_list_full)
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        if (undo[0]) up_get(undo);
+        r2_job_end(job, false, "", R2_LIST_FULL);
+        return;
+    }
     R2Share &s = g_r2.shares[g_r2.count++];
     s = {};
     char rnd[17];

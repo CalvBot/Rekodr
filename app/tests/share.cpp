@@ -2234,11 +2234,32 @@ TEST(test_r2_delete_pending)
             g_r2.shares[i].uploaded_us = now_us();
         }
         g_r2.count = R2_MAX_SHARES;
-        AcquireSRWLockExclusive(&g_r2.lock);
-        r2_room_locked();
-        ReleaseSRWLockExclusive(&g_r2.lock);
-        T(g_r2.count == R2_MAX_SHARES - 1 && g_r2.shares[0].deleting);
-        T(!strcmp(g_r2.shares[1].key, "rekodr/f2/clip.mp4"));
+        auto room = [] {
+            AcquireSRWLockExclusive(&g_r2.lock);
+            bool ok = r2_room_locked();
+            ReleaseSRWLockExclusive(&g_r2.lock);
+            return ok;
+        };
+        // All of them play, are paused or are still to be deleted: none goes, and a Share says the list is full
+        g_r2.shares[3].paused = 1;
+        T(!room() && g_r2.count == R2_MAX_SHARES && r2_list_full(-1) && strlen(R2_LIST_FULL) < sizeof(R2Job::error));
+        wchar_t exe[MAX_PATH];
+        GetModuleFileNameW(0, exe, MAX_PATH);
+        static const MediaInfo none = {};
+        u32 refused = r2_share_copy(1, none, "someone", 0, 0);
+        T(refused && r2_job(refused).state == R2_FAILED && !strcmp(r2_job(refused).error, R2_LIST_FULL));
+        refused = r2_share_file(exe, "x", "", 0, &none, 0, "someone", 1, 1);
+        T(refused && r2_job(refused).state == R2_FAILED && !strcmp(r2_job(refused).error, R2_LIST_FULL));
+        // The oldest whose link is gone makes room, and only that one; a job under way needs room of its own
+        g_r2.shares[5].removed = g_r2.shares[9].removed = true;
+        T(!r2_list_full(-1));
+        i32 busy = r2_new_job();
+        T(busy >= 0 && !r2_list_full(-1));
+        T(room() && g_r2.count == R2_MAX_SHARES - 1 && g_r2.shares[0].deleting);
+        T(!strcmp(g_r2.shares[1].key, "rekodr/f1/clip.mp4") && !strcmp(g_r2.shares[5].key, "rekodr/f6/clip.mp4"));
+        g_r2.shares[8].removed = false; // f9: one place left, which the job under way takes
+        T(r2_list_full(-1) && !r2_list_full(busy));
+        g_r2.jobs[busy] = {};
         memcpy(g_r2.shares, keep_all, sizeof keep_all);
         g_r2.count = 1;
     }
