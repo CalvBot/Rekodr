@@ -1648,6 +1648,10 @@ TEST(test_share_clip_by_file)
     T(raw_says(one) && !raw_says(other));
     str_set(lib.items[0].name, "Two"), lib.items[0].rendered = true;
     T(raw_says(orig) && !raw_says(two));
+    static EditRecord kept_height; // as its game's clips are kept, not edited
+    kept_height = {};
+    kept_height.height = 480;
+    T(edit_write(lib_edit_path(lib.items[0]), kept_height) && !raw_says(orig));
     T(DeleteFileW(lib_edit_path(lib.items[0]).s) && !raw_says(orig));
     g_rawui = had_raw;
 

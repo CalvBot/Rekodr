@@ -54,7 +54,10 @@ static void raw_ui_open_file(const wchar_t *path)
     i32 i = lib_find_file(path8);
     static EditRecord rec;
     const LibItem *it = i >= 0 ? &g_app.library.items[i] : 0;
-    g_rawui.edited = it && !_wcsicmp(lib_item_path(*it).s, path) && lib_item_edit(*it, &rec) != LIB_EDIT_NONE;
+    if (!it || _wcsicmp(lib_item_path(*it).s, path)) return;
+    g_rawui.edited = lib_item_edit(*it, &rec) == LIB_EDIT_UNREAD;
+    rec.height = 0; // the height its game's clips are kept at isn't an edit of the player's
+    g_rawui.edited |= !edit_is_default(rec);
 }
 
 // Share raw file for an unsaved session: it is saved when the link is made
