@@ -823,6 +823,195 @@ TEST(test_share_link_coming)
     g_app.paths = keep;
 }
 
+// A bucket that holds what is put in it: the names of its files, listed and deleted as R2 does. The upload's lock and
+// the rest are net_fake's.
+static struct {
+    char keys[16][R2_KEY_MAX];
+    i32  n;
+    bool no_clip; // a clip's PUT fails
+} g_held;
+
+static u32 held_fake(const char *method, const char *where, const char *query, const char *cond, R2Progress *p,
+                     char *resp, i32 cap, char *etag, i32 etag_cap)
+{
+    if (!starts_with(where, "rekodr/") && !strstr(query, "list-type"))
+        return net_fake(method, where, query, cond, p, resp, cap, etag, etag_cap);
+    i32 at = 0;
+    while (at < g_held.n && strcmp(g_held.keys[at], where)) at++;
+    if (cap) resp[0] = 0;
+    if (!strcmp(method, "PUT")) {
+        if (g_held.no_clip && strstr(where, "/clip.mp4")) return 403;
+        if (at == COUNT(g_held.keys)) return 500;
+        if (at == g_held.n) str_set(g_held.keys[g_held.n++], where);
+    } else if (!strcmp(method, "DELETE")) {
+        if (at < g_held.n && at != --g_held.n) str_set(g_held.keys[at], g_held.keys[g_held.n]);
+        return 204;
+    } else if (strstr(query, "list-type")) {
+        i32 len = snprintf(resp, cap, "<ListBucketResult>");
+        for (i32 i = 0; i < g_held.n; i++)
+            len += snprintf(resp + len, cap - len, "<Contents><Key>%s</Key><Size>1000</Size></Contents>",
+                            g_held.keys[i]);
+        snprintf(resp + len, cap - len, "</ListBucketResult>");
+    }
+    return 200;
+}
+
+// One two-part link against that bucket, in a config folder of its own: its parts' uploads and its delete, run here as
+// the worker runs them. `ok` is false with no ffmpeg to make the clip.
+struct HeldLink {
+    Paths     keep = g_app.paths;
+    R2Share  *keep_shares = (R2Share *)malloc(sizeof g_r2.shares);
+    i32       keep_count = g_r2.count;
+    bool      keep_loaded = g_r2.loaded;
+    R2Fetched keep_fetched = g_r2.fetched;
+    i64       keep_usage = g_r2.usage_us;
+    decltype(r2_net_fake) keep_fake = r2_net_fake;
+    Path      made = {}; // the clip, and its small copy
+    R2Task    t = {};
+    u32       id = 0;
+    bool      ok = false;
+
+    HeldLink(const wchar_t *name)
+    {
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-%s-%lu", temp, name, GetCurrentProcessId());
+        CreateDirectoryW(g_app.paths.config_dir.s, 0);
+        g_app.paths.local_dir = g_app.paths.config_dir;
+        memcpy(keep_shares, g_r2.shares, sizeof g_r2.shares);
+        g_r2.fetched = {};
+        g_r2.usage_us = 1; // 9.5 GB free: no room is cleared
+        g_r2.loaded = true;
+        g_r2.count = 0;
+        r2_net_fake = held_fake;
+        g_net = {};
+        g_held = {};
+        t.conf = {"acct", "key", "secret", "bucket", "https://clips.example"};
+        t.seconds = 2;
+        Path ffmpeg = {};
+        if (!test_ffmpeg(&ffmpeg)) return;
+        made = path_join(g_app.paths.config_dir, L"made.mp4");
+        wchar_t args[2048] = {};
+        static const char *const gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+                                          "testsrc=size=320x180:rate=30:duration=2", "-pix_fmt", "yuv420p"};
+        arg_list(args, COUNT(args), gen, COUNT(gen));
+        cmd_arg(args, COUNT(args), made.s);
+        ok = proc_run(ffmpeg.s, args, 60000, 0, 0) == 0;
+        T(ok);
+    }
+    ~HeldLink()
+    {
+        r2_net_fake = keep_fake;
+        g_net = {};
+        g_held = {};
+        g_r2.discord_count = 0;
+        DeleteFileW(made.s);
+        DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
+        DeleteFileW(path_join(g_app.paths.config_dir, L"perf.txt").s);
+        T(test_dir_removed(g_app.paths.config_dir)); // nothing else was left in it
+        memcpy(g_r2.shares, keep_shares, sizeof g_r2.shares);
+        free(keep_shares);
+        g_r2.count = keep_count;
+        g_r2.loaded = keep_loaded;
+        g_r2.fetched = keep_fetched;
+        g_r2.usage_us = keep_usage;
+        g_app.paths = keep;
+    }
+
+    Path copy_of_made(const wchar_t *name)
+    {
+        Path p = path_join(g_app.paths.config_dir, name);
+        T(CopyFileW(made.s, p.s, FALSE));
+        return p;
+    }
+    void job()
+    {
+        t.kind = R2_T_UPLOAD;
+        t.slot = r2_new_job();
+        id = g_r2.jobs[t.slot].id;
+        str_set(g_r2.work[t.slot].title, "clip");
+        g_r2.work[t.slot].src = made;
+    }
+    void small_copy() // part 1: the small copy and the page; the link goes out
+    {
+        job();
+        t.part = 1;
+        t.coming = 1000;
+        t.hours = 24;
+        t.file = {};
+        t.social = copy_of_made(L"social.mp4");
+        r2_run_upload(t);
+        T(g_r2.count == 1 && g_r2.shares[0].coming && r2_job(id).early && g_held.n == 3);
+    }
+    R2State clip() // part 2: the clip into it
+    {
+        t.part = 2;
+        t.social = {};
+        t.file = copy_of_made(L"copy.mp4");
+        r2_run_upload(t);
+        return r2_job(id).state;
+    }
+    void delete_link() // as Delete: the bucket is empty of it and it's gone from the history
+    {
+        R2Task d = {};
+        d.kind = R2_T_DELETE;
+        d.conf = t.conf;
+        str_set(d.key, g_r2.shares[0].key);
+        r2_run_delete(d);
+        T(g_r2.count == 0 && g_held.n == 0);
+        g_r2.count = g_held.n = 0;
+    }
+    void restart() // the history read again, as a start does
+    {
+        g_r2.loaded = false;
+        g_r2.count = 0;
+        AcquireSRWLockExclusive(&g_r2.lock);
+        r2_load_locked();
+        ReleaseSRWLockExclusive(&g_r2.lock);
+    }
+};
+
+// The bucket listed while a link's clip is still coming, after a restart too, or after it didn't finish uploading:
+// the link isn't taken for one deleted outside Rekodr, so it stays listed as playing and Delete empties the bucket of
+// it. One whose small copy is gone too is marked removed.
+TEST(test_share_listed_while_coming)
+{
+    HeldLink h(L"listed");
+    if (!h.ok) {
+        test_skip("test_share_listed_while_coming", "no ffmpeg");
+        return;
+    }
+    const R2Conf &conf = h.t.conf;
+    const R2Share &s = g_r2.shares[0];
+
+    // Listed between the two parts
+    h.small_copy();
+    T(r2_bucket_bytes(conf) == 3000 && r2_share_live(s));
+    T(h.clip() == R2_DONE && g_held.n == 4 && r2_share_live(s));
+    T(r2_bucket_bytes(conf) == 4000 && r2_share_live(s));
+    h.delete_link();
+
+    // Listed after a restart between them: the history doesn't say that the clip was coming
+    h.small_copy();
+    h.restart();
+    T(r2_bucket_bytes(conf) == 3000 && g_r2.count == 1 && !s.coming && r2_share_live(s));
+    r2_coming_note(s.key, false);
+    h.delete_link();
+
+    // Listed after the clip didn't go up
+    h.small_copy();
+    g_held.no_clip = true;
+    T(h.clip() == R2_FAILED && s.lost && g_held.n == 3);
+    T(r2_bucket_bytes(conf) == 3000 && r2_share_live(s));
+    h.delete_link();
+
+    // Its files deleted outside Rekodr
+    h.small_copy();
+    T(h.clip() == R2_FAILED && s.lost);
+    g_held.n = 0;
+    T(r2_bucket_bytes(conf) == 0 && s.removed);
+}
+
 // A bucket that stores or moves files as Infrequent Access (no free tier: a single write bills) stops an upload
 // after the room check and before anything is written to it; one whose class can't be read stops it too. A
 // Standard one lets it go.

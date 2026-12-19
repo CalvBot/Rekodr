@@ -433,7 +433,9 @@ static void r2_mark_gone(R2Share &s)
 
 // Marks removed each share the bucket should hold but a full listing didn't have: deleted outside Rekodr (the
 // dashboard, a lifecycle rule, another bucket picked). `listed` is the fnv64 of every listed key, sorted. Shares put
-// up after the listing began (`listed_from`) are left alone. Returns how many were marked.
+// up after the listing began (`listed_from`) are left alone, and so is a link whose small copy is listed without its
+// clip: the clip is still to come or didn't finish uploading, and the link plays the small copy. Returns how many were
+// marked.
 static i32 r2_mark_missing(R2Share *shares, i32 count, const u64 *listed, i32 n, i64 listed_from)
 {
     i32 marked = 0;
@@ -442,6 +444,12 @@ static i32 r2_mark_missing(R2Share *shares, i32 count, const u64 *listed, i32 n,
         if (!r2_in_bucket(s) || s.moving || s.uploaded_us >= listed_from) continue;
         u64 h = fnv64(s.key, strlen(s.key));
         if (bsearch(&h, listed, n, sizeof h, r2_cmp_u64)) continue;
+        if (s.social == 1) {
+            char small[R2_KEY_MAX];
+            r2_social_key(s.key, small);
+            h = fnv64(small, strlen(small));
+            if (bsearch(&h, listed, n, sizeof h, r2_cmp_u64)) continue;
+        }
         r2_mark_gone(s);
         marked++;
     }
