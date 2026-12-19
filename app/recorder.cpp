@@ -2928,10 +2928,12 @@ static DWORD WINAPI recorder_thread(void *)
             // Frozen: a game is being played, its picture changed in most seconds of the last 10 s, and yet every
             // frame written repeated the one before. The capture lost it; a new capture picks it up again. A picture
             // that stays the same gets no new frames either, and that is a still picture, so it keeps being recorded.
+            // While the capture waits for the buffer's drive it takes no new frames, which isn't its own fault.
             u64 tick = GetTickCount64();
             if (tick - window_tick >= 10000) {
                 i64 f = cap->frames, d = cap->dups, dr = cap->drops, lt = cap->late, o = cap->out_us;
-                bool lost = f - window_frames <= d - window_dups && watch.changes - window_changes >= 6;
+                bool lost = drive == CAP_DRIVE_OK && f - window_frames <= d - window_dups &&
+                            watch.changes - window_changes >= 6;
                 window_changes = watch.changes;
                 f64 pace = window_out && o > window_out ? (f64)(o - window_out) / ((f64)(tick - window_tick) * 1000) : 0;
                 if (announced && now.s.game && pace > 0) {
