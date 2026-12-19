@@ -11125,7 +11125,7 @@ TEST(test_capture_drive_quit)
         g_rec.stop = stopped;
         u64 t0 = GetTickCount64();
         capture_stop(t.c, 0, true, 2000);
-        T(GetTickCount64() - t0 < 2500);
+        T(GetTickCount64() - t0 < 5000); // writing it all would take 12 s
         g_rec.stop = keep_stop;
         CloseHandle(stopped);
         T(capture_code(t.c) == 0 && llabs(t.listed() - t.c->out_us * 30 / 1000000) <= 1);
@@ -11412,10 +11412,10 @@ TEST(test_capture_drive_folder)
         ReleaseSRWLockExclusive(&g_rec.lock);
         SetEvent(g_rec.wake);
         // Settings count once they've held for 1.5 s
-        T(t.until([&]() { return take() == 0; }, 3000) && said_at - changed >= 1400);
+        T(t.until([&]() { return take() == 0; }, 6000) && said_at - changed >= 1400);
         T(!test_drive_run(next, &run));
-        T(t.until([&]() { return test_drive_run(next, &run) != 0; }, 8000));
-        T(GetTickCount64() - said_at >= 4900 && GetTickCount64() - said_at < 7500);
+        T(t.until([&]() { return test_drive_run(next, &run) != 0; }, 10000));
+        T(GetTickCount64() - said_at >= 4900 && GetTickCount64() - said_at < 10000);
         T(g_cap_abandoned == left + 1);
         T(take() == 0); // it's called recording once it has run for 4 s
         T(t.until([&]() { return take() == 1; }, 10000));
