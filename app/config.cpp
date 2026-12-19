@@ -650,11 +650,11 @@ static i32 save_h_valid(i32 h)
 
 // The height clips of `game_exe` (lower case, "" for none) are kept at: its own choice, else Config.save_h. 0 = as
 // recorded.
-static i32 save_h_for(const Config &c, const char *game_exe)
+static i32 save_h_for(const AppInfo *apps, i32 app_count, i32 save_h, const char *game_exe)
 {
-    for (i32 i = 0; game_exe && game_exe[0] && i < c.app_count; i++)
-        if (!strcmp(c.apps[i].exe.s, game_exe) && c.apps[i].save_h) return c.apps[i].save_h < 0 ? 0 : c.apps[i].save_h;
-    return c.save_h;
+    for (i32 i = 0; game_exe && game_exe[0] && i < app_count; i++)
+        if (!strcmp(apps[i].exe.s, game_exe) && apps[i].save_h) return apps[i].save_h < 0 ? 0 : apps[i].save_h;
+    return save_h;
 }
 
 // Whether the Mic track records while `game_exe` (lower case, "" for none) is played: its own choice, else Config.mic.

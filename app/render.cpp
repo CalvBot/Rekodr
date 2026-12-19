@@ -304,26 +304,35 @@ static void render_on_save(u32 id, i64 what, const char *text)
     r.next_ms = 0; // the next clip, if any
 }
 
-// A clip just saved from the buffer (v.path, of v.game_exe): when its game's clips are kept at a lower height
-// (save_h_for), its edit says so, and the smaller file is rendered once no game is played. Its height isn't known
-// yet: a clip at or under it is left as it is. A clip saved as recorded (v.source, the timeline's) keeps its size.
-static void render_saved_clip(const SaveJobView &v)
+// The edit file of a clip Rekodr saved, by the settings of its save
+static Path render_clip_edit(const SaveSettings &c, const Path &clip)
 {
-    const char *path = v.path, *game_exe = v.game_exe;
-    i32 h = v.source ? 0 : save_h_for(g_app.config, game_exe);
-    if (!h || !g_app.config.save_dir.s[0]) return;
-    wchar_t file[MAX_PATH], stem[256];
-    utf8_to_wide(path, file, COUNT(file));
-    const wchar_t *name = wcsrchr(file, L'\\');
-    swprintf(stem, COUNT(stem), L"%s", name ? name + 1 : file);
+    wchar_t stem[256];
+    const wchar_t *name = wcsrchr(clip.s, L'\\');
+    swprintf(stem, COUNT(stem), L"%s", name ? name + 1 : clip.s);
     if (wchar_t *dot = wcsrchr(stem, L'.')) *dot = 0;
     Path edit = {};
-    swprintf(edit.s, MAX_PATH, L"%s\\%s.rkdr", save_data_dir(g_app.config.save_dir).s, stem);
-    EditRecord rec;
+    swprintf(edit.s, MAX_PATH, L"%s\\%s.rkdr", save_data_dir(c.save_dir).s, stem);
+    return edit;
+}
+
+// A clip made from the buffer, of `game_exe`, about to get its name `clip`: when its game's clips are kept at a lower
+// height (save_h_for), its edit says so, and the smaller file is rendered once no game is played. Its height isn't
+// known yet: a clip at or under it is left as it is. Called by the save's worker. True when it made the edit file.
+static bool render_saved_clip(const SaveSettings &c, const Path &clip, const char *game_exe)
+{
+    i32 h = save_h_for(c.apps, c.app_count, c.save_h, game_exe);
+    if (!h || !c.save_dir.s[0]) return false;
+    Path edit = render_clip_edit(c, clip);
+    bool there = path_exists(edit.s);
+    static EditRecord rec; // one save of a clip at a time
     edit_read(edit, &rec);
     rec.height = h;
     edit_write(edit, rec);
+    char path[MAX_PATH * 3];
+    wide_to_utf8(clip.s, path, sizeof path);
     log_line("render: %s is kept at %dp", path, h);
+    return !there;
 }
 
 // Clears what a render left in Data\Rendering when the app stopped in the middle.

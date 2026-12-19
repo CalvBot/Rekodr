@@ -2219,9 +2219,17 @@ TEST(test_save_av1)
     };
     static MediaProbe p;
     char out[1024], err[256];
-    // 3.3 s to 15.7 s: 372 frames at 30 fps
+    // 3.3 s to 15.7 s: 372 frames at 30 fps. Its game's clips are kept at 720p, so its edit is there with it
     setup(90, SAVE_CLIP);
+    w->cfg.save_h = 720;
     T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+    {
+        Path made;
+        utf8_to_wide(out, made.s, MAX_PATH);
+        static EditRecord rec;
+        edit_read(render_clip_edit(w->cfg, made), &rec);
+        T(rec.height == 720);
+    }
     T(w->smart_ends == 2);
     {
         Path made;
@@ -2235,8 +2243,15 @@ TEST(test_save_av1)
     // frame rate
     setup(91, SAVE_CLIP);
     w->cfg.rec_encoder[0] = 0;
+    w->cfg.save_h = 720;
+    w->req.source = true; // as the timeline saves: kept as recorded, so no edit
     T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
     T(w->smart_ends == 0 && frames(out) == 372);
+    {
+        Path made;
+        utf8_to_wide(out, made.s, MAX_PATH);
+        T(!path_exists(render_clip_edit(w->cfg, made).s));
+    }
     setup(92, SAVE_SHARE);
     w->req.edit.out_dir = path_join(root, L"share");
     str_set(w->req.edit.stem, "as-is");
@@ -5340,6 +5355,16 @@ TEST(test_gpu_report)
     T(strstr(line, "2 GPUs, the recorded monitor on GPU 1, encoder h264_nvenc (picked), one gave way: h264_amf"));
     gpu_report_tick(); // not a minute yet: nothing sent
     T(!g_gpur.done);
+    // The first save is looked at on a pool thread; until that's done the report says none yet
+    g_gpur.save = 2;
+    gpu_report_text(json, sizeof json, line, sizeof line);
+    T(strstr(json, "\"first_save\":\"none yet\""));
+    g_gpur.save = 0;
+    gpu_report_saved("C:\\rekodr-test-no-such-folder\\clip.mp4");
+    for (i32 i = 0; i < 1000 && g_gpur.save == 2; i++) Sleep(10);
+    T(g_gpur.save == -1);
+    gpu_report_text(json, sizeof json, line, sizeof line);
+    T(strstr(json, "\"first_save\":\"doesn't open\""));
     g_gpur.started -= GPU_REPORT_LATEST_MS;
     gpu_report_tick();
     T(g_gpur.done);
@@ -11329,13 +11354,14 @@ TEST(test_save_height)
 {
     static Config c;
     c = {};
-    T(save_h_for(c, "") == 0 && save_h_for(c, 0) == 0);
+    auto height = [&](const char *exe) { return save_h_for(c.apps, c.app_count, c.save_h, exe); };
+    T(height("") == 0 && height(0) == 0);
     c.save_h = 720;
     AppInfo *same = config_app(&c, "same.exe"), *src = config_app(&c, "src.exe"), *low = config_app(&c, "low.exe");
     src->save_h = -1;
     low->save_h = 480;
-    T(save_h_for(c, "same.exe") == 720 && save_h_for(c, "src.exe") == 0 && save_h_for(c, "low.exe") == 480);
-    T(save_h_for(c, "unknown.exe") == 720 && same->save_h == 0);
+    T(height("same.exe") == 720 && height("src.exe") == 0 && height("low.exe") == 480);
+    T(height("unknown.exe") == 720 && same->save_h == 0);
     T(save_h_valid(1080) == 1080 && save_h_valid(480) == 480 && save_h_valid(900) == 0 && save_h_valid(-1) == 0);
 
     // The size made: the height kept, the shape too, any width unless capped
@@ -11379,38 +11405,32 @@ TEST(test_save_height)
     T(r.height == 0); // not a height clips are kept at
     DeleteFileW(file.s);
 
-    // A clip saved from the buffer: its edit says its game's height, the rest of an edit already there kept; one saved
-    // from the timeline stays as recorded
-    Path keep = g_app.config.save_dir;
-    i32 keep_h = g_app.config.save_h;
-    swprintf(g_app.config.save_dir.s, MAX_PATH, L"%srekodr-test-saveh-%u", temp, GetCurrentProcessId());
-    Path data = save_data_dir(g_app.config.save_dir), edit = path_join(data, L"Clip 2.rkdr");
-    static SaveJobView saved;
-    saved = {};
-    saved.kind = SAVE_CLIP;
-    wide_to_utf8(path_join(path_join(g_app.config.save_dir, L"Clips"), L"Clip 2.mp4").s, saved.path, sizeof saved.path);
-    g_app.config.save_h = 0;
-    render_saved_clip(saved);
-    T(!path_exists(edit.s)); // as recorded: no edit
-    g_app.config.save_h = 720;
+    // A clip saved from the buffer: its edit says its game's height by the settings of the save, the rest of an edit
+    // already there kept. It says whether it made the file, for a clip that then doesn't get its name.
+    static SaveSettings ss;
+    ss = {};
+    swprintf(ss.save_dir.s, MAX_PATH, L"%srekodr-test-saveh-%u", temp, GetCurrentProcessId());
+    Path data = save_data_dir(ss.save_dir), edit = path_join(data, L"Clip 2.rkdr");
+    Path clip = path_join(path_join(ss.save_dir, L"Clips"), L"Clip 2.mp4");
+    T(!_wcsicmp(render_clip_edit(ss, clip).s, edit.s));
+    T(!render_saved_clip(ss, clip, "") && !path_exists(edit.s)); // as recorded: no edit
+    ss.save_h = 720;
+    memcpy(ss.apps, c.apps, c.app_count * sizeof c.apps[0]);
+    ss.app_count = c.app_count;
+    T(!render_saved_clip(ss, clip, "src.exe") && !path_exists(edit.s));
+    T(render_saved_clip(ss, clip, "low.exe"));
+    edit_read(edit, &r);
+    T(r.height == 480);
     static EditRecord had;
     had = {};
     had.fade_out = 2;
-    SHCreateDirectoryExW(0, data.s, 0);
     edit_write(edit, had);
-    saved.source = true; // the timeline's: kept as recorded whatever the save height
-    render_saved_clip(saved);
-    edit_read(edit, &r);
-    T(r.height == 0 && r.fade_out == 2);
-    saved.source = false;
-    render_saved_clip(saved);
+    T(!render_saved_clip(ss, clip, "")); // the file was there
     edit_read(edit, &r);
     T(r.height == 720 && r.fade_out == 2);
     DeleteFileW(edit.s);
     RemoveDirectoryW(data.s);
-    RemoveDirectoryW(g_app.config.save_dir.s);
-    g_app.config.save_dir = keep;
-    g_app.config.save_h = keep_h;
+    RemoveDirectoryW(ss.save_dir.s);
 }
 
 TEST(test_render)

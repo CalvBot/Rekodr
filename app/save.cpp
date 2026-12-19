@@ -55,6 +55,7 @@ struct SaveSettings {
     i32     mic_sound_count;
     AppInfo apps[512];
     i32     app_count;
+    i32     save_h; // Config.save_h, for games without a height of their own (save_h_for)
     FolderRule folders[32];
     i32     folder_count;
 };
@@ -72,6 +73,7 @@ struct SaveRequest {
     bool     exact;     // a clip cut on from_us and to_us (the video encoded), not on the segments around them
     char     stem[256]; // a clip or session's file name typed by hand (no extension); empty = the name template
     char     game_exe[64]; // the exe of the game `name` names, when known; empty = found from the games played in it
+    bool     source;       // a clip kept as recorded, whatever its game's save height (the timeline's saves)
 };
 
 static bool word_list_has(const char *list, const char *word); // plugins.cpp
@@ -435,6 +437,9 @@ static void make_pieces(SaveWork *w, i32 first, i32 end)
         }
     }
 }
+
+static bool render_saved_clip(const SaveSettings &c, const Path &clip, const char *game_exe); // render.cpp
+static Path render_clip_edit(const SaveSettings &c, const Path &clip);
 
 // The clip's layers, [from, to) of the buffer's, written beside its edit as Data\<video's name>.layers.txt with
 // its pieces. It is written even with no layers: the pieces place markers that come after the save (layers_mark_add).
@@ -1987,16 +1992,21 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     i64 result;
     if (code == 0 && chapter_count && w->cfg.dev_xmp_markers)
         xmp_append(part_path, path_join(work, L"markers.xmp"), req.id);
+    // The clip's edit is in place before the clip has its name: the Library can list it the moment it does
+    bool edit_made = code == 0 && req.kind == SAVE_CLIP && !req.source &&
+                     render_saved_clip(w->cfg, final_path, game_exe);
     if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
         snprintf(out, out_cap, "%s", final8);
         result = SAVE_EV_DONE;
         if (!copy) save_layers(w, clip_start, clip_end, final_path);
     } else {
+        DWORD move_err = GetLastError();
+        if (edit_made) DeleteFileW(render_clip_edit(w->cfg, final_path).s);
         DeleteFileW(part_path.s);
         if (code == -2) {
             result = SAVE_EV_CANCELLED;
         } else {
-            if (code == 0) snprintf(out, out_cap, "couldn't rename the finished file (%d)", (int)GetLastError());
+            if (code == 0) snprintf(out, out_cap, "couldn't rename the finished file (%d)", (int)move_err);
             else if (!out[0]) snprintf(out, out_cap, "the save failed");
             // The graph is the usual suspect: keep it for a look.
             FILE *g = _wfopen(path_join(w->cfg.work_dir, L"last-failed-graph.txt").s, L"wb");
@@ -4160,10 +4170,11 @@ static void pending_drop(u32 id)
 // folder, or by default the recorder's buffer folder. Its sound is `audio`, by default Options' Clip audio. Returns the
 // job id, or 0 if it couldn't be queued (no free slot). An `exact` clip starts and ends on from_us and to_us; otherwise
 // it takes the whole segments around them and the video is copied. A `stem` typed by hand names the file instead
-// of the name template. `game_exe` is the exe of the game `name` names, when the caller knows it.
+// of the name template. `game_exe` is the exe of the game `name` names, when the caller knows it. A `source` clip is
+// kept as recorded, whatever its game's save height.
 static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, const EditJob *edit,
                       const Path *buffer = 0, const ClipAudio *audio = 0, bool exact = false, const char *stem = 0,
-                      const char *game_exe = 0)
+                      const char *game_exe = 0, bool source = false)
 {
     Saving &sv = g_app.saving;
     // Anything else goes before a render: one under way stops and is made again later (render.cpp)
@@ -4209,6 +4220,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     r->queued_ms = GetTickCount64();
     r->audio = audio ? *audio : c.clip_audio;
     r->exact = exact;
+    r->source = source;
     if (stem) {
         str_set(r->stem, stem);
         clean_name(r->stem);
@@ -4260,6 +4272,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     }
     memcpy(s->apps, c.apps, c.app_count * sizeof c.apps[0]);
     s->app_count = c.app_count;
+    s->save_h = c.save_h;
     memcpy(s->folders, c.folders, c.folder_count * sizeof c.folders[0]);
     s->folder_count = c.folder_count;
     if (!q.thread) q.thread = thread_start(save_thread, &q);
@@ -4270,13 +4283,13 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
 
 static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, const Path *buffer = 0,
                       const ClipAudio *audio = 0, bool exact = false, const char *stem = 0,
-                      const char *game_exe = 0)
+                      const char *game_exe = 0, bool source = false)
 {
     if (to_us <= from_us) {
         log_line("save: empty range");
         return 0;
     }
-    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, stem, game_exe);
+    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, stem, game_exe, source);
 }
 
 static void toast_notice(const char *title, const char *text, bool failed); // toast.cpp
@@ -4835,7 +4848,6 @@ static void saved_check()
 static void toast_saved(SaveKind kind, const char *path, const char *game, const char *game_exe); // toast.cpp
 static void toast_save_failed(SaveKind kind, const char *why);
 static void render_on_save(u32 id, i64 what, const char *text); // render.cpp
-static void render_saved_clip(const SaveJobView &v);
 static void wave_after_save(const char *path); // wave.cpp
 static bool wave_queue_busy();                 // wave.cpp
 
@@ -4879,7 +4891,6 @@ static void save_on_event(const Event &e)
         g_app.saving.jobs_running--;
         log_line("save %u: saved %s", id, e.text);
         saved_add(v->kind, v->from_us, v->to_us, e.text);
-        if (v->kind == SAVE_CLIP) render_saved_clip(*v);
         if (v->kind == SAVE_CLIP || v->kind == SAVE_SESSION || v->kind == SAVE_KEEP) {
             wave_after_save(e.text);
             gpu_report_saved(e.text);

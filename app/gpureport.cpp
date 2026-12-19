@@ -17,7 +17,7 @@ static struct {
     char encoder[64], setting[32], capture[8];
     char why[400];           // REC_CPU_FALLBACK's reason
     i64  wall_ms, frames, drops; // REC_PACE windows over the first minute
-    i32  save;               // the first save after it: 0 none yet, 1 opens with video, -1 doesn't
+    volatile LONG save;      // the first save after it: 0 none yet, 1 opens with video, -1 doesn't, 2 being looked at
     bool have_gpus;          // `gpus` holds the run's one look at each GPU
     char gpus[sizeof g_sysinfo.gpus];
 } g_gpur;
@@ -84,20 +84,32 @@ static void gpu_report_pace(const char *text)
     g_gpur.wall_ms += wall, g_gpur.frames += frames, g_gpur.drops += drops;
 }
 
-// A clip or session saved: the first after recording started, looked at once
+// Opens the saved file (a Path, freed here), on a pool thread
+static DWORD WINAPI gpu_report_save_work(void *arg)
+{
+    Path *p = (Path *)arg;
+    static MediaProbe probe; // one look at a time: gpu_report_saved starts none while save isn't 0
+    char err[128];
+    bool video = false;
+    if (media_probe(*p, &probe, err, sizeof err) && probe.duration > 0)
+        for (i32 i = 0; i < probe.stream_count; i++) video |= probe.streams[i].type == 'v';
+    free(p);
+    InterlockedExchange(&g_gpur.save, video ? 1 : -1);
+    return 0;
+}
+
+// A clip or session saved: the first after recording started, looked at once, off the window's thread
 static void gpu_report_saved(const char *path8)
 {
     if (g_gpur.done || !g_gpur.started || g_gpur.save) return;
-    wchar_t w[MAX_PATH * 2];
-    utf8_to_wide(path8, w, COUNT(w));
-    Path p = {};
-    wcscpy_s(p.s, w);
-    static MediaProbe probe;
-    char err[128];
-    bool video = false;
-    if (media_probe(p, &probe, err, sizeof err) && probe.duration > 0)
-        for (i32 i = 0; i < probe.stream_count; i++) video |= probe.streams[i].type == 'v';
-    g_gpur.save = video ? 1 : -1;
+    Path *p = (Path *)calloc(1, sizeof(Path));
+    if (!p) return;
+    utf8_to_wide(path8, p->s, COUNT(p->s));
+    g_gpur.save = 2;
+    if (!QueueUserWorkItem(gpu_report_save_work, p, WT_EXECUTELONGFUNCTION)) {
+        free(p);
+        g_gpur.save = 0; // the next save is looked at instead
+    }
 }
 
 // The report's fields (the inside of a JSON object) and its log line
@@ -106,7 +118,8 @@ static void gpu_report_text(char *json, i32 json_cap, char *line, i32 line_cap)
     const Config &c = g_app.config;
     i32 target = c.fps;
     f64 fps = g_gpur.wall_ms > 0 ? g_gpur.frames * 1000.0 / g_gpur.wall_ms : -1;
-    const char *save = g_gpur.save > 0 ? "opens with video" : g_gpur.save < 0 ? "doesn't open" : "none yet";
+    LONG saved = g_gpur.save;
+    const char *save = saved == 1 ? "opens with video" : saved < 0 ? "doesn't open" : "none yet";
     char gpus[sizeof g_gpur.gpus], gpus_json[sizeof g_gpur.gpus * 2];
     str_set(gpus, g_gpur.gpus);
     i32 k = 0;
@@ -155,7 +168,8 @@ static void gpu_report_tick()
     if (!g_gpur.armed && gpu_report_gpus() >= 2) g_gpur.armed = true;
     if (!g_gpur.armed || !g_gpur.have_gpus) return;
     u64 age = GetTickCount64() - g_gpur.started;
-    if (age < GPU_REPORT_WAIT_MS || (!g_gpur.save && age < GPU_REPORT_LATEST_MS)) return;
+    bool looked = g_gpur.save == 1 || g_gpur.save < 0;
+    if (age < GPU_REPORT_WAIT_MS || (!looked && age < GPU_REPORT_LATEST_MS)) return;
     g_gpur.done = true;
     static char json[4096], line[1024];
     gpu_report_text(json, sizeof json, line, sizeof line);
