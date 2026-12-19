@@ -1641,9 +1641,10 @@ static Path config_asked_path(const Paths &paths)
     return path_join(paths.config_dir, L"help-development.txt");
 }
 
+// With the file there but held by another program both are off too, and config_load_wait doesn't take that as an answer.
 static void config_asked_read(Config *c, const Paths &paths)
 {
-    char *text = read_file(config_asked_path(paths).s, 0);
+    char *text = read_file(config_asked_path(paths).s, 0, &c->asked_unread);
     c->development_asked = text != 0;
     if (text ? !strstr(text, "stats = on") : c->setup_done) c->send_stats = false;
     if (!text && c->setup_done) c->send_crashes = false;
@@ -1779,13 +1780,14 @@ static bool config_kept_read(Config *c, const Paths &paths, bool take)
 static const u32 CONFIG_WAIT_MS = 10000; // a virus scanner, a backup or a sync program is done with a file well before
 
 // config_load for a start of Rekodr, an uninstall or a reset, tried for `ms`. `first` is set when there's no
-// settings.txt. False when settings.txt, or without one the kept.txt a reset left, is there but can't be read (*err
-// says why): then nothing may be written over them.
+// settings.txt. False when settings.txt, or with it the answer to Help development, or without it the kept.txt a reset
+// left, is there but can't be read (*err says why): then nothing may be written over them.
 static bool config_load_wait(Config *c, const Paths &paths, u32 ms, bool *first, DWORD *err)
 {
     for (u64 until = GetTickCount64() + ms;; Sleep(100)) {
         *first = !config_load(c, paths, err);
         if (*first && !*err) free(read_file(config_kept_path(paths).s, 0, err));
+        if (!*first) *err = c->asked_unread;
         if (!*err) return true;
         if (GetTickCount64() >= until) return false;
     }

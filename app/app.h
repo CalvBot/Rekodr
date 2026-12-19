@@ -401,6 +401,7 @@ struct Config {
                        // recorded, and nothing goes online by itself, until it is
     bool development_asked; // the setup's "Help development?" page was answered or closed here (config_asked_read);
                        // until then, with the setup done, usage stats and crash reports are off. Not in settings.txt
+    DWORD asked_unread; // why the file that says so couldn't be read, 0 when it could or isn't there
     i32  setup_page;   // the setup's page it was left at, where it opens again while it isn't done (0)
     char seen_version[16]; // the newest version whose What's new the player has seen (Help > What's new)
     bool dev_log;      // the development log (dev mode, see base.h); only settings.txt sets it

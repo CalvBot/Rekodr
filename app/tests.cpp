@@ -23873,7 +23873,18 @@ TEST(test_development_asked)
     c.game_lookup = c.development_asked = c.send_stats = true;
     T(config_save(c, paths) && config_load(&c, paths) && c.send_stats && !c.send_crashes && !development_due(c, true));
     T(old_version(true) && config_load(&c, paths) && c.send_stats && !c.send_crashes && !development_due(c, true));
-    c.send_stats = false;
+    // Held by another program: nothing is sent, and a start waits for it rather than ask again and forget the answer
+    c.send_crashes = true;
+    T(config_save(c, paths));
+    HANDLE held = CreateFileW(asked.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    T(held != INVALID_HANDLE_VALUE && config_load(&c, paths) && !c.send_stats && !c.send_crashes);
+    bool first;
+    DWORD err = 0;
+    T(!config_load_wait(&c, paths, 0, &first, &err) && !first && err == ERROR_SHARING_VIOLATION);
+    CloseHandle(held);
+    T(config_load_wait(&c, paths, 0, &first, &err) && !first && !err);
+    T(c.send_stats && c.send_crashes && !development_due(c, true));
+    c.send_stats = c.send_crashes = false;
     T(config_save(c, paths));
     // Its settings put back by a rollback
     T(old_version(true) && config_load(&c, paths) && !c.send_stats && !development_due(c, true));
