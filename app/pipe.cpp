@@ -8,9 +8,10 @@
 // A client sends commands, one per line, the same ones `rekodr.exe <command>` takes ("save 30s", "toggle",
 // "open"), plus "hello <name>" to say what it is (Options > Integrations shows who is connected) and "save <from> <to>", an exact stretch in Unix seconds (with an optional fraction) that lifelog's voice
 // commands use. Rekodr sends lines of JSON:
-//   {"type":"state","paused":false,"recording":true,"game":"Overwatch","oldest_us":...,"saving":0,"error":"",
-//    "strain":false,"backup":"ok","accent":"#00897b"}
-//       when a client connects and whenever any of it changes. oldest_us is the oldest footage in the buffer
+//   {"type":"state","paused":false,"waiting":false,"recording":true,"game":"Overwatch","oldest_us":...,"saving":0,
+//    "error":"","strain":false,"backup":"ok","accent":"#00897b"}
+//       when a client connects and whenever any of it changes. waiting: Games only, and no game in front (while main
+//       is down paused is true then too). oldest_us is the oldest footage in the buffer
 //       (0 = none), so a client can show how much the buffer holds; accent is the app's accent colour, for keys
 //       drawn to match. No line names a program to run: a client finds rekodr.exe by itself.
 //   {"type":"saved","ok":true,"kind":"clip","file":"C:\\...\\Overwatch 2026-11-16 21-04-10.mp4",
@@ -99,11 +100,11 @@ static void pipe_state_line(char *line, i32 cap)
     json_escape(name, game, sizeof game);
     json_escape(r.last_error.s, error, sizeof error);
     snprintf(line, cap,
-             "{\"type\":\"state\",\"paused\":%s,\"recording\":%s,\"game\":\"%s\",\"oldest_us\":%lld,\"saving\":%d,"
-             "\"error\":\"%s\",\"strain\":%s,\"backup\":\"%s\",\"accent\":\"#%06x\"}\n",
-             r.paused ? "true" : "false", r.recording ? "true" : "false", game, r.oldest_us,
-             g_app.saving.jobs_running, error, r.strain.s[0] && r.recording ? "true" : "false", backup_state_name(),
-             g_app.config.accent & 0xffffff);
+             "{\"type\":\"state\",\"paused\":%s,\"waiting\":%s,\"recording\":%s,\"game\":\"%s\",\"oldest_us\":%lld,"
+             "\"saving\":%d,\"error\":\"%s\",\"strain\":%s,\"backup\":\"%s\",\"accent\":\"#%06x\"}\n",
+             r.paused ? "true" : "false", keep_waiting() ? "true" : "false", r.recording ? "true" : "false", game,
+             r.oldest_us, g_app.saving.jobs_running, error, r.strain.s[0] && r.recording ? "true" : "false",
+             backup_state_name(), g_app.config.accent & 0xffffff);
 }
 
 // Sends the state if it has changed since it was last sent: main's, once a second and after every command and

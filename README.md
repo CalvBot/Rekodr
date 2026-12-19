@@ -43,7 +43,7 @@ Rekodr in Cloudflare's dashboard.
 | Key | Press | Setting |
 |---|---|---|
 | Save clip | Saves the last stretch of the buffer. The key shows SAVING, then a tick or a cross. | Length: `30s`, `2m`, `1h` |
-| Recording | Pauses or resumes recording. The key shows REC and how much the buffer holds, or PAUSED, SLOW PC, BACKUP FAILED or NO VIDEO. | |
+| Recording | Pauses or resumes recording. The key shows REC and how much the buffer holds, or WAITING (Games only, with no game in front), PAUSED, SLOW PC, BACKUP FAILED or NO VIDEO. | |
 | Open Rekodr | Opens the window. | Screen: Clips, Timeline or Options |
 
 While Rekodr isn't running the keys show OFFLINE, and a press starts it.

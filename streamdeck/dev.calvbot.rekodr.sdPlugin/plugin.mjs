@@ -9,6 +9,7 @@ import net from "node:net";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { C, card, saveKey, tick, cross, film, track, sliders, dot, bars, ring, offlineKey } from "./render.mjs";
+import { recordKey } from "./record.mjs";
 
 const argv = process.argv.slice(2);
 const arg = k => argv[argv.indexOf(k) + 1];
@@ -248,18 +249,20 @@ class Save extends Key {
   }
 }
 
-// Record: shows whether Rekodr is recording and how much the buffer holds; a press pauses or resumes.
+// Record: shows whether Rekodr is recording and how much the buffer holds; a press pauses or resumes (record.mjs).
 class Record extends Key {
-  down() { if (!rekodr.command(rekodr.connected ? "toggle" : "resume")) this.alert(); }
+  down() {
+    const { press } = recordKey(rekodr.connected, rekodr.starting, rekodr.state);
+    if (press && !rekodr.command("toggle")) this.alert(); // not running: command() starts it, and sends nothing
+  }
   render() {
     const s = rekodr.state;
     if (!rekodr.connected) return this.image(offlineKey(rekodr.starting, rekodr.accent));
-    if (!s) return this.image(card({ accent: C.grey, label: "STARTING", body: ring(C.grey) }));
-    if (s.paused) return this.image(card({ accent: C.amber, label: "PAUSED", body: bars(C.amber) }));
-    if (!s.recording) {
-      return s.error
-        ? this.image(card({ accent: C.red, label: "NO VIDEO", body: cross(C.red) }))
-        : this.image(card({ accent: C.grey, label: "STARTING", body: ring(C.grey) }));
+    switch (recordKey(true, false, s).show) {
+      case "starting": return this.image(card({ accent: C.grey, label: "STARTING", body: ring(C.grey) }));
+      case "waiting": return this.image(card({ accent: C.grey, label: "WAITING", body: dot(C.grey) }));
+      case "paused": return this.image(card({ accent: C.amber, label: "PAUSED", body: bars(C.amber) }));
+      case "novideo": return this.image(card({ accent: C.red, label: "NO VIDEO", body: cross(C.red) }));
     }
     // Still recording, so the red dot stays; the frame and label say what needs a look
     if (s.strain) return this.image(card({ accent: C.amber, label: "SLOW PC", body: dot(C.red) }));

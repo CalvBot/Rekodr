@@ -23239,6 +23239,17 @@ TEST(test_pipe_own_account)
     char line[2048];
     pipe_state_line(line, sizeof line);
     T(!strncmp(line, "{\"type\":\"state\"", 15) && strstr(line, "\"accent\"") && !strstr(line, "\"exe\""));
+    // Games only with no game in front is told apart from starting and from the player's own pause
+    LONG off = g_keep.off;
+    for (i32 i = 0; i < 4; i++) {
+        bool waits = (i & 1) != 0, paused = (i & 2) != 0;
+        keep_set(KEEP_WAITING, waits);
+        keep_set(KEEP_PAUSED, paused);
+        pipe_state_line(line, sizeof line);
+        T(strstr(line, waits && !paused ? "\"waiting\":true," : "\"waiting\":false,"));
+    }
+    keep_set(KEEP_WAITING, (off & KEEP_WAITING) != 0);
+    keep_set(KEEP_PAUSED, (off & KEEP_PAUSED) != 0);
 }
 
 // Deleting a buffer's files (an old buffer's row, uninstall) and moving it take only what Rekodr made: the player's
