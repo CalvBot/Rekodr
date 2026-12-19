@@ -9,6 +9,7 @@
 #define wWinMain rekodr_main
 #include "rekodr.cpp"
 #undef wWinMain
+#include <initializer_list>
 #include <restartmanager.h>
 #pragma comment(lib, "rstrtmgr.lib")
 
