@@ -44,6 +44,7 @@ TEST(test_share_cancel)
     T(!r2_put_file(conf, "rekodr/k/clip.mp4", file, id, err, sizeof err) && !strcmp(err, "Cancelled"));
     T(net_count("PUT ") == 1 && net_count("DELETE rekodr/k/clip.mp4?uploadId=u1") == 1);
     T(net_count("POST rekodr/k/clip.mp4?uploadId=") == 0); // never completed
+    r2_job_end(id, false, "", err); // r2_put_file leaves that to its caller; a queued job takes a place in the list
 
     // To the bucket, cancelled as the file went up: it's deleted there, the copy here, and no link is kept
     R2Task t = {};
@@ -284,6 +285,7 @@ TEST(test_share_cancel)
         g_net.fail_status = 500;
         T(!r2_put_file(conf, "rekodr/m/clip.mp4", file, jid, err, sizeof err));
         T(net_count("DELETE rekodr/m/clip.mp4?uploadId=u1") == 1 && net_count("POST rekodr/m/clip.mp4?uploadId=") == 0);
+        r2_job_end(jid, false, "", err);
         g_net = {};
     }
     // The bucket's lifecycle rule: put over none or Cloudflare's default only, never over the player's own rules
