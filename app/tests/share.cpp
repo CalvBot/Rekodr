@@ -665,20 +665,25 @@ TEST(test_share_link_update)
 
     // An edited clip's link is marked until it has the clip as it is now: not when the upload fails, nor when the clip
     // was edited again meanwhile
+    static const char *const IN_BUCKET = // the bucket's listing after the upload has the clip
+        "<ListBucketResult><Contents><Key>rekodr/k/clip.mp4</Key><Size>1000</Size></Contents></ListBucketResult>";
     link();
     r2_clip_edited(9);
     T(!g_r2.shares[0].edited);
     r2_clip_edited(5);
     T(g_r2.shares[0].edited);
     g_net = {};
+    g_net.list = IN_BUCKET;
     r = update();
     T(r.state == R2_DONE && !g_r2.shares[0].edited);
     edited_again = true;
     g_net = {};
+    g_net.list = IN_BUCKET;
     r = update();
     T(r.state == R2_DONE && g_r2.shares[0].edited);
     edited_again = false;
     g_net = {};
+    g_net.list = IN_BUCKET;
     g_net.fail_on = "PUT";
     g_net.fail_status = 500;
     r = update();
@@ -691,6 +696,7 @@ TEST(test_share_link_update)
         R2Share &s = g_r2.shares[0];
         s.paused = 1, s.edited = true, s.bring = 2;
         g_net = {};
+        g_net.list = IN_BUCKET;
     };
     paused();
     r = update();
