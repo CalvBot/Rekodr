@@ -24735,6 +24735,7 @@ TEST(test_recorder_crash)
     recorder_stop();
     T(WaitForSingleObject(g_sup.process, 0) == WAIT_OBJECT_0);
     save_stop();
+    g_save_q.stop = g_share_q.stop = false; // the next test that saves starts the workers again
     g_sup = {};
     g_rec.detected = false;
     g_app.paths = saved_paths;
@@ -25033,6 +25034,7 @@ TEST(test_quit_asks_recorder)
     T(pump(120000, [] { return !after_save_busy(); }));
     recorder_stop();
     save_stop();
+    g_save_q.stop = g_share_q.stop = false; // the next test that saves starts the workers again
     Event e;
     while (event_take(&e)) {}
     g_sup = {};
