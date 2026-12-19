@@ -4886,7 +4886,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
         }
         if (idle && logo) r2_button_logo(words);
     } else {
-        kit_next_tip("Signs out and deletes Rekodr's key: links stop playing until you sign in again");
+        kit_next_tip("This PC stops sharing. Links keep playing: pause or delete them first to stop them");
         bool out = kit_button("Sign out##r2main", KIT_SECONDARY, ImVec2(w, 0));
         kit_outline_item();
         if (out) {

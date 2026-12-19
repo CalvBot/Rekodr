@@ -733,7 +733,7 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_USAGE: case R2_T_UNSTOP: r2_run_usage(t); break;
         case R2_T_SIGNOUT:
             r2_key_drop_at(t.conf.public_url, t.conf.secret);
-            r2_revoke(t.token, t.conf.access);
+            r2_revoke(t.token);
             break;
         case R2_T_PAUSE:
         case R2_T_RESUME: r2_run_move(t); break;
@@ -763,7 +763,7 @@ static DWORD WINAPI r2_thread(void *)
         if (!have) break;
         if (t.kind == R2_T_SIGNOUT) {
             r2_key_drop_at(t.conf.public_url, t.conf.secret);
-            r2_revoke(t.token, t.conf.access);
+            r2_revoke(t.token);
         }
         SecureZeroMemory(&t, sizeof t);
     }

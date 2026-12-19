@@ -14864,7 +14864,7 @@ TEST(test_r2_mark_sign_out)
     Paths keep = g_app.paths;
     swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-signout-%lu", temp, GetCurrentProcessId());
     CreateDirectoryW(g_app.paths.config_dir.s, 0);
-    // The sign-in's refresh token is read from a test home's own Credential Manager entry, which is empty
+    // The sign-in's refresh token is kept in a test home's own Credential Manager entry, as the upload key is
     bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", keep_home, MAX_PATH) != 0;
     swprintf(home, MAX_PATH, L"%ls\\home", g_app.paths.config_dir.s);
     SetEnvironmentVariableW(L"REKODR_HOME", home);
@@ -14894,65 +14894,59 @@ TEST(test_r2_mark_sign_out)
     T(r2_mark_bucket(t.conf) && net_count("PUT rekodr/.made-by-rekodr?") == 1 && !r2_made_here("acct", "bucket"));
     g_net = {};
 
-    // Sign out (the sign-out command, Options' Sign out) with no refresh token: the access token deletes the key
-    {
+    // Sign out (the sign-out command, Options' Sign out): the sign-in is revoked and the PC's upload key dropped at the
+    // Worker, whose own usage token stays, as the links go on playing. Quitting runs it: the R2 thread does the
+    // sign-outs still queued as it ends. It runs here on a thread that is stopping already, so it ends while the fakes
+    // answer.
+    T(!g_r2.thread);
+    if (!g_r2.thread) {
         Config &c = g_app.config;
         char keep_acct[sizeof c.r2_account], keep_key[sizeof c.r2_access_key], keep_url[sizeof c.r2_public_url];
         str_set(keep_acct, c.r2_account);
         str_set(keep_key, c.r2_access_key);
         str_set(keep_url, c.r2_public_url);
-        // No links' worker starts: the revoke the sign-out queues runs below, on this thread, while the fakes answer
-        // (a worker outliving the test would send a later request to Cloudflare itself)
-        HANDLE had_worker = g_r2.thread;
-        if (!had_worker) g_r2.thread = (HANDLE)(intptr_t)-2;
-        i32 keep_tasks = g_r2.task_count;
         Path keep_settings = g_app.paths.settings;
         g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.ini");
-        str_set(c.r2_account, "acct");
-        str_set(c.r2_access_key, "key");
-        str_set(c.r2_public_url, "https://clips.example");
-        g_rmf = {};
-        r2_sign_out();
-        if (had_worker) {
-            for (i32 i = 0; i < 500 && !rm_calls("DELETE /user/tokens/key"); i++) Sleep(10);
-        } else {
-            for (i32 i = keep_tasks; i < g_r2.task_count; i++)
-                if (g_r2.tasks[i].kind == R2_T_SIGNOUT) r2_revoke(g_r2.tasks[i].token, g_r2.tasks[i].conf.access);
-            SecureZeroMemory(g_r2.tasks + keep_tasks, (g_r2.task_count - keep_tasks) * sizeof g_r2.tasks[0]);
-            g_r2.task_count = keep_tasks;
-        }
-        T(rm_calls("DELETE /user/tokens/key") == 1 && !c.r2_account[0] && !c.r2_access_key[0] && !c.r2_public_url[0]);
-        // Signed out already: nothing to delete, nothing queued
-        g_rmf = {};
-        g_r2.access_until_us = 0;
-        r2_sign_out();
-        Sleep(50);
-        T(g_rmf.calls == 0 && g_r2.task_count == 0);
-        str_set(g_r2.access, "bearer");
-        g_r2.access_until_us = now_us() + 3600ll * 1000000;
-        // A sign-out still queued at quit: the R2 thread revokes it as it ends, with short timeouts. It runs here on a
-        // thread that is stopping already, so it ends while the fakes answer.
-        if (!had_worker) {
-            g_rmf = {};
-            static R2Task q;
-            q = {};
-            q.kind = R2_T_SIGNOUT;
-            str_set(q.conf.access, "key");
-            g_r2.tasks[g_r2.task_count++] = q;
-            InterlockedExchange(&g_r2.stop, 1);
-            HANDLE t = CreateThread(0, 0, r2_thread, 0, 0, 0);
-            bool ended = t && WaitForSingleObject(t, 10000) == WAIT_OBJECT_0;
-            if (t) CloseHandle(t);
-            InterlockedExchange(&g_r2.stop, 0);
-            T(ended && rm_calls("DELETE /user/tokens/key") == 1 && !g_r2_quick);
-            SecureZeroMemory(g_r2.tasks + keep_tasks, (g_r2.task_count - keep_tasks) * sizeof g_r2.tasks[0]);
-            g_r2.task_count = keep_tasks;
+        i8 keep_signed = g_r2.signed_in, keep_has = g_r2.has_key;
+        char sent[64][200];
+        auto sign_out = [&](const char *refresh, const char *key) {
+            str_set(c.r2_account, "acct");
+            str_set(c.r2_access_key, "key");
+            str_set(c.r2_public_url, "https://clips.example");
+            r2_token_store(refresh);
+            r2_key_store(key);
             str_set(g_r2.access, "bearer");
             g_r2.access_until_us = now_us() + 3600ll * 1000000;
-        }
-        if (!had_worker) g_r2.thread = 0;
+            g_rmf = {};
+            g_r2.thread = (HANDLE)(intptr_t)-2; // no links' worker starts
+            r2_sign_out();
+            g_r2.thread = 0;
+            InterlockedExchange(&g_r2.stop, 1);
+            HANDLE h = CreateThread(0, 0, r2_thread, 0, 0, 0);
+            bool ended = h && WaitForSingleObject(h, 10000) == WAIT_OBJECT_0;
+            if (h) CloseHandle(h);
+            InterlockedExchange(&g_r2.stop, 0);
+            SecureZeroMemory(g_r2.tasks, sizeof g_r2.tasks);
+            g_r2.task_count = 0;
+            memcpy(sent, g_rmf.log, sizeof sent);
+            T(ended && !g_r2_quick && !c.r2_account[0] && !c.r2_access_key[0] && !c.r2_public_url[0]);
+            T(!r2_has_key() && !r2_signed_in());
+            for (i32 i = 0; i < g_rmf.calls; i++) T(!strstr(sent[i], "/user/tokens"));
+        };
+        char upload[65];
+        memset(upload, 'a', 64);
+        upload[64] = 0;
+        sign_out("refresh", upload);
+        T(rm_calls("DELETE clips.example/_keys/me") == 1 && g_rmf.calls == 2);
+        T(strstr(sent[1], "POST ") == sent[1] && strstr(sent[1], "/oauth2/revoke"));
+        sign_out("", upload); // a PC that joined has no sign-in kept
+        T(rm_calls("DELETE clips.example/_keys/me") == 1 && g_rmf.calls == 1);
+        sign_out("", ""); // signed out already
+        T(g_rmf.calls == 0);
         DeleteFileW(g_app.paths.settings.s);
         g_app.paths.settings = keep_settings;
+        g_r2.signed_in = keep_signed;
+        g_r2.has_key = keep_has;
         str_set(c.r2_account, keep_acct);
         str_set(c.r2_access_key, keep_key);
         str_set(c.r2_public_url, keep_url);

@@ -1513,7 +1513,7 @@ static void install_delete_parts(const InstallItem *items, i32 n, const bool kee
 //     the first-run state), the app list (custom_games.txt), Plugins, the bucket and Worker notes
 //   - the cache (cache.cpp), the reports and game notes in the local folder (SETTINGS_CACHES), and the temp copies
 //   - the saved sign-ins: Cloudflare's is revoked first and the PC's upload key dropped at the clip pages' Worker,
-//     then they, the bucket's token and the service key leave Credential Manager
+//     then they and the service key leave Credential Manager
 //   - for uninstall, the Stream Deck plugin
 // Never the library's files, the buffer wherever it is, its layers, the save folder or the backup folder.
 
@@ -1548,14 +1548,14 @@ static i32 settings_items(const Paths &paths, const Config &c, Path *out, i32 ca
     return n;
 }
 
-// The saved sign-ins: the PC's upload key is dropped at the clip pages' Worker, Cloudflare's sign-in is revoked (the
-// bucket's token Rekodr made, then the sign-in) and deleted with the bucket's token, and the service key is deleted.
+// The saved sign-ins: the PC's upload key is dropped at the clip pages' Worker, Cloudflare's sign-in is revoked
+// and deleted, and the service key is deleted. The Worker keeps its usage token, as after r2_forget.
 static void settings_sign_out(const Config &c)
 {
     r2_key_drop(c.r2_public_url);
     static char refresh[2048];
     if (r2_token_get(refresh, sizeof refresh)) {
-        r2_revoke(refresh, c.r2_access_key);
+        r2_revoke(refresh);
         log_line("settings: signed out of Cloudflare");
     }
     SecureZeroMemory(refresh, sizeof refresh);

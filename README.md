@@ -75,7 +75,7 @@ keys use the same commands.
 | `streamdeck-install` | Installs the Stream Deck keys. |
 | `gsi-dump` | For ten minutes, keeps the game data that auto markers read, in `gsi-dump.txt`. |
 | `dev [off]` | Turns the development log on or off. |
-| `sign-out` | Signs out of Cloudflare and deletes the upload key Rekodr made there. |
+| `sign-out` | Signs out of Cloudflare and deletes the upload key Rekodr made there. Links keep playing. |
 | `quit` | Quits Rekodr. |
 
 Other programs on the same PC can send these commands over the named pipe `\\.\pipe\rekodr` and get Rekodr's

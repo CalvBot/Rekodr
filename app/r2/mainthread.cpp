@@ -1131,9 +1131,9 @@ static void r2_wjob_sign_in()
     r2_sign_in(false, jobs);
 }
 
-// Forgets the setup: the settings it made, the tokens, this PC's upload key and the usage read. A sign-in is revoked
-// at Cloudflare, with the token Rekodr made (with the refresh token, or the access token while it lasts), and the
-// PC's upload key is dropped at the Worker.
+// Forgets the setup: the settings it made, the sign-in, this PC's upload key and the usage read. The sign-in is
+// revoked at Cloudflare, and the PC's upload key is dropped at the Worker. The links go on playing, so the Worker keeps
+// its usage token (CF_READ): with it, it still stops them at a charge or the month's reads.
 static void r2_forget()
 {
     r2_sign_in_cancel();
@@ -1142,10 +1142,8 @@ static void r2_forget()
     t = {};
     bool refresh = r2_token_get(t.token, sizeof t.token);
     bool key = r2_key_get(t.conf.secret, sizeof t.conf.secret);
-    if (refresh || key || (c.r2_access_key[0] && now_us() < g_r2.access_until_us)) {
+    if (refresh || key) {
         t.kind = R2_T_SIGNOUT;
-        str_set(t.conf.account, c.r2_account);
-        str_set(t.conf.access, c.r2_access_key);
         str_set(t.conf.public_url, c.r2_public_url);
         if (!r2_queue(t)) log_line("r2: too many tasks waiting; the sign-in wasn't revoked");
     }

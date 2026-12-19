@@ -982,22 +982,10 @@ static struct { i32 frame; i64 last_us; bool focused; } g_r2_off_watch; // the l
 static void r2_off_poll(i64 now);
 static void r2_warm_poll(i64 now, bool resume);
 
-// Revokes a sign-in: the bucket's token Rekodr made (`token_id`), then the refresh token.
-static void r2_revoke(const char *refresh, const char *token_id)
+// Revokes a sign-in at Cloudflare, by its refresh token.
+static void r2_revoke(const char *refresh)
 {
-    char bearer[2048] = "";
-    static R2OAuth o;
-    if (g_r2.access[0] && now_us() < g_r2.access_until_us) str_set(bearer, g_r2.access);
-    else if (refresh[0] && r2_oauth_refresh(refresh, &o)) {
-        str_set(bearer, o.access);
-        refresh = o.refresh[0] ? o.refresh : refresh;
-    }
-    char path[128], resp[4096];
-    if (bearer[0] && token_id[0]) {
-        snprintf(path, sizeof path, "/user/tokens/%s", token_id);
-        u32 s = r2_cf("DELETE", path, bearer, 0, resp, sizeof resp);
-        if (!r2_ok(s)) log_line("r2: couldn't delete the bucket's token (%u)", s);
-    }
+    char resp[4096];
     if (refresh[0]) {
         static char form[2048], enc[1536];
         r2_uri_encode(refresh, enc, sizeof enc);
@@ -1007,8 +995,6 @@ static void r2_revoke(const char *refresh, const char *token_id)
         SecureZeroMemory(form, sizeof form);
         SecureZeroMemory(enc, sizeof enc);
     }
-    SecureZeroMemory(bearer, sizeof bearer);
-    SecureZeroMemory(&o, sizeof o);
     SecureZeroMemory(g_r2.access, sizeof g_r2.access);
     g_r2.access_until_us = 0;
 }
@@ -1149,7 +1135,7 @@ static void r2_run_setup(const R2Task &t, const char *bearer)
         ReleaseSRWLockExclusive(&g_r2.lock);
     } else if (refused) {
         char refresh[1024];
-        if (r2_token_get(refresh, sizeof refresh)) r2_revoke(refresh, "");
+        if (r2_token_get(refresh, sizeof refresh)) r2_revoke(refresh);
         r2_token_store("");
         SecureZeroMemory(refresh, sizeof refresh);
     }

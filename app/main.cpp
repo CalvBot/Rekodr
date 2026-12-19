@@ -583,7 +583,7 @@ static const Command COMMANDS[] = {
          ui_wake();
      }},
     {"show", false, [](const char *, char *arg) { show_page(arg); }},
-    // as Options' Sign out: the key at Cloudflare deleted, the account forgotten
+    // as Options' Sign out: the PC's upload key deleted, the account forgotten
     {"sign-out", false, [](const char *, char *) { r2_sign_out(); }},
     {"gsi-dump", false, [](const char *, char *) { recorder_run("gsi-dump"); }},
     // as Options' Install keys, with what it found in the log
