@@ -24,7 +24,7 @@ Sharing keeps its own limits under Cloudflare's free tier, and stops if Cloudfla
 One Share button everywhere, its progress on the clip's own bar, and the page plays as soon as it's up
 Share raw file, off until you turn it on: a clip or session as it is, straight from your PC to another player, with a PIN
 Open with another editor: it gets the original file, unrendered, and your edit too where the editor can import it
-Export an edit as FCP7 XML (Premiere) or OTIO (Resolve), with its sound tracks and markers
+Export an edit to Premiere or Resolve, as OTIO or as the older Final Cut XML (FCP7)
 Saved clips carry their markers in a form Premiere reads
 Ctrl+Z in the Library brings back what you just deleted, with its name, notes and folders
 Rekodr opens where you left it, on the same monitor

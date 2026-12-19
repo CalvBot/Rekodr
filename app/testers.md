@@ -17,6 +17,6 @@
    and Stop ends the link.
 5. Delete a clip in the Library, then press Ctrl+Z. It comes back with its name, notes and folders.
 6. Move the window to another monitor, maximise it and quit. Rekodr opens there again, maximised.
-7. In the editor's Edit tab, open the Export drop-down and export an edit as OTIO and as FCP7 XML. Open the OTIO in
-   DaVinci Resolve and the XML in Premiere. The video, every sound track and the markers come in.
+7. In the editor's Edit tab, open the Export drop-down and export an edit as OTIO and as Final Cut XML, older. Import
+   both in Premiere or DaVinci Resolve. The video and every sound track come in, and what each row's tooltip says.
 8. Put the PC to sleep with Rekodr's window open, then wake it. The window still responds, and a clip saves.

@@ -202,9 +202,9 @@ static bool editor_exe(Path *out)
     return path_is_file(out->s);
 }
 
-// The editors Export's formats are for (ed_export_tile), each drawn as its exe's icon once it's found where it
-// installs, else as a short name (R, Pr). Looked for once, the first time the menu opens.
-enum ExportEditor { EXPORT_FOR_RESOLVE, EXPORT_FOR_PREMIERE, EXPORT_EDITORS };
+// The editors that import Export's formats (ed_export_tile), each drawn as its exe's icon once it's found where it
+// installs, else as a short name (Pr, R). Looked for once, the first time the menu opens.
+enum ExportEditor { EXPORT_FOR_PREMIERE, EXPORT_FOR_RESOLVE, EXPORT_EDITORS };
 
 static void export_editor_draw(ImDrawList *dl, i32 which, ImVec2 at, f32 size)
 {

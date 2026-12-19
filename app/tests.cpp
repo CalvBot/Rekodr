@@ -18547,7 +18547,7 @@ TEST(test_export_marks)
                                     "</marker>");
     T(item1 && item2 && raid && item1 < raid && raid < item2 && strstr(text, "<marker>") > item1);
     T(strstr(text, "<name>Shot</name><comment></comment><in>540</in><out>-1</out><color><red>240</red><green>67</green>"
-                   "<blue>79</blue><alpha>255</alpha></color>"));
+                   "<blue>79</blue><alpha>255</alpha></color><pproColor>4283384816</pproColor>"));
     T(strstr(text, "<in>960</in><out>-1</out><color><red>63</red>"));
     // The three items linked; the eased zoom has handles, the volume straight from 6 s then eased from 12 s
     T(strstr(text, "<linkclipref>clipitem-1</linkclipref><mediatype>video</mediatype>") &&

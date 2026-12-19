@@ -3085,7 +3085,8 @@ static void xs_motion(f64 z, f64 x, f64 y, f64 *cx, f64 *cy)
 // Transitions are transitionitems on each track: a crossfade a Cross Dissolve (Cross Fade on the sound) centred on
 // its cut; a fade dissolves to or from black (end-black, start-black). The zoom is Basic Motion's scale and center,
 // a volume Audio Levels' level; eased keys are FCPCurve with flat handles (xml_interp). Markers are on the video
-// clips, with Apple's <color>, all but those the MP4's XMP carries, which Premiere shows on the clip already.
+// clips, with Apple's <color> and Premiere's <pproColor>, all but those the MP4's XMP carries, which Premiere shows on
+// the clip already.
 // A Simple edit's trim is also the sequence's In and Out.
 // The sound is laid out as Resolve writes it, the one form both Resolve and Premiere bring in online: the file has one
 // <audio> with every stream's channels and a <timecode> (without it Resolve finds no file for the sound), each sound
@@ -3216,8 +3217,9 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
             fprintf(f, "</name><comment></comment><in>%lld</in><out>%lld</out>", a, mk.len > 0 ? z : -1);
             if (mk.colour) {
                 u32 rgb = MARKER_COLOURS[mk.colour].rgb;
-                fprintf(f, "<color><red>%u</red><green>%u</green><blue>%u</blue><alpha>255</alpha></color>",
-                        (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+                fprintf(f, "<color><red>%u</red><green>%u</green><blue>%u</blue><alpha>255</alpha></color>"
+                        "<pproColor>%u</pproColor>",
+                        (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, ppro_colour(rgb));
             }
             fputs("</marker>\n", f);
         }
@@ -3450,9 +3452,8 @@ static bool ed_export_otio(Path *out)
     return edit_export_otio(ed.item, ed.path, ed.edit, ed_duration(), out);
 }
 
-// The formats Export writes, each recommended for the editors whose import of it was tried and works: OTIO for
-// DaVinci Resolve (every sound track named, in mono or stereo, and markers in their colours), the FCP 7 XML for
-// Premiere Pro (which maps OTIO's every sound track to one stream).
+// The formats Export writes. Premiere Pro and DaVinci Resolve import both: OTIO has the sound tracks' names and every
+// marker, the FCP 7 XML the zoom and the volume.
 enum ExportFormat { EXPORT_OTIO, EXPORT_FCP7, EXPORT_FORMATS };
 
 // Export: writes the edit as `fmt` into the video's Projects folder and shows it selected in Explorer. False with the
@@ -3481,8 +3482,8 @@ static void ed_export_show(ExportFormat fmt)
     Path file;
     const char *name;
     if (!ed_export_out(fmt, &file, &name)) return;
-    snprintf(ed.result, sizeof ed.result, "Saved %s. Import it in %s.", name,
-             fmt == EXPORT_OTIO ? "DaVinci Resolve: File > Import > Timeline" : "Premiere Pro: File > Import");
+    snprintf(ed.result, sizeof ed.result,
+             "Saved %s. Premiere Pro: File > Import. DaVinci Resolve: File > Import > Timeline.", name);
     ed.result_error = false;
 }
 
@@ -3662,7 +3663,7 @@ static void ed_simple_panel(f32 w)
 static bool g_ed_show_open_in; // "show open-in": the Edit tab scrolled to OPEN IN
 
 // Export's square, the size of an editor's: a page icon over "Export". A click opens its formats under it, each row
-// with the icons of the editors it's for and, under the mouse, what it carries (kit_tip, so the Tooltips switch
+// with the icons of the editors that import it and, under the mouse, what it carries (kit_tip, so the Tooltips switch
 // decides). A row writes that file (ed_export_show).
 static void ed_export_tile(f32 size)
 {
@@ -3690,14 +3691,13 @@ static void ed_export_tile(f32 size)
     struct Row {
         ExportFormat fmt;
         const char  *label, *tip;
-        i32          editor; // ExportEditor
     };
     static const Row rows[] = {
-        {EXPORT_OTIO, "OTIO", "For DaVinci Resolve: the cut, every sound track by name in mono or stereo, and the "
-                              "markers in their colours. No zoom or volume changes.", EXPORT_FOR_RESOLVE},
-        {EXPORT_FCP7, "FCP 7 XML", "For Premiere Pro: the cut, zoom and volume changes, and the markers. Premiere may "
-                                   "put sound tracks on the wrong channels for now: check them after the import.",
-         EXPORT_FOR_PREMIERE},
+        {EXPORT_OTIO, "OTIO", "The cut, the sound tracks by name and the markers in their colours. No zoom or volume "
+                              "changes. Premiere turns purple markers green and may play the same sound on every track."},
+        {EXPORT_FCP7, "Final Cut XML, older", "The cut, zoom and volume changes, and markers, maybe not in their "
+                                              "colours. Premiere may put sound tracks on the wrong channels. Resolve "
+                                              "may miss the markers saved in the clip: use OTIO for those."},
     };
     static_assert(COUNT(rows) == EXPORT_FORMATS, "a row for each format");
     kit_menu_under(a, ImVec2(a.x + size, a.y + size), "export_menu");
@@ -3709,8 +3709,11 @@ static void ed_export_tile(f32 size)
             bool pick = kit_menu_item(ICON_FILE, r.label, false, w);
             kit_tip(r.tip);
             ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
-            export_editor_draw(ImGui::GetWindowDrawList(), r.editor,
-                               ImVec2(floorf(r1.x - kit_px(8) - isz), floorf((r0.y + r1.y - isz) / 2)), isz);
+            for (i32 e = 0; e < EXPORT_EDITORS; e++)
+                export_editor_draw(ImGui::GetWindowDrawList(), e,
+                                   ImVec2(floorf(r1.x - kit_px(8) - (EXPORT_EDITORS - e) * isz -
+                                                 (EXPORT_EDITORS - 1 - e) * kit_px(4)),
+                                          floorf((r0.y + r1.y - isz) / 2)), isz);
             if (pick) ed_export_show(r.fmt);
         }
         ImGui::EndPopup();
