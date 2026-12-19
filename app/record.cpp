@@ -64,10 +64,20 @@ enum { SUP_STEP_DXGI = 1, SUP_STEP_ENCODER, SUP_STEP_CPU };
 // The build a recorder must be to be reattached to: the same exe.
 static void rec_build(char *out, i32 cap) { snprintf(out, cap, "%s %s %s", REKODR_VERSION, __DATE__, __TIME__); }
 
+// The recorder's pipe, one for each Windows session: every program on the PC sees the same pipe names, and two accounts
+// signed in at once each have a recorder.
+static void rec_pipe_name_in(DWORD session, wchar_t *out, i32 cap)
+{
+    if (u32 h = test_home_hash()) swprintf(out, cap, L"\\\\.\\pipe\\rekodr-record-%lu-%08x", session, h);
+    else swprintf(out, cap, L"\\\\.\\pipe\\rekodr-record-%lu", session);
+}
+
+// This session's
 static void rec_pipe_name(wchar_t *out, i32 cap)
 {
-    if (u32 h = test_home_hash()) swprintf(out, cap, L"\\\\.\\pipe\\rekodr-record-%08x", h);
-    else swprintf(out, cap, L"\\\\.\\pipe\\rekodr-record");
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    rec_pipe_name_in(session, out, cap);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

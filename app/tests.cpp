@@ -26383,12 +26383,21 @@ TEST(test_recorder_stop_while_starting)
     CloseHandle(g_sup.stop);
     if (g_sup.process) CloseHandle(g_sup.process);
 
+    // Another account's recorder, in a Windows session of its own, has another pipe, so this one's is free for it
+    wchar_t name[64], theirs[64], mine[64];
+    DWORD session = 0;
+    T(ProcessIdToSessionId(GetCurrentProcessId(), &session));
+    rec_pipe_name(name, COUNT(name));
+    rec_pipe_name_in(session, mine, COUNT(mine));
+    rec_pipe_name_in(session + 1, theirs, COUNT(theirs));
+    T(!wcscmp(name, mine) && wcscmp(name, theirs));
+    HANDLE account = CreateNamedPipeW(theirs, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                      PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, 0);
+    T(account != INVALID_HANDLE_VALUE);
     g_sup = {};
     g_sup.test_source = true;
     T(!sup_spawn());
     HANDLE left = g_sup.process;
-    wchar_t name[64];
-    rec_pipe_name(name, COUNT(name));
     u64 until = GetTickCount64() + 15000;
     while (!WaitNamedPipeW(name, 100) && GetTickCount64() < until) Sleep(50);
     Path self = {};
@@ -26399,6 +26408,7 @@ TEST(test_recorder_stop_while_starting)
     T(left && WaitForSingleObject(left, 0) == WAIT_OBJECT_0);
     T(rec_end_left(self)); // none left
     if (left) CloseHandle(left);
+    if (account != INVALID_HANDLE_VALUE) CloseHandle(account);
 
     // This process serves the pipe, as another install's recorder would: it gets nothing and lives on
     HANDLE other = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, 0);
