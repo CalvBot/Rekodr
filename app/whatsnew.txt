@@ -7,8 +7,8 @@ Lines above the first version line are not shown.
 A new first-run setup: your clip key, the drive for your footage and how you share, on a few plain pages
 Rekodr keeps recording on its own if its window closes or crashes, and a new Games only mode waits until a game is in front, then records the monitor you picked
 A new Timeline: instant scrubbing, Play straight from the buffer, exact In and Out, and waveforms for every track
-Solo or mute each sound track, and Mic Steady evens out how loud your voice is
-Mic Steady is on for mics you haven't set up yet: it's Keep my mic at a steady volume in the mic's Sound settings, under Options > Recording
+Solo or mute each sound track
+Mic Steady evens out how loud your voice is, and is on for mics you haven't set up yet: it's Keep my mic at a steady volume in the mic's Sound settings, under Options > Recording
 Mic Clean removes background noise with DeepFilterNet
 Choose what goes in a clip's main sound track
 New Rekodr sounds, or upload your own for each event

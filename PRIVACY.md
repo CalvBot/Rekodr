@@ -10,8 +10,6 @@ While recording is on, Rekodr records:
 - your microphone, until you turn it off, and your webcam, only if you turn it on;
 - which program is in front and which game you play, for the Timeline.
 
-While the monitor is off but the PC isn't locked there is no picture, but the sound, the microphone and the webcam are still recorded.
-
 This goes into the replay buffer, on your PC unless you pick a folder elsewhere. Its oldest footage is deleted once it reaches the limits in Options. A clip or session that is saved stays until you delete it.
 
 ## While recording is off
