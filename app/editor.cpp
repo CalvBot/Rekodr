@@ -3085,7 +3085,8 @@ static void xs_motion(f64 z, f64 x, f64 y, f64 *cx, f64 *cy)
 // Transitions are transitionitems on each track: a crossfade a Cross Dissolve (Cross Fade on the sound) centred on
 // its cut; a fade dissolves to or from black (end-black, start-black). The zoom is Basic Motion's scale and center,
 // a volume Audio Levels' level; eased keys are FCPCurve with flat handles (xml_interp). Markers are on the video
-// clips, with Apple's <color>, all but those the MP4's XMP carries, which Premiere shows on the clip already.
+// clips, with Apple's <color> and Premiere's <pproColor>, all but those the MP4's XMP carries, which Premiere shows on
+// the clip already.
 // A Simple edit's trim is also the sequence's In and Out.
 // The sound is laid out as Resolve writes it, the one form both Resolve and Premiere bring in online: the file has one
 // <audio> with every stream's channels and a <timecode> (without it Resolve finds no file for the sound), each sound
@@ -3216,8 +3217,9 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
             fprintf(f, "</name><comment></comment><in>%lld</in><out>%lld</out>", a, mk.len > 0 ? z : -1);
             if (mk.colour) {
                 u32 rgb = MARKER_COLOURS[mk.colour].rgb;
-                fprintf(f, "<color><red>%u</red><green>%u</green><blue>%u</blue><alpha>255</alpha></color>",
-                        (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+                fprintf(f, "<color><red>%u</red><green>%u</green><blue>%u</blue><alpha>255</alpha></color>"
+                        "<pproColor>%u</pproColor>",
+                        (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, ppro_colour(rgb));
             }
             fputs("</marker>\n", f);
         }

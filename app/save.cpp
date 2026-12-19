@@ -462,9 +462,12 @@ static void save_layers(const SaveWork *w, i64 from, i64 to, const Path &video)
     layer_set_free(&set);
 }
 
+// A colour (0xRRGGBB) as Premiere writes a marker's, its pproColor: 0xAABBGGRR as a number
+static u32 ppro_colour(u32 rgb) { return 0xff000000u | (rgb & 255) << 16 | (rgb & 0xff00) | (rgb >> 16 & 255); }
+
 // The same markers as XMP (an xpacket), which Premiere reads where it reads no MP4 chapters: one xmpDM marker each at
 // its millisecond (frameRate f1000), without the lead. A coloured one carries the colour as Premiere writes it: a
-// cue point parameter holding {"color":N}, N its pproColor (0xAABBGGRR as a number). False when it doesn't fit.
+// cue point parameter holding {"color":N}, N its pproColor (ppro_colour). False when it doesn't fit.
 static bool xmp_markers_text(const Chapter *ch, const i64 *at, const i32 *kept, i32 m, char *out, i32 cap)
 {
     i32 len = snprintf(out, cap,
@@ -489,12 +492,11 @@ static bool xmp_markers_text(const Chapter *ch, const i64 *at, const i32 *kept, 
         if (len < cap) len += snprintf(out + len, cap - len, "</xmpDM:name>");
         u8 colour = ch[kept[i]].colour;
         if (colour && colour < COUNT(MARKER_COLOURS) && len < cap) {
-            u32 rgb = MARKER_COLOURS[colour].rgb;
             len += snprintf(out + len, cap - len,
                             "<xmpDM:cuePointParams><rdf:Seq><rdf:li rdf:parseType=\"Resource\"><xmpDM:key>"
                             "keywordExtDVAv1_deca2d27-2be3-4c05-b564-7899e477f89b</xmpDM:key><xmpDM:value>"
                             "{&quot;color&quot;:%u}</xmpDM:value></rdf:li></rdf:Seq></xmpDM:cuePointParams>",
-                            0xff000000u | (rgb & 255) << 16 | (rgb & 0xff00) | (rgb >> 16 & 255));
+                            ppro_colour(MARKER_COLOURS[colour].rgb));
         }
         if (len < cap) len += snprintf(out + len, cap - len, "</rdf:li>");
     }
