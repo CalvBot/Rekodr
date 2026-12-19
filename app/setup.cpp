@@ -1,7 +1,6 @@
-// The first-run setup: a few short pages on a first start, over the library, while recording already runs on the
-// defaults. They show the clip key and ask about tooltips, the save folder, game detection and Share raw file, usage
-// stats and sharing. Each answer changes the setting at once; picking one of the last page's two cards marks it
-// finished.
+// The first-run setup: a few short pages on a first start, over the library. They show the clip key and ask about
+// tooltips, the save folder, game detection and Share raw file, usage stats and sharing. Each answer changes the
+// setting at once; picking one of the last page's two cards marks it finished, and recording starts then.
 // Options > General runs it again.
 
 enum { SETUP_BEG_RESOURCE = 10, SETUP_EXAMPLE_RESOURCE = 11 };
