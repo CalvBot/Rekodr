@@ -52,6 +52,8 @@ struct LibShared {
     LibNames           names;
     LibItem            items[LIB_MAX_ITEMS];        // the newest scan's published list
     i32                item_count;
+    i32                older[2];                    // the clips and sessions it read that aren't in it, and their bytes
+    u64                older_bytes;                 // in the save folder
     u32                items_gen;
     u32                scans;                       // scans started; the running one's number
     struct {
@@ -68,7 +70,18 @@ struct LibShared {
 };
 
 static LibShared g_lib;
-static LibItem   g_scan_items[LIB_MAX_ITEMS]; // the scan's own list (one scan runs at a time)
+static i32       g_lib_shown_max = LIB_MAX_ITEMS; // how many the Library lists; tests list fewer
+
+// The scan's own list (one scan runs at a time): every clip and session there is, also those the Library has no room
+// for, as each owns its clip file in Data, its place in the cache and its key.
+struct LibScanList {
+    LibItem *items;
+    i32      n, cap;
+    u64     *seen;   // the keys given out (lib_key_unique), `slots` of them, 0 = empty
+    i32      slots;
+    bool     missed; // memory ran out: some files aren't in it
+};
+static LibScanList g_scan;
 
 // The library's cache: probes, card pictures, strips and previews (c-<key>.*), session posters (posters\)
 static Path lib_cache_dir() { return cache_path(CACHE_THUMBS); }
@@ -292,9 +305,12 @@ static bool lib_probe(const Path &file, MediaInfo *m, char *tagged, i32 tagged_c
     return export_probe(file, &p, err, sizeof err) && lib_probe_info(p, m, tagged, tagged_cap);
 }
 
+// Newest first, then those the Library doesn't show
 static int lib_item_newer(const void *a, const void *b)
 {
-    i64 x = ((const LibItem *)a)->when_us, y = ((const LibItem *)b)->when_us;
+    const LibItem &p = *(const LibItem *)a, &q = *(const LibItem *)b;
+    if (p.older != q.older) return p.older ? 1 : -1;
+    i64 x = p.when_us, y = q.when_us;
     return x > y ? -1 : x < y ? 1 : 0;
 }
 
@@ -345,16 +361,16 @@ struct GameOverride {
     u64  key;
     char game[64];
 };
-static GameOverride g_game_overrides[LIB_MAX_ITEMS];
-static i32          g_game_override_count;
+static GameOverride *g_game_overrides;
+static i32           g_game_override_count, g_game_override_cap;
 
 // Display names, "name = " in the clips' and sessions' files, read as the games are.
 struct NameNote {
     u64  key;
     char text[128];
 };
-static NameNote g_names[LIB_MAX_ITEMS];
-static i32         g_name_count;
+static NameNote *g_names;
+static i32       g_name_count, g_name_cap;
 
 // The display name in an item's file. A session's is typed in its menu; a clip's shows until the clip is renamed.
 static void lib_set_display_name(LibItem *it)
@@ -1016,17 +1032,17 @@ static void lib_notes_scan(const Path &save_dir, LibItem *items, i32 n, LONG wri
             const char *v = want;
             clipfile_set(f, "media", &v, 1, base);
         }
-        if (c.game[0] && g_game_override_count < LIB_MAX_ITEMS) {
+        if (c.game[0] && buf_grow(g_game_overrides, g_game_override_cap, g_game_override_count + 1)) {
             GameOverride &o = g_game_overrides[g_game_override_count++];
             o.key = it.key;
             str_set(o.game, c.game);
         }
-        if (c.name[0] && g_name_count < LIB_MAX_ITEMS) {
+        if (c.name[0] && buf_grow(g_names, g_name_cap, g_name_count + 1)) {
             NameNote &o = g_names[g_name_count++];
             o.key = it.key;
             str_set(o.text, c.name);
         }
-        if (c.comment[0] || c.tags[0] || c.folder_count) {
+        if (!it.older && (c.comment[0] || c.tags[0] || c.folder_count)) { // the window's lists are the shown cards'
             LibNoteSnap &s = snaps[sn++];
             s.key = it.key;
             str_set(s.tags, c.tags);
@@ -1218,20 +1234,69 @@ static i64 lib_name_us(const char *tmpl, const char *name, i64 mtime_us);
 
 // A file's key is its size and time, so a renamed file keeps its comment, folders and pictures. A copy has the same
 // size and time, though, and would share all of that and a tick box with it: so each file whose key is already in
-// `seen` (a table of LIB_MAX_ITEMS * 2 keys, 0 = empty) gets its name mixed in until it isn't. Returns the key used.
-static u64 lib_key_unique(u64 *seen, u64 key, const char *name)
+// `seen` (a table of `slots` keys, 0 = empty, never full) gets its name mixed in until it isn't. Returns the key used.
+static u64 lib_key_unique(u64 *seen, i32 slots, u64 key, const char *name)
 {
-    enum { SLOTS = LIB_MAX_ITEMS * 2 };
     for (;;) {
         if (!key) key = 1;
-        u32 i = (u32)(key % SLOTS);
-        while (seen[i] && seen[i] != key) i = (i + 1) % SLOTS;
+        i32 i = (i32)(key % (u64)slots);
+        while (seen[i] && seen[i] != key) i = (i + 1) % slots;
         if (!seen[i]) {
             seen[i] = key;
             return key;
         }
         key = fnv64(name, strlen(name), key);
     }
+}
+
+// A new item at the end of the scan's list, with room in `seen` for its key. 0 when memory runs out.
+static LibItem *lib_scan_add(LibScanList *s)
+{
+    if (2 * (s->n + 1) > s->slots) {
+        i32 slots = s->slots ? 2 * s->slots : 2 * LIB_MAX_ITEMS;
+        u64 *seen = (u64 *)calloc(slots, sizeof *seen);
+        if (!seen) {
+            s->missed = true;
+            return 0;
+        }
+        for (i32 i = 0; i < s->slots; i++)
+            if (s->seen[i]) lib_key_unique(seen, slots, s->seen[i], "");
+        free(s->seen);
+        s->seen = seen;
+        s->slots = slots;
+    }
+    if (!buf_grow(s->items, s->cap, s->n + 1)) {
+        s->missed = true;
+        return 0;
+    }
+    LibItem *it = &s->items[s->n++];
+    *it = {};
+    return it;
+}
+
+// Marks the items past the newest `max`, clips, sessions and other apps' videos alike (LibItem.older). Returns how many
+// are left to show.
+static i32 lib_scan_split(LibItem *items, i32 n, i32 max)
+{
+    for (i32 i = 0; i < n; i++) items[i].older = false;
+    if (n <= max) return n;
+    i64 *when = (i64 *)malloc(n * sizeof *when);
+    if (!when) { // no order then: as they were listed
+        for (i32 i = max; i < n; i++) items[i].older = true;
+        return max;
+    }
+    for (i32 i = 0; i < n; i++) when[i] = items[i].when_us;
+    qsort(when, n, sizeof *when, [](const void *a, const void *b) {
+        i64 x = *(const i64 *)a, y = *(const i64 *)b;
+        return x > y ? -1 : x < y ? 1 : 0;
+    });
+    i64 last = when[max - 1];
+    i32 ties = 0; // of the last one's time, how many still fit
+    for (i32 i = max - 1; i >= 0 && when[i] == last; i--) ties++;
+    free(when);
+    for (i32 i = 0; i < n; i++)
+        items[i].older = items[i].when_us < last || (items[i].when_us == last && ties-- <= 0);
+    return max;
 }
 
 // Whether `dir` is `top` or inside it
@@ -1244,9 +1309,9 @@ static bool path_within(const wchar_t *dir, const wchar_t *top)
 
 // Another app's videos: those in each watched folder and in the folders right under it, other than Rekodr's own
 // (the save and buffer folders, which can sit in Videos with them) and another watched folder. Each is added to
-// `items` as a clip of the year of its time.
+// `list` as a clip of the year of its time.
 static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const Path *watch, i32 watch_count,
-                             const Path &cache, LibItem *items, i32 *n, u64 *seen, const LibNames &names)
+                             const Path &cache, LibScanList *list, const LibNames &names)
 {
     for (i32 i = 0; i < (i32)g_lib_dir_count; i++) g_lib_dirs[i].live = false;
     for (i32 w = 0; w < watch_count; w++) {
@@ -1286,9 +1351,8 @@ static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const
                 if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
                 wchar_t *dot = wcsrchr(f.cFileName, L'.');
                 if (!dot || (_wcsicmp(dot, L".mp4") && _wcsicmp(dot, L".mkv") && _wcsicmp(dot, L".mov"))) continue;
-                if (*n == LIB_MAX_ITEMS) break;
-                LibItem *it = &items[(*n)++];
-                *it = {};
+                LibItem *it = lib_scan_add(list);
+                if (!it) break;
                 wide_to_utf8(dot, it->ext, sizeof it->ext);
                 *dot = 0;
                 wide_to_utf8(f.cFileName, it->name, sizeof it->name);
@@ -1302,7 +1366,7 @@ static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const
                 FileTimeToSystemTime(&local, &st);
                 it->year = (i16)st.wYear;
                 it->when_us = lib_name_us(names.clips, it->name, it->mtime_us);
-                it->key = lib_key_unique(seen, lib_size_time_key(it->size, it->mtime_us), it->name);
+                it->key = lib_key_unique(list->seen, list->slots, lib_size_time_key(it->size, it->mtime_us), it->name);
                 char tagged[64];
                 it->probed = lib_cache_read(cache, it->key, &it->info, tagged, sizeof tagged);
                 str_set(it->info.game, it->probed ? tagged : ""); // its game once the notes are read (lib_scan)
@@ -1326,17 +1390,18 @@ static bool lib_dir_answered(const Path &dir)
 
 // Once a run, after a scan that saw every folder: the cache's files of keys no card has go (a clip deleted outside
 // the app, or before its pictures were dropped with it). A card's keys: its own, and its original's and playable
-// copy's (the previews'). Not when the list is empty or full, as it may be missing files that are there. The probe
+// copy's (the previews'). Not when the list is empty or `missed` some, as files that are there aren't in it. The probe
 // and preview of a video the editor opened from outside the library go too; they are made again when it's opened.
-static void lib_cache_sweep_once(const LibItem *items, i32 n, const Path &cache, const Path &save_dir,
+static void lib_cache_sweep_once(const LibItem *items, i32 n, bool missed, const Path &cache, const Path &save_dir,
                                  const Path *watch, i32 watch_count, u64 since)
 {
     static bool swept;
-    if (swept || n == 0 || n == LIB_MAX_ITEMS || !lib_dir_answered(save_dir)) return;
+    if (swept || n == 0 || missed || !lib_dir_answered(save_dir)) return;
     for (i32 w = 0; w < watch_count; w++)
         if (!lib_dir_answered(watch[w])) return;
     swept = true;
-    static u64 keep[LIB_MAX_ITEMS * 3];
+    u64 *keep = (u64 *)malloc((size_t)n * 3 * sizeof *keep);
+    if (!keep) return;
     i32 kn = 0;
     for (i32 i = 0; i < n; i++) {
         const LibItem &it = items[i];
@@ -1346,18 +1411,20 @@ static void lib_cache_sweep_once(const LibItem *items, i32 n, const Path &cache,
     }
     qsort(keep, kn, sizeof keep[0], lib_u64_cmp);
     i32 gone = lib_cache_sweep(cache, keep, kn, since);
+    free(keep);
     if (gone) log_line("library: %d cached files of clips no longer here went", gone);
 }
 
 static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &names,
                      const Path &buffer_dir, const Path *watch, i32 watch_count)
 {
-    LibItem *items = g_scan_items;
-    i32 n = 0, by_hand = 0;
+    LibScanList &list = g_scan;
+    list.n = 0;
+    list.missed = false;
+    if (list.seen) memset(list.seen, 0, list.slots * sizeof *list.seen);
+    i32 by_hand = 0;
     FILETIME scan_start;
     GetSystemTimeAsFileTime(&scan_start);
-    static u64 seen[LIB_MAX_ITEMS * 2];
-    memset(seen, 0, sizeof seen);
     LONG writes = InterlockedCompareExchange(&g_lib_note_writes, 0, 0);
     if (update_edits_kept(save_data_dir(save_dir))) edit_files_migrate(save_data_dir(save_dir));
     // The year folders of Clips, then of Sessions
@@ -1387,9 +1454,8 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
                     bool rendered = kind == 0 && GetFileAttributesExW(path_join(source, f.cFileName).s,
                                                                       GetFileExInfoStandard, &orig);
                     if (kind == 2 && path_exists(path_join(clips, f.cFileName).s)) continue;
-                    if (n == LIB_MAX_ITEMS) break;
-                    LibItem *it = &items[n++];
-                    *it = {};
+                    LibItem *it = lib_scan_add(&list);
+                    if (!it) break;
                     wide_to_utf8(dot, it->ext, sizeof it->ext);
                     *dot = 0;
                     wide_to_utf8(f.cFileName, it->name, sizeof it->name);
@@ -1405,7 +1471,8 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
                     }
                     it->when_us = lib_name_us(it->kind == LIB_SESSIONS ? names.sessions : names.clips, it->name,
                                               it->mtime_us);
-                    it->key = lib_key_unique(seen, lib_size_time_key(it->size, it->mtime_us), it->name);
+                    it->key = lib_key_unique(list.seen, list.slots, lib_size_time_key(it->size, it->mtime_us),
+                                             it->name);
                     char tagged[64];
                     it->probed = lib_cache_read(cache, it->key, &it->info, tagged, sizeof tagged);
                     str_set(it->info.game, it->probed ? tagged : ""); // its game once the notes are read
@@ -1415,7 +1482,15 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
         } while (FindNextFileW(years, &fd));
         FindClose(years);
     }
-    lib_scan_watched(save_dir, buffer_dir, watch, watch_count, cache, items, &n, seen, names);
+    lib_scan_watched(save_dir, buffer_dir, watch, watch_count, cache, &list, names);
+    LibItem *items = list.items;
+    i32 n = list.n, shown = lib_scan_split(items, n, g_lib_shown_max), older[2] = {};
+    u64 older_bytes = 0;
+    for (i32 i = 0; i < n; i++)
+        if (items[i].older) {
+            older[items[i].kind]++;
+            if (!items[i].dir) older_bytes += items[i].size + items[i].render_size;
+        }
     // The notes, then each card's game (its tag held in info.game till now) and display name
     lib_notes_scan(save_dir, items, n, writes);
     for (i32 i = 0; i < n; i++) {
@@ -1424,21 +1499,27 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
         by_hand += lib_set_game(&items[i], tagged, names);
         lib_set_display_name(&items[i]);
     }
-    qsort(items, n, sizeof items[0], lib_item_newer);
-    lib_publish(items, n);
-    lib_cache_sweep_once(items, n, cache, save_dir, watch, watch_count,
+    if (n) qsort(items, n, sizeof items[0], lib_item_newer);
+    AcquireSRWLockExclusive(&g_lib.lock);
+    bool told = !memcmp(g_lib.older, older, sizeof older);
+    memcpy(g_lib.older, older, sizeof older);
+    g_lib.older_bytes = older_bytes;
+    ReleaseSRWLockExclusive(&g_lib.lock);
+    if (!told) log_line("library: %d files; %d older clips and %d older sessions aren't shown", n, older[0], older[1]);
+    lib_publish(items, shown);
+    lib_cache_sweep_once(items, n, list.missed, cache, save_dir, watch, watch_count,
                          ((u64)scan_start.dwHighDateTime << 32) | scan_start.dwLowDateTime);
     if (by_hand) DEV_LOG("library: %d files have a game given by hand", by_hand);
 
     // Files not seen before: probe them, LIB_PROBERS at once, newest first, showing them as they come.
     LibProbeRun run = {};
     run.items = items;
-    run.n = n;
+    run.n = shown;
     run.save_dir = save_dir;
     run.cache = cache;
     run.names = &names;
     i32 todo = 0;
-    for (i32 i = 0; i < n; i++) todo += !items[i].probed;
+    for (i32 i = 0; i < shown; i++) todo += !items[i].probed;
     if (!todo) return;
     HANDLE threads[LIB_PROBERS];
     i32 started = 0;
@@ -1447,11 +1528,11 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
     if (!started) lib_prober(&run);
     while (started && WaitForMultipleObjects(started, threads, TRUE, 400) == WAIT_TIMEOUT) {
         AcquireSRWLockShared(&run.lock);
-        lib_publish(items, n);
+        lib_publish(items, shown);
         ReleaseSRWLockShared(&run.lock);
     }
     for (i32 i = 0; i < started; i++) CloseHandle(threads[i]);
-    lib_publish(items, n);
+    lib_publish(items, shown);
     log_line("library: %d files, %d probed", n, run.probed);
 }
 
@@ -2847,7 +2928,7 @@ static void lib_delete_job_free(LibDeleteJob *job)
 }
 
 // The cache's unused sweep (cache.cpp), once the library has been read and the games list is there: the art and
-// lookups of every game with clips or sessions are kept.
+// lookups of every game with clips or sessions shown are kept.
 static void lib_unused_sweep()
 {
     const Library &lib = g_app.library;
@@ -2879,7 +2960,8 @@ static void library_on_event(const Event &e)
         AcquireSRWLockShared(&g_lib.lock);
         lib.item_count = g_lib.item_count;
         memcpy(lib.items, g_lib.items, lib.item_count * sizeof lib.items[0]);
-        g_lib_folder_bytes = 0;
+        memcpy(lib.older, g_lib.older, sizeof lib.older);
+        g_lib_folder_bytes = g_lib.older_bytes;
         for (i32 i = 0; i < lib.item_count; i++)
             if (!lib.items[i].dir) g_lib_folder_bytes += lib.items[i].size + lib.items[i].render_size;
         bool running = g_lib.scan_running || g_lib.scan_queued;
@@ -8866,6 +8948,7 @@ static f32 lib_grid(f32 full_w, f32 fh)
 
     if (lib.shown_count == 0) {
         const char *msg = !lib.scanned ? "Looking for saved files..."
+                          : lib.view_count == 0 && lib.older[lib.view] ? "Only older ones, which aren't shown"
                           : lib.view_count == 0 ? (lib.view == LIB_CLIPS ? "No clips yet" : "No sessions yet")
                           : lib.range_count == 0 ? "Nothing in this time"
                           : g_app.config.side_folders && lib.folder[0] && !lib.search[0] ? "Nothing in this folder"
@@ -8917,6 +9000,13 @@ static f32 lib_grid(f32 full_w, f32 fh)
     return grid_h;
 }
 
+// How many of a view's items are past what the Library shows: ", 904 older aren't shown"; empty for none.
+static void lib_older_text(i32 older, char *out, i32 cap)
+{
+    if (older) snprintf(out, cap, ", %d older %s shown", older, older == 1 ? "isn't" : "aren't");
+    else out[0] = 0;
+}
+
 // Footer: how many, and the last message.
 static void lib_footer(ImVec2 g0, f32 grid_h, f32 full_w, f32 fh)
 {
@@ -8924,7 +9014,8 @@ static void lib_footer(ImVec2 g0, f32 grid_h, f32 full_w, f32 fh)
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(ImVec2(g0.x, g0.y + grid_h + kit_px(8)));
     ImVec2 f0 = ImGui::GetCursorScreenPos();
-    char count[120], span[48] = "";
+    char count[160], span[48] = "", older[48];
+    lib_older_text(lib.older[lib.view], older, sizeof older);
     if (lib.range == RANGE_CUSTOM) {
         char d0[16], d1[16];
         fmt_day_short(lib.range_from, d0, sizeof d0);
@@ -8932,12 +9023,12 @@ static void lib_footer(ImVec2 g0, f32 grid_h, f32 full_w, f32 fh)
         if (lib.range_from == lib.range_to) snprintf(span, sizeof span, " on %s", d0);
         else snprintf(span, sizeof span, " from %s to %s", d0, d1);
     }
-    snprintf(count, sizeof count, "%d %s%s%s", lib.shown_count,
+    snprintf(count, sizeof count, "%d %s%s%s%s", lib.shown_count,
              lib.view == LIB_CLIPS ? (lib.shown_count == 1 ? "clip" : "clips") : (lib.shown_count == 1 ? "session" : "sessions"),
-             span, lib.scanning ? ", looking for more" : "");
+             span, older, lib.scanning ? ", looking for more" : "");
     f32 ty = floorf(f0.y + (fh - ImGui::GetFontSize()) / 2);
     dl->AddText(ImVec2(f0.x, ty), col32(COL_DIM), count);
-    f32 msg_x = f0.x + kit_px(320), msg_end = f0.x + full_w;
+    f32 msg_x = f0.x + fmaxf(kit_px(320), ImGui::CalcTextSize(count).x + kit_px(24)), msg_end = f0.x + full_w;
     // At the right end, once the clips and sessions pass Options' size: an amber warning with how much they hold.
     // A click opens Options at that setting. Nothing is ever deleted for it.
     f32 warn_gb = g_app.config.folder_warn_gb;

@@ -393,14 +393,89 @@ TEST(test_card_clicks)
 // Copies of a file (same size and time) each get a key of their own; the first keeps the plain one.
 TEST(test_unique_keys)
 {
-    static u64 seen[LIB_MAX_ITEMS * 2];
-    memset(seen, 0, sizeof seen);
-    u64 a = lib_key_unique(seen, 42, "Clip");
-    u64 b = lib_key_unique(seen, 42, "Clip - Copy");
-    u64 c = lib_key_unique(seen, 42, "Clip"); // the same name again, in another folder
+    u64 seen[64] = {};
+    const i32 N = COUNT(seen);
+    u64 a = lib_key_unique(seen, N, 42, "Clip");
+    u64 b = lib_key_unique(seen, N, 42, "Clip - Copy");
+    u64 c = lib_key_unique(seen, N, 42, "Clip"); // the same name again, in another folder
     T(a == 42 && b != 42 && c != 42 && c != b);
-    T(lib_key_unique(seen, 7, "Other") == 7);
-    T(lib_key_unique(seen, 42 + LIB_MAX_ITEMS * 2, "Same slot") == 42 + LIB_MAX_ITEMS * 2);
+    T(lib_key_unique(seen, N, 7, "Other") == 7);
+    T(lib_key_unique(seen, N, 42 + N, "Same slot") == 42 + N);
+    // The scan's list and its keys grow with the files there are
+    LibScanList list = {};
+    bool ok = true;
+    for (i32 i = 0; i < LIB_MAX_ITEMS + 10 && ok; i++) {
+        LibItem *it = lib_scan_add(&list);
+        ok = it != 0;
+        if (it) it->key = lib_key_unique(list.seen, list.slots, 1000 + i, "x");
+    }
+    T(ok && !list.missed && list.n == LIB_MAX_ITEMS + 10 && list.slots >= 2 * list.n);
+    T(lib_key_unique(list.seen, list.slots, 1000, "y") != 1000); // known from before it grew
+    free(list.items);
+    free(list.seen);
+}
+
+// The Library lists the newest of everything by date: clips of any year, sessions and other apps' videos together. The
+// rest is counted, and keeps its clip file.
+TEST(test_library_newest)
+{
+    LibItem few[4] = {};
+    for (i32 i = 0; i < 4; i++) few[i].when_us = 5; // all of one time: no more than fit
+    T(lib_scan_split(few, 4, 3) == 3 && !few[0].older && !few[2].older && few[3].older);
+    T(lib_scan_split(few, 4, 4) == 4 && !few[3].older);
+
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {}, keep_save = g_app.config.save_dir, keep_dir = g_app.paths.config_dir;
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-newest-%lu", temp, GetCurrentProcessId());
+    Path save = path_join(root, L"save"), watch = path_join(root, L"other");
+    g_app.config.save_dir = save;
+    g_app.paths.config_dir = root;
+    auto put = [](const Path &dir, const wchar_t *name, i32 day) { // `day` of January 2026
+        SHCreateDirectoryExW(0, dir.s, 0);
+        Path p = path_join(dir, name);
+        T(write_whole_file(p.s, "x"));
+        SYSTEMTIME st = {2026, 1, 0, (WORD)day, 12};
+        FILETIME ft;
+        SystemTimeToFileTime(&st, &ft);
+        HANDLE h = CreateFileW(p.s, FILE_WRITE_ATTRIBUTES, 0, 0, OPEN_EXISTING, 0, 0);
+        T(h != INVALID_HANDLE_VALUE && SetFileTime(h, 0, 0, &ft));
+        CloseHandle(h);
+    };
+    put(save_clips_dir(save, 2024), L"old clip.mp4", 2);
+    put(save_clips_dir(save, 2026), L"new clip.mp4", 9);
+    put(save_sessions_dir(save, 2025), L"old session.mp4", 3);
+    put(save_sessions_dir(save, 2026), L"new session.mp4", 8);
+    put(watch, L"theirs.mkv", 7);
+    LibNames names;
+    str_set(names.clips, SAVE_NAME_DEFAULT);
+    str_set(names.sessions, SAVE_NAME_DEFAULT);
+    auto scan = [&] { lib_scan(save, path_join(root, L"cache"), names, path_join(root, L"buffer"), &watch, 1); };
+    scan();
+    T(g_lib.item_count == 5 && !g_lib.older[0] && !g_lib.older[1] && !g_lib.older_bytes);
+    g_lib_shown_max = 3;
+    scan();
+    T(g_lib.item_count == 3 && !strcmp(g_lib.items[0].name, "new clip") &&
+      !strcmp(g_lib.items[1].name, "new session") && !strcmp(g_lib.items[2].name, "theirs"));
+    T(g_lib.older[0] == 1 && g_lib.older[1] == 1 && g_lib.older_bytes == 2);
+    T(g_lib_owned_count == 4 && path_exists(path_join(save_data_dir(save), L"old clip.rkdr").s)); // not a stray
+    char text[48];
+    lib_older_text(0, text, sizeof text);
+    T(!text[0]);
+    lib_older_text(1, text, sizeof text);
+    T(!strcmp(text, ", 1 older isn't shown"));
+    lib_older_text(904, text, sizeof text);
+    T(!strcmp(text, ", 904 older aren't shown"));
+    g_lib_shown_max = LIB_MAX_ITEMS;
+    g_lib.item_count = 0;
+    memset(g_lib.older, 0, sizeof g_lib.older);
+    g_lib.older_bytes = 0;
+    lib_note_snaps_free(g_lib_notes.list, g_lib_notes.count);
+    g_lib_notes = {};
+    g_game_override_count = g_name_count = 0;
+    g_app.config.save_dir = keep_save;
+    g_app.paths.config_dir = keep_dir;
+    install_delete_now(root.s);
 }
 
 // The player's sound menu: the tracks a file's Mix holds ticked plays its Mix, any other choice plays the ticked
@@ -16669,7 +16744,8 @@ TEST(test_lib_names)
     }
     Library &lib = g_app.library;
     i32 count = g_name_count;
-    NameNote note = g_names[0];
+    T(buf_grow(g_names, g_name_cap, 1));
+    NameNote note = count ? g_names[0] : NameNote{};
     g_names[0] = {0x1234, "Grand final"};
     g_name_count = 1;
     LibItem clip = {}, session = {};

@@ -1056,6 +1056,8 @@ struct Player {
 };
 
 enum LibView : u8 { LIB_CLIPS, LIB_SESSIONS };
+// LIB_MAX_ITEMS: the clips and sessions the Library shows, the newest (lib_scan). The window's thread copies the list
+// at each scan and looks through it for each saved row of the Timeline, so it has a limit.
 enum { LIB_MAX_ITEMS = 4096, LIB_MAX_GAMES = 128, LIB_THUMBS = 160, LIB_MAX_FOLDERS = 64, LIB_MAX_FAVOURITES = 64 };
 
 struct LibItem {
@@ -1075,6 +1077,7 @@ struct LibItem {
                            // then only the year of its time)
     bool      own_name;    // its clip file goes by its path, as a watched clip's does: another card of the same name
                            // has Data\<name>.rkdr (lib_name_clashes)
+    bool      older;       // past the newest LIB_MAX_ITEMS: read by the scan, not shown (lib_scan_split)
     MediaInfo info;
     char      display_name[128]; // typed by hand (names.txt); shown in place of its file name
 };
@@ -1131,6 +1134,7 @@ struct Library {
     bool     cal_picking;          // the range's start is picked; the next click is its end
     LibItem  items[LIB_MAX_ITEMS]; // both views, newest first (handed over by the scan worker)
     i32      item_count;
+    i32      older[2];             // the clips (0) and sessions (1) that aren't in items, as LIB_MAX_ITEMS are newer
     bool     scanned;              // a scan has finished at least once
     bool     scanning;
     i32      shown[LIB_MAX_ITEMS]; // this view's items that match the chip and the search
