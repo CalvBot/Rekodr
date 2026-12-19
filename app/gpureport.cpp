@@ -3,8 +3,8 @@
 // in one log line: each GPU with its driver and monitors (sysinfo_gpus), the GPU the recorded monitor is on, the
 // encoder used and why (as set, or picked), whether one gave way and why, the capture method, the frame rate made
 // against the one set and the frames dropped over its first minute of play, and whether the first save after it
-// opens and holds video. Nothing of the screen. Sent only with crash and problem reports on (Config.send_crashes),
-// as a "gpu" report (report_send); logged either way.
+// opens and holds video. Nothing of the screen. Sent as a "gpu" report (report_send) while gpu_report_allowed; logged
+// either way.
 
 static const u64 GPU_REPORT_WAIT_MS = 60000;  // the first minute after recording started
 static const u64 GPU_REPORT_LATEST_MS = 300000; // sent then without a save, if none came
@@ -143,6 +143,9 @@ static void gpu_report_text(char *json, i32 json_cap, char *line, i32 line_cap)
              g_gpur.capture, fps, target, g_gpur.drops, g_gpur.wall_ms / 1000, save);
 }
 
+// Whether the player allows it: "Send crash reports" on, and "Look up games online", which holds every report off
+static bool gpu_report_allowed(const Config &c) { return c.send_crashes && c.game_lookup; }
+
 // Each second (telemetry_tick): armed by a two-GPU PC too once its GPUs are known; sent a minute in, once the first
 // save is looked at, or after GPU_REPORT_LATEST_MS without one
 static void gpu_report_tick()
@@ -157,5 +160,5 @@ static void gpu_report_tick()
     static char json[4096], line[1024];
     gpu_report_text(json, sizeof json, line, sizeof line);
     log_line("%s", line);
-    if (g_app.config.send_crashes && !report_send("gpu", json, false)) log_line("gpu report: not sent now");
+    if (gpu_report_allowed(g_app.config) && !report_send("gpu", json, false)) log_line("gpu report: not sent now");
 }

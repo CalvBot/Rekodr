@@ -5333,6 +5333,14 @@ TEST(test_gpu_report)
     T(gpu_report_gpus() == 1);
     gpu_report_tick();
     T(!g_gpur.armed && !g_gpur.done);
+    // Sent only with crash reports on and Look up games online on
+    static Config c;
+    c.send_crashes = c.game_lookup = true;
+    T(gpu_report_allowed(c));
+    c.game_lookup = false;
+    T(!gpu_report_allowed(c));
+    c.send_crashes = false, c.game_lookup = true;
+    T(!gpu_report_allowed(c));
     str_set(g_sysinfo.gpus, gpus);
     g_sysinfo.state = state;
     g_gpur = keep;
