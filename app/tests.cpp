@@ -5714,7 +5714,8 @@ TEST(test_setup_code)
 
 // Edit files: an edit is written as <name>.rkdr whose first line is "rkdr 1"; a file without that line reads as no
 // edit. Each old <name>.edit.txt in the Data folder becomes a .rkdr once, the old file deleted: its edit kept, one with
-// nothing in it gone, and a .rkdr already there left as it is. One whose .rkdr can't be written (a folder in its way)
+// nothing in it gone. A .rkdr already there keeps its notes, and its edit too unless it has none or the old file is the
+// newer one. One whose .rkdr can't be written (a folder in its way)
 // stays, and goes on a later run once it can.
 TEST(test_edit_rkdr)
 {
@@ -5758,6 +5759,16 @@ TEST(test_edit_rkdr)
     put(L"Empty.edit.txt", "# Rekodr edit\n");
     put(L"Both.edit.txt", "height = 1080\n");
     edit_write(path_join(data, L"Both.rkdr"), e);
+    auto set_time = [&](const wchar_t *name, i32 hour) { // written on 1 Dec 2026 at `hour`
+        SYSTEMTIME st = {2026, 12, 0, 1, (WORD)hour};
+        FILETIME ft;
+        SystemTimeToFileTime(&st, &ft);
+        HANDLE f = CreateFileW(path_join(data, name).s, FILE_WRITE_ATTRIBUTES, 0, 0, OPEN_EXISTING, 0, 0);
+        T(f != INVALID_HANDLE_VALUE && SetFileTime(f, 0, 0, &ft));
+        CloseHandle(f);
+    };
+    set_time(L"Both.edit.txt", 10);
+    set_time(L"Both.rkdr", 11);
     put(L"Stuck.edit.txt", "piece = 2.000 3.000\n");
     put(L"Stuck empty.edit.txt", "# Rekodr edit\n");
     Path stuck = path_join(data, L"Stuck.rkdr"), stuck_empty = path_join(data, L"Stuck empty.rkdr");
@@ -5820,6 +5831,34 @@ TEST(test_edit_rkdr)
     clipfile_read(held_to, &c);
     T(r.height == 1080 && !strcmp(c.tags, "ace"));
     e.height = 720;
+
+    // Both there: the newer old file's edit goes into the .rkdr and its notes stay; an older one goes into a .rkdr with
+    // notes alone; one with nothing in it takes no edit away; and it stays while the .rkdr can't be read
+    set_time(L"Held.rkdr", 10);
+    put(L"Held.edit.txt", "height = 480\n");
+    set_time(L"Held.edit.txt", 11);
+    h = CreateFileW(held_to.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0); // shared with no one
+    T(h != INVALID_HANDLE_VALUE);
+    T(edit_files_migrate(data) == 0 && path_is_file(held.s));
+    CloseHandle(h);
+    T(edit_files_migrate(data) == 1 && !path_exists(held.s));
+    edit_read(held_to, &r);
+    clipfile_read(held_to, &c);
+    T(r.height == 480 && !strcmp(c.tags, "ace"));
+    set_time(L"Held.rkdr", 10);
+    put(L"Held.edit.txt", "# Rekodr edit\n");
+    set_time(L"Held.edit.txt", 11);
+    T(edit_files_migrate(data) == 1);
+    edit_read(held_to, &r);
+    T(r.height == 480);
+    static const EditRecord none = {};
+    T(edit_write(held_to, none));
+    put(L"Held.edit.txt", "height = 720\n");
+    set_time(L"Held.edit.txt", 10);
+    T(edit_files_migrate(data) == 1);
+    edit_read(held_to, &r);
+    clipfile_read(held_to, &c);
+    T(r.height == 720 && !strcmp(c.tags, "ace"));
     T(!path_exists(path_join(data, L"Empty.rkdr").s)); // nothing to keep
     edit_read(path_join(data, L"Both.rkdr"), &r);
     T(r.height == 720); // the .rkdr there stays
