@@ -686,16 +686,26 @@ static void bm_run(BmPhase phase, LPTHREAD_START_ROUTINE fn)
     g_bm.thread = thread_start(fn, &g_bm);
 }
 
+// Makes `to` the buffer's folder. In the save folder, limits the player didn't set are sized for its drive, with the
+// `held` bytes a move brought there; not before, as the recorder keeps the old folder to them during a copy. An old
+// buffer there (held -1) keeps the limits as they are.
+static void bm_use(const Path &to, i64 held)
+{
+    Config &c = g_app.config;
+    c.buffer_dir = to;
+    c.buffer_want = {};
+    bool with_save = !_wcsicmp(to.s, config_buffer_in(c.save_dir, g_app.paths).s);
+    if (with_save && held >= 0 && !c.buffer_size_own) config_buffer_size_for_drive(&c, to, held);
+    config_save(c, g_app.paths);
+    recorder_config_changed();
+}
+
 // Switches the setting to the new folder. Called in the hold, which it ends.
 static void bm_switch(const Path &to)
 {
-    Config &c = g_app.config;
-    sessions_buffer_moved(c.buffer_dir, to);
+    sessions_buffer_moved(g_app.config.buffer_dir, to);
     bm_known_add(to);
-    c.buffer_dir = to;
-    c.buffer_want = {};
-    config_save(c, g_app.paths);
-    recorder_config_changed();
+    bm_use(to, g_bm.total);
     webcam_tick(); // the webcam has the new folder before the hold ends
     bm_hold_end();
     char to8[MAX_PATH * 3];
@@ -718,7 +728,7 @@ static BmPickKind bm_pick_kind(const Path &from, bool want, const Path &to)
 // A new Buffer folder: picked or typed in Options, the first-run setup's, or an old buffer made the buffer again.
 static void bm_pick(const Path &to)
 {
-    Config &c = g_app.config;
+    const Config &c = g_app.config;
     if (bm_busy() || !_wcsicmp(to.s, c.buffer_dir.s)) return;
     g_bm.note[0] = 0;
     g_bm.note_dir[0] = 0;
@@ -733,10 +743,7 @@ static void bm_pick(const Path &to)
         wide_to_utf8(c.buffer_dir.s, a, sizeof a);
         wide_to_utf8(to.s, b, sizeof b);
         if (kind == BM_PICK_OWN) log_line("buffer: records into %s again; the footage in %s stays there", b, a);
-        c.buffer_dir = to;
-        c.buffer_want = {};
-        config_save(c, g_app.paths);
-        recorder_config_changed();
+        bm_use(to, kind == BM_PICK_OWN ? -1 : 0);
         sessions_folder_changed(); // the folder left is checked and shown as another folder now
         return;
     }
@@ -783,7 +790,6 @@ static void bm_follow_save()
     char in8[MAX_PATH * 3];
     wide_to_utf8(in.s, in8, sizeof in8);
     log_line("buffer: in the fallback folder, going to the save folder's %s", in8);
-    if (!c.buffer_size_own) config_buffer_size_for_drive(&c, in); // sized for its new drive
     bm_pick(in);
 }
 

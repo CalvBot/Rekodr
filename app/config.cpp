@@ -854,13 +854,13 @@ static bool first_app_sort(AppInfo *a)
 }
 
 // Sizes the buffer to the free space on the drive of `dir`, the buffer's folder (buffer_for_free), limited by size.
-// Returns whether the drive's free space was known.
-static bool config_buffer_size_for_drive(Config *c, const Path &dir)
+// `held`, the bytes of footage already in it, count as free. Returns whether the drive's free space was known.
+static bool config_buffer_size_for_drive(Config *c, const Path &dir, i64 held = 0)
 {
     wchar_t root[4] = {dir.s[0], L':', L'\\', 0};
     ULARGE_INTEGER free_bytes;
     if (dir.s[1] != L':' || !GetDiskFreeSpaceExW(root, &free_bytes, 0, 0)) return false;
-    f64 free_gb = (f64)free_bytes.QuadPart / 1e9;
+    f64 free_gb = (f64)((i64)free_bytes.QuadPart + held) / 1e9;
     c->buffer_by_size = true;
     buffer_for_free(free_gb, &c->buffer_gb, &c->min_free_gb);
     log_line("buffer: %.0f GB free on %ls, buffer %.0f GB, keeping %.0f GB free", free_gb, root, c->buffer_gb,

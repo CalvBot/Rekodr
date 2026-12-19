@@ -806,7 +806,6 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
             if (_wcsicmp(buffer.s, def.s)) SHCreateDirectoryExW(0, buffer.s, 0);
             wide_to_utf8(buffer.s, path, sizeof path);
             log_line("setup: buffer folder %s", path);
-            if (!c.buffer_size_own) config_buffer_size_for_drive(&c, buffer); // sized for its new drive
             bm_pick(buffer); // the footage moves there, as from Options
         }
         options_apply(APPLY_RECORDER | APPLY_AUDIO);

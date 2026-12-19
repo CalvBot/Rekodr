@@ -28300,6 +28300,32 @@ TEST(test_buffer_move)
         T(bm_size_of(bm_in(at, L"video\\run2\\v_00001.mkv").s) == 200);
         if (both) T(bm_size_of(bm_in(in, L"video\\run3\\v_00001.mkv").s) == 300);
     }
+
+    // A move with the save folder: limits the player didn't set hold until the footage is there, then they are sized
+    // for its new drive
+    {
+        Config &c = g_app.config;
+        Path dir = path_join(root, L"sized"), old = path_join(dir, L"buffer");
+        SetEnvironmentVariableW(L"REKODR_HOME", dir.s);
+        SHCreateDirectoryExW(0, dir.s, 0);
+        g_app.paths.local_dir = g_app.paths.config_dir = dir;
+        g_app.paths.settings = path_join(dir, L"settings.txt");
+        c.save_dir = path_join(dir, L"save"), c.buffer_dir = old, c.buffer_want = {};
+        c.buffer_by_size = true, c.buffer_size_own = false, c.buffer_gb = 1230, c.min_free_gb = 77;
+        put(bm_in(old, L"video\\run1\\v_00001.mkv"), 100);
+        put(bm_in(old, L"video\\holiday.mkv"), 100); // not the buffer's, so it is copied, not renamed
+        g_bm = {};
+        bm_start();
+        bool copied = false, held = true;
+        for (i32 i = 0; i < 3000 && bm_busy(); i++) {
+            copied |= g_bm.phase == BM_COPY;
+            if (!_wcsicmp(c.buffer_dir.s, old.s)) held &= c.buffer_gb == 1230 && c.min_free_gb == 77;
+            Sleep(10);
+            bm_tick();
+        }
+        T(copied && held && !_wcsicmp(c.buffer_dir.s, path_join(c.save_dir, L"buffer").s));
+        T(c.buffer_gb <= 200 && c.min_free_gb <= 50 && !c.buffer_size_own);
+    }
     SetEnvironmentVariableW(L"REKODR_HOME", keep_home[0] ? keep_home : 0);
     g_app.config = keep_config, g_app.paths = keep_paths;
     g_update_trial = keep_trial;
