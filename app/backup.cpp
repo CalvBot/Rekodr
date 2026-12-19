@@ -55,6 +55,7 @@ struct Backup {
     char error[200];       // the first failure of the last run
     i32 done, total, failed, dropped;
     i32 blocked;           // not copied: a file that isn't ours has the name
+    char blocked_name[128]; // the first of them, shortened for Options
     u64 bytes;             // copied in the last run
     volatile LONG64 file_got, file_size;
     i64 ended_us;          // when the last run ended
@@ -643,9 +644,28 @@ static bool backup_older(const BackupFile &e)
     return false;
 }
 
+// A file's name without its folder, for a line of Options: a long one keeps its start and its end.
+static void backup_short_name(const wchar_t *rel, char *out, i32 cap)
+{
+    const wchar_t *name = wcsrchr(rel, L'\\');
+    name = name ? name + 1 : rel;
+    size_t n = wcslen(name), head = 22, tail = n > 10 ? n - 10 : 0;
+    wchar_t w[40];
+    if (n < COUNT(w)) {
+        wide_to_utf8(name, out, cap);
+        return;
+    }
+    if (IS_HIGH_SURROGATE(name[head - 1])) head--; // no half characters
+    if (IS_LOW_SURROGATE(name[tail])) tail++;
+    swprintf(w, COUNT(w), L"%.*s...%s", (int)head, name, name + tail);
+    wide_to_utf8(w, out, cap);
+}
+
 static void backup_blocked(const BackupFile &e)
 {
-    g_backup.blocked++;
+    EnterCriticalSection(&g_backup.lock);
+    if (!g_backup.blocked++) backup_short_name(e.rel, g_backup.blocked_name, sizeof g_backup.blocked_name);
+    LeaveCriticalSection(&g_backup.lock);
     log_line("backup: %s isn't copied: another file there has its name", log_tag(e.rel).s);
 }
 
@@ -984,7 +1004,11 @@ static void backup_status(char *out, i32 cap)
     } else if (!c.backup_on) {
         snprintf(out, cap, "Off");
     } else if (last[0] && g_backup.blocked) {
-        snprintf(out, cap, "%s. %d not copied: other files there have the same name", last, g_backup.blocked);
+        if (g_backup.blocked == 1)
+            snprintf(out, cap, "%s. 1 not copied, another file there has its name: %s", last, g_backup.blocked_name);
+        else
+            snprintf(out, cap, "%s. %d not copied, other files there have their names. The first: %s", last,
+                     g_backup.blocked, g_backup.blocked_name);
     } else if (last[0]) {
         snprintf(out, cap, "%s", last);
     } else {

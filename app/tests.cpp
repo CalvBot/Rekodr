@@ -7004,7 +7004,12 @@ TEST(test_backup_other_files)
     g_app.config.backup_on = true;
     char status[300];
     backup_status(status, sizeof status);
-    T(strstr(status, "1 not copied") != 0);
+    T(strstr(status, ". 1 not copied, another file there has its name: same name.mp4") != 0);
+    char name[128];
+    backup_short_name(L"Clips\\2026\\a name that is far too long for one line of Options 2026-12-19.mp4", name, sizeof name);
+    T(!strcmp(name, "a name that is far too...-12-19.mp4"));
+    backup_short_name(L"favourites.txt", name, sizeof name);
+    T(!strcmp(name, "favourites.txt"));
     g_app.config.backup_dir = was;
     g_app.config.backup_on = on;
 
@@ -7012,6 +7017,7 @@ TEST(test_backup_other_files)
     b.put(b.to, L"Clips\\2026\\mine.mp4", "changed", 60);
     b.put(b.from, L"Clips\\2026\\mine.mp4", "newer", 600);
     T(b.run() == BACKUP_DONE && g_backup.blocked == 2 && b.holds(b.to, L"Clips\\2026\\mine.mp4", "changed"));
+    T(!strcmp(g_backup.blocked_name, "mine.mp4")); // the newest comes first
     b.gone(b.from, L"Clips\\2026\\mine.mp4");
     b.run();
     T(b.age() == 0 && b.run() == BACKUP_DONE && !g_backup.dropped && b.holds(b.to, L"Clips\\2026\\mine.mp4", "changed"));
