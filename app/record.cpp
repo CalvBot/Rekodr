@@ -32,7 +32,8 @@
 //   reads Tarkov's kill list itself (eftkills.cpp), from the buffer's video.
 // - The recorder says hb every second with a count its capture loop moves on (rec_beat). Main ends a recorder
 //   whose count has stood still for 5 s, or that stopped saying anything, and starts a new one; while its video is
-//   still being written (the run's list grows) it waits, up to 60 s. Before ending one it writes a dump of it
+//   still being written (the run's list grows) it waits, up to 60 s. When main's own look at it comes over 2 s late,
+//   as after the PC slept, the recorder gets a fresh 5 s (sup_silent). Before ending one it writes a dump of it
 //   (record-hang-*.dmp), and a recorder whose count stands still for 3 s logs where its recorder thread is.
 // - A recorder that died or hung is started again after 1 s, then 5 s, 30 s and 2 min while it keeps dying; one
 //   that ran for 2 minutes starts the count over. Three deaths within 2 minutes step the recording down a level
@@ -50,6 +51,8 @@
 
 static const u32 SUP_SILENT_MS = 5000;   // a recorder that long without a beat is stuck
 static const u32 SUP_WRITING_MS = 60000; // or this long, while its video is still being written
+static const u32 SUP_LATE_MS = 2000;     // main's look at it, every 250 ms, that late was held up itself, as by sleep
+static const i32 SUP_LATE_LOOKS = 3;     // how many late looks give a recorder without a beat fresh time
 static const u64 SUP_CALM_MS = 120000;  // a recorder that ran this long starts the backoff over
 static const u32 REC_SETTINGS_WAIT_MS = 5000; // how long a starting recorder tries to read settings.txt
 enum { REC_NO_SETTINGS = 40 };                // the exit code of one that couldn't
@@ -1433,6 +1436,27 @@ static bool sup_video_moving(Path *list)
     return age_us >= 0 && age_us < (i64)SUP_SILENT_MS * 1000;
 }
 
+// Main's looks at the recorder's beat
+struct SupLooks {
+    u64 last;  // the last one
+    u64 fresh; // the latest that came late, from which the silence counts
+    i32 late;  // how many did since the beat last moved on
+};
+
+// Main looks at the recorder: how long it has been silent, when its beat last moved on at `beat_moved`. GetTickCount64
+// goes on while the PC sleeps and both processes stand still, so after a late look the silence counts from now. Only
+// SUP_LATE_LOOKS times until the beat moves on: a recorder that hangs is ended also when main keeps being held up.
+static u64 sup_silent(SupLooks *l, u64 beat_moved, u64 now)
+{
+    if (beat_moved > l->fresh) l->late = 0;
+    if (now - l->last > SUP_LATE_MS && l->late < SUP_LATE_LOOKS) {
+        l->fresh = now;
+        l->late++;
+    }
+    l->last = now;
+    return now - (l->fresh > beat_moved ? l->fresh : beat_moved);
+}
+
 // A dump of the recorder before main ends it, in the local folder: every thread's stack and the memory it points to
 static void sup_hang_dump()
 {
@@ -1774,6 +1798,7 @@ static DWORD WINAPI sup_thread(void *)
         link_send(&g_sup.link, line);
 
         u64 began = GetTickCount64(), beat_moved = began;
+        SupLooks looks = {began, 0, 0};
         LONG beat = -1;
         Path video_list = {}; // the run whose list sup_video_moving watches while the beat stands still
         bool told_writing = false;
@@ -1800,7 +1825,7 @@ static DWORD WINAPI sup_thread(void *)
             sup_gap_try();
             if (sup_stopping()) break;
             sup_push(false);
-            u64 silent = GetTickCount64() - beat_moved;
+            u64 silent = sup_silent(&looks, beat_moved, GetTickCount64());
             if (silent <= SUP_SILENT_MS) {
                 if (told_writing) log_line("recorder: moves on again (stood still for %.1f s)", silent / 1000.0);
                 told_writing = false;

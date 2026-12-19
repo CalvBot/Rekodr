@@ -1128,6 +1128,57 @@ TEST(test_recorder_hang)
     T(!got && GetTickCount64() - t0 < 1000 && g_look.thread);
 }
 
+// How long main takes the recorder to be silent, with a clock of the test's: time asleep doesn't count, and one that
+// hangs is ended after 5 s awake, also when main keeps being held up
+TEST(test_recorder_silence)
+{
+    static u64 now, moved;
+    static SupLooks looks;
+    auto begin = [] { now = moved = 1000000, looks = {now, 0, 0}; };
+    auto look = [](u64 after_ms, bool beat) { // main's next look, and whether the beat moved on before it
+        now += after_ms;
+        if (beat) moved = now;
+        return sup_silent(&looks, moved, now);
+    };
+    auto beats = [&](i32 n) { // a beat a second: the longest silence
+        u64 most = 0;
+        for (i32 i = 0; i < n; i++) {
+            u64 ms = look(250, i % 4 == 0);
+            if (ms > most) most = ms;
+        }
+        return most;
+    };
+    auto hangs = [&](u64 every_ms) { // how long until a recorder without a beat counts as stuck, up to 100 s
+        u64 from = now;
+        while (look(every_ms, false) <= SUP_SILENT_MS && now - from < 100000) {}
+        return now - from;
+    };
+    begin();
+    T(beats(400) == 750);
+    u64 ms = hangs(250);
+    T(ms > 4000 && ms <= 5500);
+
+    // Asleep for 10 s or 8 hours, again and again: the beat comes a moment after main's first look
+    begin();
+    T(beats(43) == 750);
+    const u64 sleeps[] = {10000, 8 * 3600000};
+    for (i32 i = 0; i < 10; i++) T(look(sleeps[i % 2], false) == 0 && look(250, false) == 250 && beats(43) == 750);
+    // Hung 2 s before the sleep: 5 s after the wake
+    for (i32 i = 0; i < 8; i++) look(250, false);
+    T(look(sleeps[1], false) == 0);
+    ms = hangs(250);
+    T(ms > 5000 && ms <= 5500);
+
+    // Every look 1.5 s, 2.5 s or 6 s after the last, for good
+    const u64 every[] = {1500, 2500, 6000}, at_most[] = {7500, 17500, 30000};
+    for (i32 i = 0; i < 3; i++) {
+        begin();
+        T(beats(41) == 750);
+        ms = hangs(every[i]);
+        T(ms > 5000 && ms <= at_most[i]);
+    }
+}
+
 // With no copy running, only a plain start or `open` starts Rekodr; quit, save and the rest exit
 TEST(test_command_starts_app)
 {
