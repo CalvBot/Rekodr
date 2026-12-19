@@ -557,6 +557,15 @@ static bool lib_tags_store(u64 key, const char *name)
     return lib_note_set(key, name, 0, "tags", &v, v[0] ? 1 : 0);
 }
 
+// Whether `text` has `line` as a whole line
+static bool lib_has_line(const char *text, const char *line)
+{
+    size_t n = strlen(line);
+    for (const char *at = strstr(text, line); at; at = strstr(at + 1, line))
+        if ((at == text || at[-1] == '\n') && (!at[n] || at[n] == '\r' || at[n] == '\n')) return true;
+    return false;
+}
+
 // Data\folders.txt and Data\favourites.txt from the settings folder's, when they are still there (the folder lines
 // of folders.txt; its card lines go into the clips' files)
 static void lib_lists_to_data(const Path &save_dir)
@@ -572,18 +581,12 @@ static void lib_lists_to_data(const Path &save_dir)
             char *have = read_file(fav_to.s, 0);
             bool ok = false;
             if (have) {
-                auto has = [&](const char *line) {
-                    size_t n = strlen(line);
-                    for (const char *at = strstr(have, line); at; at = strstr(at + 1, line))
-                        if ((at == have || at[-1] == '\n') && (!at[n] || at[n] == '\r' || at[n] == '\n')) return true;
-                    return false;
-                };
                 if (FILE *f = file_new(fav_to)) {
                     size_t hl = strlen(have);
                     fputs(have, f);
                     if (hl && have[hl - 1] != '\n') fputs("\r\n", f);
                     for (char *line = strtok(old, "\r\n"); line; line = strtok(0, "\r\n"))
-                        if (!has(line)) fprintf(f, "%s\r\n", line);
+                        if (!lib_has_line(have, line)) fprintf(f, "%s\r\n", line);
                     ok = file_new_done(f, fav_to);
                 }
                 free(have);
@@ -608,7 +611,7 @@ static void lib_lists_to_data(const Path &save_dir)
 
 // The lists Rekodr kept the notes in before: each line's key and its two fields after it, for lib_notes_scan to move
 struct LibOldLine {
-    u64   key;
+    u64   key;   // 0 = not a card's line (a folder's own, or one that can't be read): `a` is the whole line
     char *a, *b;
     bool  moved;
 };
@@ -637,6 +640,8 @@ static void lib_old_lists_read()
             // The key is the whole first field: a folder's own line ("folder | ...") starts with a hex letter too
             unsigned long long key = 0;
             int used = 0;
+            const char *text = line;
+            while (*text == ' ' || *text == '\t') text++;
             const char *after = line;
             if (bar2 && sscanf(line, "%llx%n", &key, &used) == 1)
                 for (after = line + used; *after == ' ' || *after == '\t';) after++;
@@ -645,7 +650,7 @@ static void lib_old_lists_read()
                 char *rest = bar2 + 1;
                 if (*rest == ' ') rest++; // a comment keeps its own spaces
                 l.lines[l.count++] = {key, trim(bar1 + 1), rest, false};
-            }
+            } else if (*text) l.lines[l.count++] = {0, line, 0, false};
             line = end ? end + 1 : 0;
         }
     }
@@ -663,7 +668,7 @@ static void lib_old_lists_move(const LibItem &it, const Path &f, const char *bas
         i32 n = 0;
         for (i32 i = 0; i < l.count && n < COUNT(values); i++) {
             LibOldLine &x = l.lines[i];
-            if (x.key != it.key) continue;
+            if (!x.key || x.key != it.key) continue;
             lines[n] = i;
             // games and names: key | value | file; comments and tags: key | file | value; folders: key | view |
             // folder | file, kept as "clips | <folder>"
@@ -682,29 +687,36 @@ static void lib_old_lists_move(const LibItem &it, const Path &f, const char *bas
     }
 }
 
-// The old lists keep only the lines of cards no scan has found, and go when they have none
-static void lib_old_lists_done()
+// The old lists keep the lines of cards no scan has found and those that can't be read, and go when they have none.
+// A folder's own line goes once Data\folders.txt has it.
+static void lib_old_lists_done(const Path &save_dir)
 {
+    char *folders = read_file(path_join(save_data_dir(save_dir), L"folders.txt").s, 0);
     for (LibOldList &l : g_old_lists) {
         if (!l.text) continue;
         Path p = path_join(g_app.paths.config_dir, l.file);
         i32 left = 0, moved = 0;
-        for (i32 i = 0; i < l.count; i++) left += !l.lines[i].moved, moved += l.lines[i].moved;
-        if (moved || !l.count) {
-            if (!left) DeleteFileW(p.s);
-            else if (FILE *f = file_new(p)) {
-                for (i32 i = 0; i < l.count; i++)
-                    if (!l.lines[i].moved)
-                        fprintf(f, "%llx | %s | %s\r\n", (unsigned long long)l.lines[i].key, l.lines[i].a, l.lines[i].b);
+        for (i32 i = 0; i < l.count; i++) {
+            LibOldLine &x = l.lines[i];
+            if (!x.key && folders && !wcscmp(l.file, L"folders.txt")) x.moved = lib_has_line(folders, x.a);
+            left += !x.moved, moved += x.moved;
+        }
+        if (!left) DeleteFileW(p.s);
+        else if (moved)
+            if (FILE *f = file_new(p)) {
+                for (i32 i = 0; i < l.count; i++) {
+                    const LibOldLine &x = l.lines[i];
+                    if (x.moved) continue;
+                    if (x.key) fprintf(f, "%llx | %s | %s\r\n", (unsigned long long)x.key, x.a, x.b);
+                    else fprintf(f, "%s\r\n", x.a);
+                }
                 file_new_done(f, p);
             }
-            if (moved)
-                log_line("library: %d notes of %ls went into the clips' files, %d left for clips not here", moved,
-                         l.file, left);
-        }
+        if (moved) log_line("library: %d lines of %ls moved to the save folder's Data, %d left", moved, l.file, left);
         free(l.text), free(l.lines);
         l.text = 0, l.lines = 0, l.count = 0;
     }
+    free(folders);
 }
 
 // The clip files in Data with the key each says, for a clip whose file isn't at its name: read once a scan, when
@@ -924,7 +936,7 @@ static void lib_notes_scan(const Path &save_dir, LibItem *items, i32 n, LONG wri
             }
         }
     }
-    lib_old_lists_done();
+    lib_old_lists_done(save_dir);
     if (made || found || restored)
         log_line("library: clip files: %d new, %d found again after a rename, %d back from the Recycle Bin", made,
                  found, restored);

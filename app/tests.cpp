@@ -12782,6 +12782,33 @@ TEST(test_lib_side_files)
     T(text && !strcmp(text, "folder | clips | Best\r\nfolder | sessions | Old\r\n"));
     free(text);
 
+    // An old list goes only when it has no lines at all: those that can't be read stay beside the ones for clips not
+    // here, as do folders' names Data\folders.txt hasn't (it couldn't be written)
+    put_file(names, "1234 | Grand final\r\n");
+    put_file(tags, "1234 | a | ace,funny\r\n5678 | two fields\r\n\r\n9999 | z | gone\r\n");
+    put_file(comments, "\r\n");
+    put_file(old_folders, "folder | clips | Best\r\nfolder | clips | Only here\r\n");
+    lib_notes_scan(g_app.config.save_dir, items, 1, 0);
+    const struct { const Path *file; const char *want; } LEFT[] = {
+        {&names, "1234 | Grand final\r\n"}, {&tags, "5678 | two fields\r\n9999 | z | gone\r\n"},
+        {&old_folders, "folder | clips | Only here\r\n"}};
+    for (auto &x : LEFT) {
+        text = read_file(x.file->s, 0);
+        T(text && !strcmp(text, x.want));
+        free(text);
+        DeleteFileW(x.file->s);
+    }
+    T(!path_exists(comments.s));
+    Path data_folders = path_join(data, L"folders.txt");
+    DeleteFileW(data_folders.s);
+    CreateDirectoryW(file_new_tmp(data_folders).s, 0); // Data\folders.txt can't be written
+    put_file(old_folders, "folder | clips | Best\r\n");
+    lib_notes_scan(g_app.config.save_dir, items, 1, 0);
+    T(path_exists(old_folders.s) && !path_exists(data_folders.s));
+    RemoveDirectoryW(file_new_tmp(data_folders).s);
+    lib_notes_scan(g_app.config.save_dir, items, 1, 0);
+    T(!path_exists(old_folders.s) && path_exists(data_folders.s));
+
     // Footage renamed outside Rekodr: its file and the ones beside it follow, found by the footage's key
     footage(items[0], false);
     str_set(items[0].name, "b");
