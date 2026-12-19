@@ -390,6 +390,7 @@ static void tl_colours_take(const BufferIdx &b);
 static void tl_col_bg_tick(bool strip_shown);
 static void tl_peak_sums_take(const BufferIdx &b);
 static void tl_drawn_free();
+static void tl_quick_frames();
 static void ui_grain_over(ImDrawList *dl, ImVec2 a0, ImVec2 a1); // ui.cpp
 
 static void tl_take_index(i64 ms)
@@ -416,6 +417,7 @@ static void tl_take_index(i64 ms)
     tl_peak_sums_take(*fresh);
     tl.idx = fresh;
     tl.loaded = true;
+    tl_quick_frames();
     tl_make_rows();
 }
 
@@ -2993,6 +2995,7 @@ static void tl_move_selection(i64 by)
 // As it is when the run doesn't say its frame rate.
 static i64 tl_on_frame(i64 t)
 {
+    if (!g_app.timeline.idx) return t;
     const BufferIdx &b = *g_app.timeline.idx;
     if (!b.seg_count) return t;
     i32 i = tl_seg_after(b, t);
@@ -3040,6 +3043,32 @@ static i64 tl_playhead()
     return tl_live_footage(*tl.idx, now, &from) ? now : tl_newest_frame();
 }
 
+// The hotkey's selection: the last 30 s, or the one left there if it ended within the minute. The index may not be
+// there yet (it's read once the Timeline shows), so the 30 s are put on their frames when it lands.
+static void tl_quick_pick(i64 now)
+{
+    Timeline &tl = g_app.timeline;
+    if (!(tl.sel_in && tl.sel_out > tl.sel_in && now - tl.sel_out < 60 * TL_SEC)) {
+        tl.sel_out = tl_on_frame(now - TL_SEC);
+        tl.sel_in = tl.sel_out - 30 * TL_SEC;
+        tl.sel_unframed = !tl.idx || !tl.loaded;
+    }
+    tl.playhead_us = tl.sel_in;
+}
+
+// An index landed: a selection picked without one goes on its frames, and the playhead with it if it's still at In
+static void tl_quick_frames()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.sel_unframed) return;
+    tl.sel_unframed = false;
+    if (!tl.sel_in || tl.sel_out <= tl.sel_in) return;
+    bool at_in = tl.playhead_us == tl.sel_in;
+    tl.sel_in = tl_on_frame(tl.sel_in);
+    tl.sel_out = tl_on_frame(tl.sel_out);
+    if (at_in) tl.playhead_us = tl.sel_in;
+}
+
 // The timeline hotkey, pressed in a game: the last 2 minutes following now, the last 30 s picked (or the selection
 // left there, if it ended within the minute). Enter saves it and hides the window, Esc just hides it.
 static void timeline_quick()
@@ -3051,11 +3080,7 @@ static void timeline_quick()
     tl.follow = g_app.config.timeline_live;
     tl.view_span_us = 120 * TL_SEC;
     tl.view_end_us = now + tl.view_span_us / 30;
-    if (!(tl.sel_in && tl.sel_out > tl.sel_in && now - tl.sel_out < 60 * TL_SEC)) {
-        tl.sel_out = tl_on_frame(now - TL_SEC);
-        tl.sel_in = tl.sel_out - 30 * TL_SEC;
-    }
-    tl.playhead_us = tl.sel_in;
+    tl_quick_pick(now);
     log_line("timeline: quick save");
 }
 

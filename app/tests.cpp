@@ -4409,6 +4409,69 @@ TEST(test_timeline_play_end)
     tl.sel_in = was_in, tl.sel_out = was_out, tl.play_range = was_range;
 }
 
+// The Timeline hotkey before the Timeline has been opened: there is no index yet. Its 30 s are picked all the same,
+// Enter saves nothing, and the selection goes on its frames when the index lands.
+TEST(test_timeline_quick_no_index)
+{
+    Timeline &tl = g_app.timeline;
+    Ui &ui = g_app.ui;
+    BufferIdx *was_idx = tl.idx;
+    bool was_loaded = tl.loaded, was_shown = ui.shown, was_quick = tl.quick, was_follow = tl.follow;
+    auto was_screen = ui.screen;
+    i64 was_in = tl.sel_in, was_out = tl.sel_out, was_head = tl.playhead_us;
+    i64 was_end = tl.view_end_us, was_span = tl.view_span_us;
+
+    // The Timeline not opened yet, nothing selected: the hotkey picks the last 30 s
+    ui.shown = true; // the window itself stays out of it
+    tl.idx = 0, tl.loaded = false;
+    tl.sel_in = tl.sel_out = 0;
+    i64 before = now_us();
+    timeline_quick();
+    i64 after = now_us();
+    T(ui.screen == SCREEN_TIMELINE && tl.quick);
+    T(tl.sel_out >= before - TL_SEC && tl.sel_out <= after - TL_SEC && tl.sel_out - tl.sel_in == 30 * TL_SEC);
+    T(tl.playhead_us == tl.sel_in && tl.sel_unframed);
+
+    // Enter before the index is in saves nothing, with no index and with an empty one
+    static BufferIdx b;
+    b = {};
+    u32 job = tl.job;
+    T(!tl_save(SAVE_CLIP, false));
+    tl.idx = &b;
+    T(!tl_save(SAVE_CLIP, false) && tl.job == job);
+
+    // The index lands: In, Out and the playhead go on their frames, once
+    VideoRun run = {};
+    VideoSeg seg = {};
+    run.fps = 60;
+    run.anchor_us = tl.sel_in - 100 * TL_SEC - 5000; // 5 ms off the frames
+    seg.start_us = run.anchor_us, seg.end_us = tl.sel_out + TL_SEC;
+    b.runs = &run, b.run_count = 1;
+    b.segs = &seg, b.seg_count = 1;
+    b.oldest_us = seg.start_us, b.newest_us = seg.end_us;
+    tl.loaded = true;
+    i64 in = tl.sel_in, out = tl.sel_out;
+    tl_quick_frames();
+    T(tl.sel_in != in && llabs(tl.sel_in - in) <= 8334 && llabs(tl.sel_out - out) <= 8334);
+    T(tl_on_frame(tl.sel_in) == tl.sel_in && tl_on_frame(tl.sel_out) == tl.sel_out);
+    T(tl.playhead_us == tl.sel_in && !tl.sel_unframed);
+    tl.sel_in += 3000;
+    i64 moved = tl.sel_in;
+    tl_quick_frames();
+    T(tl.sel_in == moved);
+
+    // With an index read, the pick is on its frames at once
+    tl.sel_in = tl.sel_out = 0;
+    tl_quick_pick(now_us());
+    T(tl_on_frame(tl.sel_out) == tl.sel_out && !tl.sel_unframed);
+
+    tl.idx = was_idx, tl.loaded = was_loaded;
+    tl.sel_in = was_in, tl.sel_out = was_out, tl.playhead_us = was_head;
+    tl.view_end_us = was_end, tl.view_span_us = was_span;
+    tl.quick = was_quick, tl.follow = was_follow;
+    ui.shown = was_shown, ui.screen = was_screen;
+}
+
 // Left while it plays, the Timeline stops at its next tick, with its playhead where it stopped: for the Library with
 // unsaved sessions, which keeps the buffer's index, and just after the Library used it for another page or with the
 // window hidden

@@ -1277,6 +1277,7 @@ struct Timeline {
     bool          shown_last_follow;                 // and whether it followed now
     i32           shown_frame;  // the ImGui frame the ease last ran in
     i64           sel_in, sel_out;
+    bool          sel_unframed; // picked with no index read: put on its frames when the first one lands
     i64           playhead_us;  // 0 = live: the newest footage (the Live switch, Home)
     i64           marker_pick;  // the marker clicked on (its time), its note shown; 0 = none
     f32           lane_scroll;  // the main timeline's sound lanes, scrolled down this many pixels
