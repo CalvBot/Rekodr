@@ -5123,6 +5123,7 @@ TEST(test_timeline_scrub)
     scrub_reset();
     free(b);
     if (root.s[0]) {
+        scrub_links_let_go(); // the scrub worker keeps the last file it showed open
         SHFILEOPSTRUCTW op = {};
         static wchar_t from[MAX_PATH + 2];
         memset(from, 0, sizeof from);
