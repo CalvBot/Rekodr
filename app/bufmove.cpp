@@ -435,7 +435,7 @@ static bool bm_hold_begin(u32 *number)
     *number = ++g_bm_hold_number;
     InterlockedExchange(&g_buffer_hold, (LONG)*number);
     recorder_wake();
-    u64 until = GetTickCount64() + 70000; // a capture's stop waits up to a minute for a slow drive (capture_stop)
+    u64 until = GetTickCount64() + CAP_STOP_SLOW_MS + 10000; // longer than any stop takes (capture_stop)
     while (GetTickCount64() < until) {
         if (!rec_captures() || InterlockedCompareExchange(&g_rec_held, 0, 0) == (LONG)*number) return true;
         Sleep(100);

@@ -2149,6 +2149,8 @@ static void nudge_close(Nudge *g)
     g->hop = 0;
 }
 
+static const u32 CAP_STOP_SLOW_MS = 60000; // the longest a stop waits for a drive that still takes video
+
 // Asks the capture to finish its segment and end, waiting up to `patience` ms (a stalled capture gets only a
 // second), nudging the screen of monitor `nudge`. One that still writes what waited for a slow drive gets up to a
 // minute: the next capture would wait for the same drive. With `other_drive` the next one records into another folder,
@@ -2174,7 +2176,7 @@ static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 pat
             c->q.drop_at = (i64)(now + patience / 4 * 3);
         }
         bool writing = c->q.since && cap_drive(c) != CAP_DRIVE_STUCK;
-        if (now >= until && (quit || other_drive || !writing || now - asked >= 60000)) break;
+        if (now >= until && (quit || other_drive || !writing || now - asked >= CAP_STOP_SLOW_MS)) break;
         if (now - asked < patience) nudge_hop(&g);
         rec_beat();
         WaitForSingleObject(c->thread, 100);
