@@ -2704,6 +2704,7 @@ static FILEOP_FLAGS lib_undo_flag();
 
 // A delete went through: a short toast with what went, and how to bring it back when Ctrl+Z can (`undo`)
 static void lib_bin_text(i32 gone, i32 in_bin, const char *noun, char *out, i32 cap);
+static void lib_stay_text(i32 stay, char *out, i32 cap);
 
 static void lib_deleted(const char *what, bool undo)
 {
@@ -2745,6 +2746,7 @@ struct LibDeleteJob {
     Path *files; // LIB_ITEM_FILES a video: lib_item_files, empty paths after
     u64  *keys;  // each video's library key
     bool *went;  // each video's files went (set by lib_delete_thread)
+    bool  stopped; // the player answered No to one: it and those after it stay
     u64  *cache_keys; // LIB_ITEM_KEYS a video: lib_item_cache_keys, 0 after
     i32   count; // videos
     Path  cache;
@@ -2773,6 +2775,23 @@ static void lib_notes_drop(const u64 *keys, i32 n)
         lib_folder_mask_set(keys[i], 0);
         lib_filed_saved_set(keys[i], 0);
     }
+}
+
+// The cards of `job` whose files are in the Recycle Bin, and those files into `sent` for Ctrl+Z. A card's first file
+// says whether its files are there (`in_bin`).
+static i32 lib_delete_binned(const LibDeleteJob &job, bool (*in_bin)(const wchar_t *, i64), Path *sent, i32 *sent_n)
+{
+    i32 cards = 0;
+    for (i32 i = 0; i < job.count; i++) {
+        const Path *files = job.files + LIB_ITEM_FILES * i, *first = 0;
+        for (i32 k = 0; k < LIB_ITEM_FILES && !first; k++)
+            if (files[k].s[0]) first = &files[k];
+        if (!job.went[i] || !first || !in_bin(first->s, job.started_us)) continue;
+        cards++;
+        for (i32 k = 0; k < LIB_ITEM_FILES; k++)
+            if (files[k].s[0]) sent[(*sent_n)++] = files[k];
+    }
+    return cards;
 }
 
 static void lib_delete_job_free(LibDeleteJob *job)
@@ -2835,7 +2854,7 @@ static void library_on_event(const Event &e)
     case LIB_EV_DELETED: {
         i32 all = (i32)(e.b >> 32), gone = (i32)(e.b & 0xffffffff);
         lib.deleting = false;
-        bool undo = false;
+        bool stopped = false;
         i32 in_bin = 0;
         if (LibDeleteJob *job = g_lib_delete_job) { // the share copies, links and notes of those that went go too
             g_lib_delete_job = 0;
@@ -2846,24 +2865,20 @@ static void library_on_event(const Event &e)
                 if (job->went[i]) {
                     share_clip_delete(job->keys[i]);
                     g_lib_dim[g_lib_dim_count++] = job->keys[i];
-                    const Path *first = 0; // each card's first file says whether its files are in the bin
-                    for (i32 k = 0; k < LIB_ITEM_FILES; k++)
-                        if (job->files[LIB_ITEM_FILES * i + k].s[0]) {
-                            if (!first) first = &job->files[LIB_ITEM_FILES * i + k];
-                            sent[sent_n++] = job->files[LIB_ITEM_FILES * i + k];
-                        }
-                    in_bin += lib_undo_flag() && first && recycle_went(first->s, job->started_us);
                 }
-            undo = g_lib_dim_count && in_bin == g_lib_dim_count;
-            if (undo) recycle_undo_push(sent, sent_n, g_lib_dim_count, job->started_us);
+            if (lib_undo_flag()) in_bin = lib_delete_binned(*job, recycle_went, sent, &sent_n);
+            if (in_bin) recycle_undo_push(sent, sent_n, in_bin, job->started_us);
+            stopped = job->stopped;
             free(sent);
             lib_notes_drop(g_lib_dim, g_lib_dim_count);
             lib_delete_job_free(job);
         }
-        if (gone == all) {
+        if (gone == all || stopped) {
             char what[96];
             lib_bin_text(gone, in_bin, lib_noun(gone), what, sizeof what);
-            lib_deleted(what, undo);
+            if (stopped) lib_stay_text(all - gone, what, sizeof what);
+            if (gone) lib_deleted(what, in_bin > 0);
+            else lib_message(false, "Nothing deleted, %d %s %s", all, lib_noun(all), all == 1 ? "stays" : "stay");
         }
         else lib_message(true, "%d of %d %s couldn't be deleted", all - gone, all, lib_noun(all));
         library_rescan();
@@ -5787,10 +5802,13 @@ static FILEOP_FLAGS lib_recycle_flags(bool off)
                           (off ? FOF_NOERRORUI : FOF_WANTNUKEWARNING));
 }
 
-// Sends `files` (n, empty ones left out) to the Recycle Bin with `flags`; 0 when they went, else SHFileOperation's
-// answer. As with a rename, the scrub workers let go first, and for up to 2 s it waits until each file can be opened
-// to be deleted. Then it is one SHFileOperation with `flags` as given, so its boxes (one too big for the Recycle Bin
-// is deleted for good only when asked) are as they always are.
+// lib_recycle_files' answer when the player said No (or Cancel) to the shell's question
+enum { LIB_RECYCLE_NO = -1 };
+
+// Sends `files` (n, empty ones left out) to the Recycle Bin with `flags`; 0 when they went, LIB_RECYCLE_NO, else
+// SHFileOperation's answer. As with a rename, the scrub workers let go first, and for up to 2 s it waits until each
+// file can be opened to be deleted. Then it is one SHFileOperation with `flags` as given, so its boxes
+// (one too big for the Recycle Bin is deleted for good only when asked) are as they always are.
 static int lib_recycle_files(Path *files, i32 n, HWND hwnd, FILEOP_FLAGS flags)
 {
     for (i32 i = 0; i < 40; i++) {
@@ -5822,15 +5840,23 @@ static int lib_recycle_files(Path *files, i32 n, HWND hwnd, FILEOP_FLAGS flags)
         DiagModal modal;
         r = SHFileOperationW(&op);
     }
-    return r ? r : op.fAnyOperationsAborted ? -1 : 0;
+    if (r == ERROR_CANCELLED || r == 0x75) return LIB_RECYCLE_NO; // 0x75: the shell's own "cancelled"
+    return r ? r : op.fAnyOperationsAborted ? LIB_RECYCLE_NO : 0;
 }
 
-// What a delete of `gone` cards says, `in_bin` of them in the Recycle Bin: Ctrl+Z is offered only when all are
+// What a delete of `gone` cards says, `in_bin` of them in the Recycle Bin
 static void lib_bin_text(i32 gone, i32 in_bin, const char *noun, char *out, i32 cap)
 {
     if (in_bin == gone) snprintf(out, cap, "%d %s went to the Recycle Bin", gone, noun);
     else if (!in_bin) snprintf(out, cap, "%d %s deleted", gone, noun);
     else snprintf(out, cap, "%d of %d %s went to the Recycle Bin", in_bin, gone, noun);
+}
+
+// Adds how many cards stay, as the player said No
+static void lib_stay_text(i32 stay, char *out, i32 cap)
+{
+    size_t n = strlen(out);
+    snprintf(out + n, cap - n, ", %d %s", stay, stay == 1 ? "stays" : "stay");
 }
 
 // What the log says a card's delete did: SHFileOperation's answer `r`, whether its files are in the Recycle Bin, and
@@ -6105,17 +6131,21 @@ static void lib_sel_set_game(const GamePickRow &r)
 // Deleting the selection: each file (and its edit) goes to the Recycle Bin on a thread of its own, then the grid
 // is scanned again once (LibDeleteJob).
 
-static DWORD WINAPI lib_delete_thread(void *arg)
+// Deletes the job's cards with `del` (lib_recycle_files' answers), one after the other. A card that can't go is passed
+// by; at the player's first No it stops. Returns how many went.
+static i32 lib_delete_run(LibDeleteJob *job, int (*del)(Path *files))
 {
-    LibDeleteJob *job = (LibDeleteJob *)arg;
-    CoInitializeEx(0, COINIT_APARTMENTTHREADED);
     i32 gone = 0;
     for (i32 i = 0; i < job->count; i++) {
         Path went[LIB_ITEM_FILES]; // lib_recycle_files empties those already gone
         memcpy(went, job->files + LIB_ITEM_FILES * i, sizeof went);
-        int r = lib_recycle_files(job->files + LIB_ITEM_FILES * i, LIB_ITEM_FILES, g_app.ui.hwnd,
-                                  lib_recycle_flags(off_screen()));
+        int r = del(job->files + LIB_ITEM_FILES * i);
         job->went[i] = r == 0;
+        job->stopped = r == LIB_RECYCLE_NO;
+        if (job->stopped) {
+            log_line("library: the player said No: %d of %d stay", job->count - i, job->count);
+            break;
+        }
         if (!job->went[i]) {
             log_line("library: a file didn't go to the Recycle Bin (%d)", r);
             continue;
@@ -6126,6 +6156,16 @@ static DWORD WINAPI lib_delete_thread(void *arg)
         for (i32 k = 0; k < LIB_ITEM_KEYS; k++)
             if (u64 key = job->cache_keys[LIB_ITEM_KEYS * i + k]) lib_cache_drop(job->cache, key);
     }
+    return gone;
+}
+
+static DWORD WINAPI lib_delete_thread(void *arg)
+{
+    LibDeleteJob *job = (LibDeleteJob *)arg;
+    CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+    i32 gone = lib_delete_run(job, [](Path *files) {
+        return lib_recycle_files(files, LIB_ITEM_FILES, g_app.ui.hwnd, lib_recycle_flags(off_screen()));
+    });
     CoUninitialize();
     Event e = {};
     e.kind = EV_LIBRARY;

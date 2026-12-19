@@ -15855,7 +15855,7 @@ TEST(test_recycle_said)
     T(!strcmp(lib_recycle_said(0, false, true), "was deleted: its drive has no Recycle Bin"));
     T(!strcmp(lib_recycle_said(0, false, false), "was deleted (a test copy deletes outright)"));
     T(!strcmp(lib_recycle_said(2, false, true), "didn't go to the Recycle Bin"));
-    // Several cards: Ctrl+Z is offered only when all went, else it says how many did
+    // Several cards: it says how many went there when not all did
     char said[96];
     lib_bin_text(3, 3, "clips", said, sizeof said);
     T(!strcmp(said, "3 clips went to the Recycle Bin"));
@@ -15872,6 +15872,43 @@ TEST(test_recycle_said)
     T(!lib_ext_swap(&p, L".render.txt") && !p.s[0]);
     wcscpy_s(p.s, L"no dot");
     T(!lib_ext_swap(&p, L".wave") && !p.s[0]);
+}
+
+// A selection's delete passes by a card that can't go and stops at the first No: that card and those after it aren't
+// touched, and Ctrl+Z is for those in the Recycle Bin alone.
+TEST(test_delete_selection_no)
+{
+    static Path files[4 * LIB_ITEM_FILES];
+    static u64 keys[4], cache_keys[4 * LIB_ITEM_KEYS];
+    static bool went[4];
+    static int answers[4];
+    static i32 asked;
+    LibDeleteJob job = {};
+    job.files = files, job.keys = keys, job.went = went, job.cache_keys = cache_keys, job.count = 4;
+    auto run = [&](int a, int b, int c, int d) {
+        answers[0] = a, answers[1] = b, answers[2] = c, answers[3] = d;
+        asked = 0;
+        job.stopped = false;
+        memset(files, 0, sizeof files);
+        for (i32 i = 0; i < 4; i++) {
+            went[i] = false;
+            swprintf(files[LIB_ITEM_FILES * i].s, MAX_PATH, L"Z:\\none\\%d.mp4", i);
+            swprintf(files[LIB_ITEM_FILES * i + 1].s, MAX_PATH, L"Z:\\none\\%d.rkdr", i);
+        }
+        return lib_delete_run(&job, [](Path *) { return answers[asked++]; });
+    };
+    auto binned = [](const wchar_t *p, i64) { return !wcsstr(p, L"0.mp4"); }; // card 0 went for good
+    static Path sent[4 * LIB_ITEM_FILES];
+    i32 sent_n = 0;
+    T(run(0, 0, LIB_RECYCLE_NO, 0) == 2 && asked == 3 && job.stopped);
+    T(went[0] && went[1] && !went[2] && !went[3]);
+    T(lib_delete_binned(job, binned, sent, &sent_n) == 1 && sent_n == 2);
+    T(!wcscmp(sent[0].s, L"Z:\\none\\1.mp4") && !wcscmp(sent[1].s, L"Z:\\none\\1.rkdr"));
+    T(run(0, ERROR_SHARING_VIOLATION, 0, 0) == 3 && asked == 4 && !job.stopped && !went[1] && went[3]);
+    char said[96];
+    lib_bin_text(2, 1, "clips", said, sizeof said);
+    lib_stay_text(2, said, sizeof said);
+    T(!strcmp(said, "1 of 2 clips went to the Recycle Bin, 2 stay"));
 }
 
 TEST(test_recycle_restore)
