@@ -1602,6 +1602,72 @@ static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to, bool vi
 static i32 share_try_again(i32 *video_kbps, i64 size, i64 ceiling, i64 limit, f64 audio_bytes, u8 vendor, i32 attempt,
                            const char *what, u32 id, char *out, i32 out_cap);
 
+// An EBML number at d[*at], of `len` bytes: an element's ID with its length marker, or its size (-1 when the file says
+// it isn't known). False at the end of the data.
+static bool ebml_num(const u8 *d, i64 len, i64 *at, bool id, i64 *out)
+{
+    if (*at >= len || !d[*at]) return false;
+    i32 n = 1;
+    while (!(d[*at] & (0x80 >> (n - 1)))) n++;
+    if (*at + n > len) return false;
+    u64 v = 0;
+    for (i32 i = 0; i < n; i++) v = v << 8 | d[*at + i];
+    *at += n;
+    u64 mask = (1ull << (7 * n)) - 1;
+    *out = id ? (i64)v : (v & mask) == mask ? -1 : (i64)(v & mask);
+    return true;
+}
+
+// Where the sound on disk in a stream's file ends, from the stream's start; -1 when none is there yet. Only whole
+// clusters count: the last one is still with the writer.
+static i64 mka_sound_end_us(const u8 *d, i64 len)
+{
+    i64 at = 0, id, size, cluster_ms = 0, end = -1;
+    while (ebml_num(d, len, &at, true, &id) && ebml_num(d, len, &at, false, &size)) {
+        bool cluster = id == 0x1F43B675;
+        if (cluster && (size < 0 || size > len - at)) break;
+        if (id == 0x18538067 || cluster || id == 0xA0) continue; // the segment, a cluster, a block group: gone into
+        if (size < 0 || size > len - at) break;
+        if (id == 0xE7) { // the cluster's time
+            cluster_ms = 0;
+            for (i64 i = 0; i < size; i++) cluster_ms = cluster_ms << 8 | d[at + i];
+        } else if ((id == 0xA3 || id == 0xA1) && size >= 4) { // a block: its track, then its time in the cluster
+            i64 block_end = (cluster_ms + (i16)(d[at + 1] << 8 | d[at + 2])) * 1000 + OPUS_PACKET_US;
+            if (block_end > end) end = block_end;
+        }
+        at += size;
+    }
+    return end;
+}
+
+// Sound reaches the disk about a second at a time, so a stream being written is this far behind at most; one further
+// behind has stopped.
+static const i64 SOUND_BEHIND_US = 1500000;
+static const u32 SOUND_WAIT_MS = 1200; // the longest a save waits for it
+
+// How many of the buffer's streams are being written and haven't reached `to` on disk yet.
+static i32 sound_behind(const Path &buffer_dir, const BufferIdx &b, i64 to)
+{
+    if (now_us() - to > SOUND_BEHIND_US) return 0;
+    Path audio_dir = path_join(buffer_dir, L"audio");
+    i32 n = 0;
+    for (i32 s = 0; s < b.stream_count; s++) {
+        const AudioStreamInfo &st = b.streams[s];
+        if (!st.seg_count || st.start_us >= to) continue;
+        const AudioSeg &last = b.audio_segs[st.first_seg + st.seg_count - 1];
+        if (!last.open) continue;
+        wchar_t name[COUNT(last.name)];
+        utf8_to_wide(last.name, name, COUNT(name));
+        i64 len = 0;
+        char *d = read_file(path_join(sub_dir(audio_dir, st.dir), name).s, &len);
+        i64 end = d ? mka_sound_end_us((const u8 *)d, len) : -1;
+        free(d);
+        i64 reached = end < 0 ? last.start_us : st.start_us + end;
+        if (reached < to && now_us() - reached < SOUND_BEHIND_US) n++;
+    }
+    return n;
+}
+
 static i64 save_run(SaveWork *w, char *out, i32 out_cap)
 {
     const SaveRequest &req = w->req;
@@ -1651,6 +1717,21 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         snprintf(out, out_cap, "out of memory reading the buffer");
         return SAVE_EV_FAILED;
     }
+    // The sound up to `to` gets a moment to reach the disk, all the streams together
+    u64 t_sound = GetTickCount64();
+    i32 behind = sound_behind(w->cfg.buffer_dir, w->buf, req.to_us), left = behind;
+    while (left && GetTickCount64() - t_sound < SOUND_WAIT_MS) {
+        if (save_cancelled(req.id)) return SAVE_EV_CANCELLED;
+        Sleep(50);
+        if (!buffer_read_cached(w->cfg.buffer_dir, &w->buf)) {
+            snprintf(out, out_cap, "out of memory reading the buffer");
+            return SAVE_EV_FAILED;
+        }
+        left = sound_behind(w->cfg.buffer_dir, w->buf, req.to_us);
+    }
+    if (behind)
+        log_line("save %u: waited %.2f s for the sound of %d streams, %d of them still short", req.id,
+                 (GetTickCount64() - t_sound) / 1000.0, behind, left);
     u64 t_read = GetTickCount64();
     BufferIdx &b = w->buf;
     i32 first, end = segs_pick(b, req.from_us, req.to_us, &first);

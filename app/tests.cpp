@@ -5624,6 +5624,12 @@ TEST(test_save_sound_tail)
     w->req.kind = SAVE_CLIP;
     w->req.from_us = t0 + 500000;
     w->req.to_us = t0 + 7950000;
+    // Only the mic is waited for
+    static BufferIdx idx;
+    T(buffer_read(root, &idx) && idx.stream_count == 2);
+    T(sound_behind(root, idx, w->req.to_us) == 1);
+    T(sound_behind(root, idx, t0 + 3000000) == 0);
+    buffer_idx_free(&idx);
     TestMoreSound more = {&mic, tone + to_end * 2, 2 * 48000, 600, false};
     HANDLE th = CreateThread(0, 0, test_more_sound, &more, 0, 0);
     char out[1024];
