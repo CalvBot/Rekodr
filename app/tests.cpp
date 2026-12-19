@@ -5539,6 +5539,131 @@ TEST(test_player_scrub_bench)
     timeEndPeriod(1);
 }
 
+// Sound an app or the mic goes on making while a save runs.
+struct TestMoreSound {
+    AudioEnc  *enc;
+    const f32 *from;
+    i64        frames;
+    u32        after_ms;
+    bool       ok;
+};
+
+static DWORD WINAPI test_more_sound(void *arg)
+{
+    TestMoreSound *m = (TestMoreSound *)arg;
+    Sleep(m->after_ms);
+    m->ok = audio_enc_write(m->enc, m->from, m->frames);
+    return 0;
+}
+
+// A clip saved the moment it's asked for: sound reaches the buffer's files in blocks of about a second, and the clip
+// still has the sound from just before the press. A stream that has stopped being written, its last file still open,
+// doesn't hold the save up.
+TEST(test_save_sound_tail)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_save_sound_tail", "no ffmpeg");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-soundtail-%u", temp, GetCurrentProcessId());
+    auto put = [](const Path &p, const char *text) {
+        FILE *f = _wfopen(p.s, L"wb");
+        if (f) { fputs(text, f); fclose(f); }
+    };
+    // 8 s of finished footage
+    Path run = path_join(path_join(root, L"video"), L"run1");
+    SHCreateDirectoryExW(0, run.s, 0);
+    wchar_t args[4096] = {};
+    static const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+                                      "testsrc2=size=320x180:rate=30:duration=8", "-c:v", "libx264", "-preset",
+                                      "ultrafast", "-g", "60", "-bf", "0", "-pix_fmt", "yuv420p", "-f", "segment",
+                                      "-segment_time", "2", "-segment_format", "matroska", "-reset_timestamps", "0",
+                                      "-segment_list_type", "csv", "-segment_list"};
+    arg_list(args, COUNT(args), vid, COUNT(vid));
+    cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
+    cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
+    T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+
+    // Sound from half a second before the footage, so its blocks end in the middle of the footage's seconds: the
+    // mic's up to the end of the footage, then on while the save runs, and an app's that stopped halfway
+    static f32 tone[11 * 48000 * 2];
+    for (i32 i = 0; i < COUNT(tone) / 2; i++) tone[i * 2] = tone[i * 2 + 1] = 0.3f * sinf(i * 440 * 6.2831853f / 48000);
+    static AudioEnc mic, app;
+    Path mic_dir = path_join(path_join(root, L"audio"), L"s1_mic_0");
+    Path app_dir = path_join(path_join(root, L"audio"), L"s2_app_0");
+    SHCreateDirectoryExW(0, mic_dir.s, 0);
+    SHCreateDirectoryExW(0, app_dir.s, 0);
+    const i64 to_end = (i64)(8.55 * 48000);
+    T(audio_enc_open(&mic, mic_dir) && audio_enc_write(&mic, tone, to_end));
+    T(audio_enc_open(&app, app_dir) && audio_enc_write(&app, tone, 4 * 48000));
+
+    // The footage ended this moment
+    const i64 t0 = now_us() - 8050000;
+    char text[256];
+    snprintf(text, sizeof text, "%lld 30", t0);
+    put(path_join(run, L"anchor.txt"), text);
+    snprintf(text, sizeof text, "{\"kind\":\"mic\",\"exe\":\"mic\",\"start_us\":%lld}", t0 - 500000);
+    put(path_join(mic_dir, L"meta.json"), text);
+    snprintf(text, sizeof text, "{\"kind\":\"app\",\"exe\":\"game.exe\",\"start_us\":%lld}", t0 - 500000);
+    put(path_join(app_dir, L"meta.json"), text);
+
+    SaveWork *w = &g_save_work;
+    memset(w, 0, sizeof *w);
+    w->req.audio = CLIP_AUDIO_DEFAULT;
+    w->cfg.buffer_dir = root;
+    w->cfg.work_dir = path_join(root, L"work");
+    w->cfg.save_dir = path_join(root, L"saved");
+    CreateDirectoryW(w->cfg.work_dir.s, 0);
+    str_set(w->cfg.codec, "h264");
+    w->cfg.vendor = VENDOR_CPU;
+    w->req.id = 330;
+    w->req.kind = SAVE_CLIP;
+    w->req.from_us = t0 + 500000;
+    w->req.to_us = t0 + 7950000;
+    TestMoreSound more = {&mic, tone + to_end * 2, 2 * 48000, 600, false};
+    HANDLE th = CreateThread(0, 0, test_more_sound, &more, 0, 0);
+    char out[1024];
+    u64 ms = GetTickCount64();
+    bool saved = save_run(w, out, sizeof out) == SAVE_EV_DONE;
+    ms = GetTickCount64() - ms;
+    if (th) WaitForSingleObject(th, INFINITE), CloseHandle(th);
+    T(audio_enc_close(&mic));
+    T(audio_enc_close(&app));
+    T(more.ok);
+    T(saved);
+
+    // How loud the clip is in the middle, and from a third to a tenth of a second before the press
+    Path raw = path_join(root, L"raw.f32");
+    wchar_t c[2048] = {};
+    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"};
+    arg_list(c, COUNT(c), head, COUNT(head));
+    cmd_arg8(c, COUNT(c), out);
+    static const char *const tail[] = {"-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "f32le"};
+    arg_list(c, COUNT(c), tail, COUNT(tail));
+    cmd_arg(c, COUNT(c), raw.s);
+    T(saved && proc_run(ffmpeg.s, c, 60000, 0, 0) == 0);
+    static f32 got[10 * 48000];
+    FILE *rf = _wfopen(raw.s, L"rb");
+    i32 n = rf ? (i32)fread(got, 4, COUNT(got), rf) : 0;
+    if (rf) fclose(rf);
+    auto level = [&](f64 from, f64 to) {
+        f64 sum = 0;
+        i32 a = (i32)(from * 48000), z = (i32)(to * 48000);
+        for (i32 i = a; i < z && i < n; i++) sum += got[i] * got[i];
+        return sqrt(sum / (z - a));
+    };
+    f64 middle = level(5, 6), press = level(7.65, 7.85);
+    printf("sound tail: %.3f in the middle, %.3f just before the press, saved in %llu ms\n", middle, press, ms);
+    T(middle > 0.05);
+    T(press > middle / 2);
+    T(ms < 10000);
+    T(remove_tree(root));
+}
+
 TEST(test_save_overlap)
 {
     Path ffmpeg = {};
