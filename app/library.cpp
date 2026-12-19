@@ -510,6 +510,7 @@ static struct {
     i32          count;
     u32          gen;    // a new list
     LONG         writes; // g_lib_note_writes when its scan began
+    Path         save_dir; // the save folder it's of
 } g_lib_notes;
 static volatile LONG g_lib_note_writes; // notes written by the UI thread, so a list from a scan begun before isn't taken
 
@@ -1066,6 +1067,7 @@ static void lib_notes_scan(const Path &save_dir, LibItem *items, i32 n, LONG wri
     g_lib_notes.list = snaps;
     g_lib_notes.count = sn;
     g_lib_notes.writes = writes;
+    g_lib_notes.save_dir = save_dir;
     g_lib_notes.gen++;
     ReleaseSRWLockExclusive(&g_lib.lock);
     lib_note_snaps_free(old, old_n);
@@ -2243,6 +2245,26 @@ static void lib_folders_parse(char *text)
 
 enum { LIB_LISTS_RETRY_MS = 2000 };
 static u64 g_lib_lists_try_ms; // GetTickCount64 from which unread lists are tried again
+static Path g_lib_lists_dir;   // the save folder the lists are of
+static bool g_lib_filed_known; // which cards are in the folders was taken from a scan since the lists were loaded
+
+// The folders a card was in as last written to its file: a hash of its folder lines, by key, so lib_folders_save
+// writes only the cards that changed
+struct LibFiledSaved { u64 key, hash; };
+static LibFiledSaved g_lib_filed_saved[LIB_MAX_ITEMS];
+static i32           g_lib_filed_saved_count;
+
+// Lets go of the lists when they are another save folder's than the one set now. True when it did.
+static bool lib_lists_moved()
+{
+    Library &lib = g_app.library;
+    if (!lib.folders_loaded && !lib.folders_unread) return false;
+    if (!_wcsicmp(g_lib_lists_dir.s, g_app.config.save_dir.s)) return false;
+    lib.folders_loaded = lib.folders_unread = g_lib_filed_known = false;
+    lib.folder_count = lib.favourite_count = lib.filed_count = g_lib_filed_saved_count = 0;
+    lib.folder_renaming = 0;
+    return true;
+}
 
 // Reads the folders and the favourites, both or neither, as a folder's rename and delete change both. While one can't
 // be read nothing is taken from them and nothing written to them (lib_lists_ready), and they are tried again every
@@ -2250,12 +2272,15 @@ static u64 g_lib_lists_try_ms; // GetTickCount64 from which unread lists are tri
 static bool lib_lists_load()
 {
     Library &lib = g_app.library;
+    lib_lists_moved();
     if (lib.folders_loaded) return true;
     if (lib.folders_unread && GetTickCount64() < g_lib_lists_try_ms) return false;
     lib_lists_to_data(g_app.config.save_dir);
     char *folders = 0, *favourites = 0;
     bool ok = lib_list_read(lib_folders_file(), &folders) && lib_list_read(lib_favourites_file(), &favourites);
     bool first = !lib.folders_unread;
+    g_lib_lists_dir = g_app.config.save_dir;
+    g_lib_filed_known = false;
     if (ok) {
         lib_folders_parse(folders);
         lib_favourites_parse(favourites);
@@ -2280,11 +2305,15 @@ static bool lib_lists_ready()
     return false;
 }
 
-// The folders a card was in as last written to its file: a hash of its folder lines, by key, so lib_folders_save
-// writes only the cards that changed
-struct LibFiledSaved { u64 key, hash; };
-static LibFiledSaved g_lib_filed_saved[LIB_MAX_ITEMS];
-static i32           g_lib_filed_saved_count;
+// Whether cards may be put in folders or taken out, and folders renamed or deleted: each card's file is written with
+// all the folders it is in, so those have to be known first.
+static bool lib_filing_ready()
+{
+    if (!lib_lists_ready()) return false;
+    if (g_lib_filed_known) return true;
+    lib_message(true, "The folders are still being read: nothing changed. Try again in a moment");
+    return false;
+}
 
 // A card's folder lines ("clips | <folder>") as its file keeps them, and their hash (0 for none)
 static u64 lib_folder_lines(u64 mask, char (*lines)[80], i32 *n)
@@ -2350,17 +2379,19 @@ static void lib_folders_save()
     if (!ok) lib_message(true, "Couldn't save the folders");
 }
 
-// The newest scan's comments, tags and folders as the cards' notes, when no note was written since that scan began
-// (else a scan is asked for). `force`: whatever list was taken last.
+// The newest scan's comments, tags and folders as the cards' notes, when it is of the save folder set now and no note
+// was written since it began (else a scan is asked for). `force`: whatever list was taken last.
 static void lib_notes_apply(bool force)
 {
     Library &lib = g_app.library;
     static u32 applied;
     AcquireSRWLockShared(&g_lib.lock);
-    bool take = g_lib_notes.list && (force || g_lib_notes.gen != applied);
+    bool take = g_lib_notes.list && (force || g_lib_notes.gen != applied) &&
+                !_wcsicmp(g_lib_notes.save_dir.s, g_app.config.save_dir.s);
     bool stale = take && g_lib_notes.writes != InterlockedCompareExchange(&g_lib_note_writes, 0, 0);
     if (take && !stale) {
         applied = g_lib_notes.gen;
+        g_lib_filed_known = lib.folders_loaded;
         for (i32 i = 0; i < g_clip_comment_count; i++) free(g_clip_comments[i].text);
         g_clip_comment_count = g_clip_tag_count = lib.filed_count = g_lib_filed_saved_count = 0;
         for (i32 i = 0; i < g_lib_notes.count; i++) {
@@ -2510,7 +2541,7 @@ static void lib_folder_rename(i32 i, const char *to)
     LibFolder &fo = lib.folders[i];
     char n[64];
     lib_folder_clean(n, to);
-    if (!*n || !strcmp(n, fo.name)) return;
+    if (!*n || !strcmp(n, fo.name) || !lib_filing_ready()) return;
     if (lib_folder_find(fo.view, n) >= 0) {
         lib_message(true, "There's already a folder called %s", n);
         return;
@@ -2532,6 +2563,7 @@ static void lib_folder_delete(i32 i)
 {
     Library &lib = g_app.library;
     LibFolder &fo = lib.folders[i];
+    if (!lib_filing_ready()) return;
     if (fo.view == lib.view && !strcmp(lib.folder, fo.name)) lib.folder[0] = 0;
     lib_message(false, "Deleted the folder %s", fo.name);
     lib_favourite_set(lib_view_word(fo.view), fo.name, false);
@@ -2550,6 +2582,7 @@ static void lib_folder_delete(i32 i)
 static void lib_folder_put(const LibItem &it, i32 i, bool in)
 {
     Library &lib = g_app.library;
+    if (!lib_filing_ready()) return;
     u64 m = lib_folder_mask(it.key), b = 1ull << i;
     if (((m & b) != 0) == in) return;
     lib_folder_mask_set(it.key, in ? m | b : m & ~b);
@@ -5712,7 +5745,7 @@ static void lib_item_menu(LibRenameFn *rename_start = 0)
         }
         if (n) ImGui::Separator();
         if (kit_menu_item(ICON_NEW_FOLDER, "New folder")) {
-            i32 i = lib_folder_new("New folder");
+            i32 i = lib_filing_ready() ? lib_folder_new("New folder") : -1;
             if (i >= 0) {
                 lib_folder_put(it, i, true);
                 lib_folder_rename_start(i);
@@ -6209,6 +6242,7 @@ static const char *lib_noun(i32 n)
 static void lib_sel_folder_put(i32 fi, bool in)
 {
     Library &lib = g_app.library;
+    if (!lib_filing_ready()) return;
     static i32 idx[LIB_MAX_ITEMS];
     i32 n = lib_sel_indices(idx);
     u64 b = 1ull << fi;
@@ -6523,7 +6557,7 @@ static void lib_sel_bar(ImVec2 at, f32 right, i32 n)
         }
         if (shown) ImGui::Separator();
         if (kit_menu_item(ICON_NEW_FOLDER, "New folder", false, kit_px(200))) {
-            i32 i = lib_folder_new("New folder");
+            i32 i = lib_filing_ready() ? lib_folder_new("New folder") : -1;
             if (i >= 0) {
                 lib_sel_folder_put(i, true);
                 lib_folder_rename_start(i);
@@ -9062,7 +9096,9 @@ static void screen_library()
     Library &lib = g_app.library;
     if (!lib.scanned && !lib.scanning) library_rescan();
     lib_watch_poll();
-    if (!lib.folders_loaded && lib_lists_load()) lib_refilter();
+    bool moved = lib_lists_moved();
+    if ((!lib.folders_loaded && lib_lists_load()) || moved) lib_refilter();
+    if (lib.folders_loaded && !g_lib_filed_known && !lib.scanning) library_rescan(); // the last was of another
     f32 fh = ImGui::GetFrameHeight(), switch_w = kit_px(2 * 104 + 4); // both switches are switch_w by fh
     if (!lib.player.open) lib_side_list(fh, switch_w);
 

@@ -9527,6 +9527,41 @@ TEST(test_library_lists_unread)
         T(same(favourites, "clips | Best\r\ngames | Rust\r\n"));
     }
     g_read_fail = 0;
+    // Another save folder has lists of its own: those of the one before aren't written over them, and no card is put in
+    // a folder, and no folder renamed or deleted, before a scan of the new one has told what is in them
+    Path other = path_join(root, L"other"), other_folders = path_join(save_data_dir(other), L"folders.txt");
+    SHCreateDirectoryExW(0, save_data_dir(other).s, 0);
+    T(write_whole_file(other_folders.s, "folder | clips | Theirs\r\n"));
+    auto scanned = [](const Path &dir) {
+        LibItem none = {};
+        lib_notes_scan(dir, &none, 0, InterlockedCompareExchange(&g_lib_note_writes, 0, 0));
+        lib_notes_apply(false);
+    };
+    static LibItem card;
+    card = {};
+    card.key = 0x77;
+    scanned(save);
+    T(lib_filing_ready());
+    lib_folder_put(card, 0, true);
+    T(lib_folder_mask(card.key) == 1);
+    g_app.config.save_dir = other;
+    T(lib_lists_load() && lib.folder_count == 1 && !strcmp(lib.folders[0].name, "Theirs") && !lib.favourite_count);
+    T(!lib.filed_count);
+    for (i32 k = 0; k < 2; k++) {
+        lib.message[0] = 0;
+        lib_folder_put(card, 0, true);
+        lib_folder_rename(0, "Ours");
+        lib_folder_delete(0);
+        T(lib.message[0] && !lib.filed_count && lib.folder_count == 1);
+        T(same(other_folders, "folder | clips | Theirs\r\n"));
+        scanned(save); // one of the folder before, which ends now, tells nothing about this one
+    }
+    scanned(other);
+    lib_folder_put(card, 0, true);
+    T(lib_folder_mask(card.key) == 1);
+    lib_folder_rename(0, "Ours");
+    T(same(other_folders, "folder | clips | Ours\r\n"));
+    T(same(folders, "folder | clips | Best\r\nfolder | sessions | Old\r\nfolder | clips | New folder\r\n"));
     // A save folder with no Data yet has none, which is known; one on a drive that isn't there isn't
     unload();
     g_app.config.save_dir = path_join(root, L"new");
@@ -9540,7 +9575,10 @@ TEST(test_library_lists_unread)
         T(!lib_lists_load() && lib.folders_unread);
     }
     unload();
-    g_app.config.save_dir = keep_save;
+    lib_note_snaps_free(g_lib_notes.list, g_lib_notes.count);
+    g_lib_notes = {};
+    lib.filed_count = 0;
+    g_lib_lists_dir = g_app.config.save_dir = keep_save;
     g_app.paths.config_dir = keep_dir;
     memcpy(lib.folders, keep_folders, sizeof keep_folders);
     memcpy(lib.favourites, keep_favourites, sizeof keep_favourites);
