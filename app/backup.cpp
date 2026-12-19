@@ -10,6 +10,9 @@
 // nothing; with one that can't be read there is no run. Nor is there when the two folders are one, one is inside the
 // other, or that can't be found out.
 //
+// 0.3.1 kept no list. The first run with no list on this PC, over a backup with 0.3.1's Deleted.txt in it, renames a
+// file there that differs from the save folder's by that name to "<name> (older)" and copies the new one beside it.
+//
 // A clip or Data file deleted from the save folder stays at the backup for 30 days from the run that first finds it
 // gone. Nothing counts as deleted in a folder that couldn't be listed whole. Sessions the save folder let go stay at
 // the backup until the cap needs their room. Files written in the last two minutes wait for the next run. It runs a
@@ -36,6 +39,7 @@ struct BackupFile {
     bool unknown;          // its folder in the save folder couldn't be listed whole: missing there says nothing
     bool changed;          // the save folder's isn't what was last copied, or the backup has none
     bool fresh;            // written in the last two minutes, so maybe still being written: not copied this run
+    bool older;            // the backup's file by this name is to be renamed first (backup_older)
 };
 
 struct Backup {
@@ -550,8 +554,16 @@ static bool backup_free(const Path &to, u64 *bytes)
     }
 }
 
-// Whether the backup's file still is the copy we left there, looked at just before it's deleted or written over, and
-// isn't the save folder's own file by another way (a link).
+// Whether the backup's file is another than the save folder's, which a link can lead to as well. False too when that
+// can't be told.
+static bool backup_two_files(const BackupFile &e)
+{
+    BackupFolder s, d;
+    return !backup_folder(path_join(g_backup.from, e.rel).s, &s) && !backup_folder(path_join(g_backup.to, e.rel).s, &d) &&
+           (s.volume != d.volume || s.id != d.id);
+}
+
+// Whether the backup's file still is the copy we left there, looked at just before it's deleted or written over.
 static bool backup_as_left(const BackupFile &e)
 {
     Path dst = path_join(g_backup.to, e.rel);
@@ -560,10 +572,40 @@ static bool backup_as_left(const BackupFile &e)
         !backup_stamp_same(((u64)a.nFileSizeHigh << 32) | a.nFileSizeLow, backup_ft(a.ftLastWriteTime), e.bk_size,
                            e.bk_written))
         return false;
-    if (!e.at_src) return true;
-    BackupFolder s, d;
-    return !backup_folder(path_join(g_backup.from, e.rel).s, &s) && !backup_folder(dst.s, &d) &&
-           (s.volume != d.volume || s.id != d.id);
+    return !e.at_src || backup_two_files(e);
+}
+
+// Whether this is the first run over a backup 0.3.1 made: no list of ours on this PC, for any folders, and its
+// Deleted.txt is there.
+static bool backup_first_run()
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(g_app.paths.local_dir, L"backup-*.txt").s, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        FindClose(h);
+        return false;
+    }
+    return GetLastError() == ERROR_FILE_NOT_FOUND && path_exists(path_join(g_backup.to, L"Deleted.txt").s);
+}
+
+// Renames the backup's file to the first free of "<name> (older).<ext>", "<name> (older 2).<ext>" and so on, never over
+// another file. False when it couldn't: it's where it was.
+static bool backup_older(const BackupFile &e)
+{
+    Path was = path_join(g_backup.to, e.rel);
+    const wchar_t *dot = wcsrchr(was.s, L'.'), *slash = wcsrchr(was.s, L'\\');
+    if (!dot || dot < slash) dot = was.s + wcslen(was.s);
+    if (!backup_two_files(e)) return false;
+    for (i32 n = 1; n < 100; n++) {
+        wchar_t number[8] = L"";
+        if (n > 1) swprintf(number, COUNT(number), L" %d", n);
+        Path to = {};
+        if (swprintf(to.s, MAX_PATH, L"%.*s (older%s)%s", (int)(dot - was.s), was.s, number, dot) < 0) return false;
+        if (MoveFileExW(was.s, to.s, 0)) return true;
+        DWORD err = GetLastError();
+        if (err != ERROR_ALREADY_EXISTS && err != ERROR_FILE_EXISTS) return false;
+    }
+    return false;
 }
 
 static void backup_blocked(const BackupFile &e)
@@ -695,7 +737,33 @@ static void backup_run(bool measure)
         free(own.e);
         return;
     }
+    // A file to be renamed leaves its name free, so it's planned as one the backup doesn't have
+    if (!listed && backup_first_run())
+        for (i32 i = 0; i < l.n; i++) {
+            BackupFile &e = l.f[i];
+            if (!e.at_src || !e.at_bk || e.ours) continue;
+            e.older = e.changed = true;
+            e.at_bk = false;
+        }
     backup_plan(l.f, l.n, backup_cap(g_backup.cap_gb, left + held), now, g_backup.sessions, listed > 0);
+    // All of them before the list is written, as the next run renames none. One still being written makes room too: the
+    // next run copies it
+    u64 older = 0;
+    for (i32 i = 0; i < l.n; i++) {
+        BackupFile &e = l.f[i];
+        if (!e.older) continue;
+        if (g_backup.stop) { // with no list written, the next start's run does the rest
+            free(l.f);
+            free(own.e);
+            return;
+        }
+        if ((e.act == BK_COPY || e.fresh) && backup_older(e)) {
+            older += e.bk_size;
+        } else {
+            e.at_bk = true;
+            e.act = BK_SKIP;
+        }
+    }
     for (i32 i = 0; i < l.n; i++) {
         const BackupFile &e = l.f[i];
         g_backup.total += e.act == BK_COPY;
@@ -726,6 +794,7 @@ static void backup_run(bool measure)
     if (!g_backup.stop && !g_backup.error[0]) own.last = backup_now_100ns();
     save();
     backup_count(l, used, &others);
+    others += older;
     EnterCriticalSection(&g_backup.lock);
     memcpy(g_backup.used, used, sizeof used);
     g_backup.others = others;

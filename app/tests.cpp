@@ -7024,6 +7024,65 @@ TEST(test_backup_other_files)
     T(kept() && !e.ours && g_backup.blocked == 2);
 }
 
+// The first run over a backup 0.3.1 made, which has no list: a file there that differs from the save folder's is renamed
+// beside itself and the new one goes in, over nothing. No later run renames any, nor one whose list is damaged.
+TEST(test_backup_first_run)
+{
+    {
+        BackupTest b(L"backup-first");
+        b.put(b.to, L"Deleted.txt", "", 7200);
+        b.put(b.to, L"Data\\favourites.txt", "old", 7200);
+        b.put(b.to, L"Data\\favourites (older).txt", "taken", 7200);
+        b.put(b.to, L"Data\\fresh.rkdr", "before", 7200);
+        b.put(b.to, L"Clips\\2026\\a.mp4", "aaaa", 7200);
+        b.put(b.to, L"Clips\\2026\\b.mp4", "uncut", 7200);
+        b.put(b.to, L"Clips\\2026\\gone.mp4", "gone", 7200);
+        b.put(b.from, L"Data\\favourites.txt", "newer", 3600);
+        b.put(b.from, L"Data\\fresh.rkdr", "after", 10);
+        b.put(b.from, L"Clips\\2026\\a.mp4", "aaaa", 7200);
+        b.put(b.from, L"Clips\\2026\\b.mp4", "cut", 3600);
+        auto older = [&] {
+            return b.holds(b.to, L"Data\\favourites (older).txt", "taken") &&
+                   b.holds(b.to, L"Data\\favourites (older 2).txt", "old") &&
+                   b.holds(b.to, L"Data\\fresh (older).rkdr", "before") &&
+                   b.holds(b.to, L"Clips\\2026\\b (older).mp4", "uncut") && b.holds(b.to, L"Clips\\2026\\gone.mp4", "gone") &&
+                   b.holds(b.to, L"Clips\\2026\\a.mp4", "aaaa") && !path_exists(path_join(b.to, L"Clips\\2026\\a (older).mp4").s);
+        };
+        T(b.run() == BACKUP_DONE && g_backup.done == 2 && !g_backup.blocked && !g_backup.dropped && older());
+        T(b.holds(b.to, L"Data\\favourites.txt", "newer") && b.holds(b.to, L"Clips\\2026\\b.mp4", "cut") &&
+          !path_exists(path_join(b.to, L"Data\\fresh.rkdr").s));
+        T(g_backup.used[BK_CLIP] == 7 && g_backup.used[BK_DATA] == 5 && g_backup.others == 5 + 3 + 6 + 5 + 4);
+        b.put(b.from, L"Data\\fresh.rkdr", "after", 600);
+        T(b.run() == BACKUP_DONE && g_backup.done == 1 && !g_backup.blocked && b.holds(b.to, L"Data\\fresh.rkdr", "after") && older());
+
+        // From then on another file with a clip's name stays, with the list read and with it damaged
+        b.put(b.to, L"Clips\\2026\\b.mp4", "another", 60);
+        auto stays = [&] {
+            return g_backup.blocked == 1 && !g_backup.done && b.holds(b.to, L"Clips\\2026\\b.mp4", "another") &&
+                   !path_exists(path_join(b.to, L"Clips\\2026\\b (older 2).mp4").s) && older();
+        };
+        T(b.run() == BACKUP_DONE && stays());
+        T(write_whole_file(b.list().s, "damaged") && b.run() == BACKUP_DONE && stays());
+    }
+    {
+        // Held by another program, so it can't be renamed: it stays, and the clip isn't copied. One past the cap isn't
+        // renamed for nothing
+        BackupTest b(L"backup-first-held");
+        b.put(b.to, L"Deleted.txt", "", 7200);
+        b.put(b.to, L"Data\\favourites.txt", "old", 7200);
+        b.put(b.to, L"Clips\\2026\\a.mp4", "uncut", 7200);
+        b.put(b.from, L"Data\\favourites.txt", "newer", 3600);
+        b.put(b.from, L"Clips\\2026\\a.mp4", "cut", 3600);
+        g_backup.cap_gb = 6e-9f;
+        HANDLE h = CreateFileW(path_join(b.to, L"Data\\favourites.txt").s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+        T(b.run() == BACKUP_DONE && g_backup.blocked == 2 && !g_backup.done);
+        CloseHandle(h);
+        T(b.holds(b.to, L"Data\\favourites.txt", "old") && b.holds(b.to, L"Clips\\2026\\a.mp4", "uncut") &&
+          !path_exists(path_join(b.to, L"Data\\favourites (older).txt").s) &&
+          !path_exists(path_join(b.to, L"Clips\\2026\\a (older).mp4").s));
+    }
+}
+
 // The save folder is another one now, as after its drive died: the copies from the one before all stay.
 TEST(test_backup_new_save_folder)
 {
