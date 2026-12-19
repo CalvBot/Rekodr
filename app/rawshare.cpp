@@ -192,7 +192,7 @@ static void raw_save_locked()
     }
     Path p = raw_store_path();
     if (!n) {
-        DeleteFileW(p.s);
+        delete_file(p.s);
         free(text);
         return;
     }

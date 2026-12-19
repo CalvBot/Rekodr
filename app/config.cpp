@@ -1625,7 +1625,7 @@ static bool config_kept_read(Config *c, const Paths &paths, bool take)
             if (!strcmp(key, k)) config_set(c, key, value);
     }
     fclose(f);
-    if (take) DeleteFileW(p.s);
+    if (take) delete_file(p.s);
     return true;
 }
 

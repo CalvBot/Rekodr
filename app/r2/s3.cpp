@@ -404,7 +404,7 @@ static void r2_found_again()
     g_r2.lost[0] = 0;
     g_r2.lost_read = true;
     ReleaseSRWLockExclusive(&g_r2.lock);
-    if (had) DeleteFileW(r2_lost_file().s);
+    if (had) delete_file(r2_lost_file().s);
 }
 
 // The bucket's answer to a request: one saying the bucket is gone, or the Worker's empty 404 for a key it doesn't
@@ -642,7 +642,7 @@ static bool r2_mark_bucket(const R2Conf &c)
         return false;
     }
     log_line("r2: marked the bucket %s as Rekodr's", c.bucket);
-    DeleteFileW(r2_made_file().s);
+    delete_file(r2_made_file().s);
     return true;
 }
 

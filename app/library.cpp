@@ -576,7 +576,8 @@ static void lib_lists_to_data(const Path &save_dir)
     if (path_exists(fav.s)) {
         SHCreateDirectoryExW(0, data.s, 0);
         if (!path_exists(fav_to.s)) {
-            if (MoveFileExW(fav.s, fav_to.s, MOVEFILE_COPY_ALLOWED)) DeleteFileW(fav.s);
+            FileChange change;
+            if (change.ok && MoveFileExW(fav.s, fav_to.s, MOVEFILE_COPY_ALLOWED)) DeleteFileW(fav.s);
         } else if (char *old = read_file(fav.s, 0)) { // both: Data's, with the settings folder's lines it hasn't
             char *have = read_file(fav_to.s, 0);
             bool ok = false;
@@ -592,7 +593,7 @@ static void lib_lists_to_data(const Path &save_dir)
                 free(have);
             }
             free(old);
-            if (ok) DeleteFileW(fav.s);
+            if (ok) delete_file(fav.s);
         }
     }
     Path fo = path_join(g_app.paths.config_dir, L"folders.txt"), fo_to = path_join(data, L"folders.txt");
@@ -701,7 +702,7 @@ static void lib_old_lists_done(const Path &save_dir)
             if (!x.key && folders && !wcscmp(l.file, L"folders.txt")) x.moved = lib_has_line(folders, x.a);
             left += !x.moved, moved += x.moved;
         }
-        if (!left) DeleteFileW(p.s);
+        if (!left) delete_file(p.s);
         else if (moved)
             if (FILE *f = file_new(p)) {
                 for (i32 i = 0; i < l.count; i++) {

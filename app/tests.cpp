@@ -19779,6 +19779,62 @@ TEST(test_update_goes_back)
     GetFileAttributesExW(edit.s, GetFileExInfoStandard, &now);
     T(!CompareFileTime(&was.ftLastWriteTime, &now.ftLastWriteTime)); // its own time
     T(file_is(rkdr, "rkdr 1", 6));
+
+    // While a rollback runs, no other thread deletes, moves or replaces what it put back; the thread rolling back can,
+    // and everyone can again once it's over
+    struct Other {
+        Path config, local, data;
+        bool ok[4];
+    } other = {config, local, data, {}};
+    auto change = [](void *arg) -> DWORD {
+        Other &o = *(Other *)arg;
+        Path comments = path_join(o.config, L"comments.txt"), sessions = path_join(o.local, L"sessions.txt");
+        o.ok[0] = delete_file(comments.s);
+        o.ok[1] = write_whole_file(path_join(o.config, L"shares.tsv").s, "late");
+        FILE *f = file_new(sessions);
+        if (f) fputs("late", f);
+        o.ok[2] = f && file_new_done(f, sessions);
+        cache_old_packs(o.local);
+        CacheOld c = {};
+        c.local = o.local;
+        cache_old_delete(c);
+        edit_files_migrate(o.data);
+        o.ok[3] = path_exists(path_join(o.local, L"packs.txt").s);
+        return 0;
+    };
+    auto changes = [&] {
+        HANDLE t = CreateThread(0, 0, change, &other, 0, 0);
+        T(t && WaitForSingleObject(t, 30000) == WAIT_OBJECT_0);
+        if (t) CloseHandle(t);
+    };
+    T(going_back_start() && !going_back());
+    changes();
+    for (bool ok : other.ok) T(!ok);
+    for (const Path &p : files) T(file_is(p, "old", 3));
+    T(!path_exists(file_new_tmp(sessions).s));
+    Path own = path_join(local, L"own.txt");
+    T(write_whole_file(own.s, "own") && delete_file(own.s));
+    InterlockedExchange(&g_going_back, 0);
+    changes();
+    for (bool ok : other.ok) T(ok);
+    T(!path_exists(comments.s) && !path_exists(packs.s) && !path_exists(edit.s));
+    T(file_is(shares, "late", 4) && file_is(sessions, "late", 4));
+    T(!g_file_changes);
+    // It waits for a change already under way
+    HANDLE in = CreateEventW(0, TRUE, FALSE, 0);
+    HANDLE slow = CreateThread(0, 0, [](void *e) -> DWORD {
+        FileChange c;
+        SetEvent((HANDLE)e);
+        Sleep(200);
+        return c.ok;
+    }, in, 0, 0);
+    WaitForSingleObject(in, 30000);
+    DWORD was_ok = 0;
+    T(going_back_start() && !g_file_changes);
+    InterlockedExchange(&g_going_back, 0);
+    T(WaitForSingleObject(slow, 30000) == WAIT_OBJECT_0 && GetExitCodeThread(slow, &was_ok) && was_ok);
+    CloseHandle(slow), CloseHandle(in);
+
     // A list that can't be copied: nothing is kept, so the update doesn't go on
     HANDLE held = CreateFileW(shares.s, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
     T(!update_keep(config, local, data) && !path_exists(kept.s) && !g_update_kept_n);

@@ -923,7 +923,7 @@ static void parts_note(const Path &part, bool add)
         if (add) n += (size_t)snprintf(out + n, cap - n, "%s\n", p8);
         out[n] = 0;
         Path tmp = path_join(g_app.paths.local_dir, L"parts.txt.tmp");
-        if (!n) DeleteFileW(list.s);
+        if (!n) delete_file(list.s);
         else if (!write_whole_file(tmp.s, out) || !replace_file(tmp.s, list.s)) {
             DeleteFileW(tmp.s);
             log_line("save: couldn't note %s in parts.txt", p8);
@@ -959,7 +959,7 @@ static void parts_sweep()
         else log_line("save: couldn't delete %s, left half-written (%d)", line, (int)GetLastError());
     }
     free(text);
-    DeleteFileW(list.s);
+    delete_file(list.s);
 }
 
 static bool save_media_cancelled(void *ctx) { return save_cancelled(((SaveWork *)ctx)->req.id); }

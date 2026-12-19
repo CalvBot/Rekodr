@@ -292,7 +292,7 @@ static i32 edit_files_migrate(const Path &data)
             done = edit_parse(old, &e, true) && (edit_is_default(e) || edit_write(to, e));
         else done = have[0] != 0; // a .rkdr that couldn't be read leaves the old file for the next try
         if (!done) log_line("editor: couldn't rewrite an edit file as .rkdr: it stays for the next try");
-        else if (DeleteFileW(old.s)) n++;
+        else if (delete_file(old.s)) n++;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     if (n) log_line("editor: %d edit files are .rkdr now", n);

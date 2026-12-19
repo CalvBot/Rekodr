@@ -354,7 +354,7 @@ static i32 cache_old_delete(const CacheOld &o)
     auto del = [&](const Path &p, const WIN32_FIND_DATAW &) {
         if (skip.s[0] && !_wcsicmp(p.s, skip.s)) return;
         SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
-        gone += DeleteFileW(p.s) != 0;
+        gone += delete_file(p.s);
     };
     auto tree = [&](const Path &dir) {
         if (!dir.s[0] || GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES) return;
@@ -406,7 +406,8 @@ static i32 cache_old_delete(const CacheOld &o)
 static void cache_old_packs(const Path &local)
 {
     if (!path_is_full(local)) return;
-    MoveFileExW(path_join(local, L"gamedb\\packs.txt").s, path_join(local, L"packs.txt").s, 0);
+    FileChange change;
+    if (change.ok) MoveFileExW(path_join(local, L"gamedb\\packs.txt").s, path_join(local, L"packs.txt").s, 0);
 }
 
 // The Playback cache folder older versions had: the settings' play_dir, read once here; empty when there's none.
@@ -433,7 +434,9 @@ static DWORD WINAPI cache_old_thread(void *arg)
     CacheOld *o = (CacheOld *)arg;
     if (i32 gone = cache_old_delete(*o)) log_line("cache: %d files of the caches kept elsewhere before went", gone);
     Path done = path_join(o->local, CACHE_OLD_DONE);
-    if (FILE *f = _wfopen(done.s, L"wb")) fclose(f);
+    FileChange change; // a rollback deletes it, so the next good version looks again
+    if (change.ok)
+        if (FILE *f = _wfopen(done.s, L"wb")) fclose(f);
     free(o);
     return 0;
 }

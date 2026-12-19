@@ -785,7 +785,7 @@ static void bm_start()
     } else if (!_wcsicmp(g_app.config.buffer_dir.s, to.s)) {
         bm_run(BM_DELETE, bm_delete_thread);
     } else {
-        DeleteFileW(bm_state_file().s);
+        delete_file(bm_state_file().s);
     }
 }
 
@@ -834,7 +834,7 @@ static void bm_tick()
             bm_switch(g_bm.to);
             bm_run(BM_DELETE, bm_delete_thread);
         } else {
-            DeleteFileW(bm_state_file().s);
+            delete_file(bm_state_file().s);
             if (r != BM_RES_CANCELLED) {
                 str_set(g_bm.note, g_bm.fail);
                 log_line("buffer: the move stopped: %s", g_bm.fail);
@@ -845,7 +845,7 @@ static void bm_tick()
         }
         break;
     case BM_DELETE:
-        DeleteFileW(bm_state_file().s);
+        delete_file(bm_state_file().s);
         if (g_bm.left) { // the Buffer row says what stayed behind, in amber, and where
             snprintf(g_bm.note, sizeof g_bm.note, "Moved. %d old file%s couldn't be deleted, in", g_bm.left,
                      g_bm.left == 1 ? "" : "s");

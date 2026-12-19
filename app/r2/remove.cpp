@@ -489,8 +489,8 @@ static bool r2_run_remove(const R2Task &t)
         char refresh[1024];
         if (r2_token_get(refresh, sizeof refresh)) r2_revoke(refresh, "");
         SecureZeroMemory(refresh, sizeof refresh);
-        DeleteFileW(r2_removing_file().s);
-        DeleteFileW(r2_made_file().s);
+        delete_file(r2_removing_file().s);
+        delete_file(r2_made_file().s);
         AcquireSRWLockExclusive(&g_r2.lock);
         g_r2.removal.state = R2_RM_DONE;
         ReleaseSRWLockExclusive(&g_r2.lock);

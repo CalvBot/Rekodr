@@ -289,6 +289,49 @@ static Path file_new_tmp(const Path &path)
     return tmp;
 }
 
+// An update's rollback (update_rollback) puts back the files the version before it left, while this copy's other threads
+// still run. From going_back_start on, no other thread deletes, moves or replaces a file it may put back: those of the
+// settings and local folders, gamedb\packs.txt and the Data folder's old edits. Each such change, and the start of a
+// recorder (sup_spawn), is made under a FileChange, and only when that is `ok`; the rollback waits for the ones already
+// under way.
+static volatile LONG g_going_back;   // the id of the thread rolling back, 0 when none is
+static volatile LONG g_file_changes; // FileChanges under way
+
+static bool going_back()
+{
+    DWORD by = (DWORD)g_going_back;
+    return by && by != GetCurrentThreadId();
+}
+
+struct FileChange {
+    bool ok;
+    FileChange()
+    {
+        InterlockedIncrement(&g_file_changes); // first, so that this sees the flag or going_back_start sees this
+        ok = !going_back();
+        if (!ok) SetLastError(ERROR_OPERATION_ABORTED);
+    }
+    ~FileChange() { InterlockedDecrement(&g_file_changes); }
+};
+
+// False when a change under way didn't end within two seconds (the crash was in the middle of one)
+static bool going_back_start()
+{
+    InterlockedExchange(&g_going_back, (LONG)GetCurrentThreadId());
+    for (i32 i = 0; g_file_changes > 0; i++) {
+        if (i == 200) return false;
+        Sleep(10);
+    }
+    return true;
+}
+
+// DeleteFileW for a file a rollback may put back
+static bool delete_file(const wchar_t *path)
+{
+    FileChange change;
+    return change.ok && DeleteFileW(path);
+}
+
 // Moves the finished `from` over `to`. A `to` another program holds open for a moment (a virus scanner or the
 // search indexer reading a file just written) is tried again for up to half a second. If it still can't, `from` is
 // deleted and the old `to` stays, with the move's error left for GetLastError.
@@ -296,8 +339,11 @@ static bool replace_file(const wchar_t *from, const wchar_t *to)
 {
     DWORD e = 0;
     for (i32 i = 0;; i++) {
-        if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING)) return true;
-        e = GetLastError();
+        {
+            FileChange change;
+            if (change.ok && MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING)) return true;
+            e = GetLastError();
+        }
         if (i == 20 || (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION)) break;
         Sleep(25);
     }
@@ -561,6 +607,8 @@ static char *read_file(const wchar_t *path, i64 *size_out)
 // mattered).
 static bool write_whole_file(const wchar_t *path, const char *text)
 {
+    FileChange change;
+    if (!change.ok) return false;
     HANDLE f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (f == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;

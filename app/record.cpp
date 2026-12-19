@@ -1433,9 +1433,12 @@ static void sup_gap_try()
     sup_gap_keep(buffer);
 }
 
-// Starts `rekodr.exe record`, outside the job object main's children are in.
+// Starts `rekodr.exe record`, outside the job object main's children are in. Not while an update is rolled back: the
+// rollback ends the recorder, which writes the local folder's files too, and the version before starts its own.
 static bool sup_spawn()
 {
+    FileChange change;
+    if (!change.ok) return false;
     wchar_t exe[MAX_PATH], cmd[MAX_PATH + 48];
     GetModuleFileNameW(0, exe, MAX_PATH);
     swprintf(cmd, COUNT(cmd), L"\"%s\" record%s", exe, g_sup.test_source ? L" --test-source" : L"");

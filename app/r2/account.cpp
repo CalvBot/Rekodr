@@ -51,7 +51,7 @@ static void r2_warm_mark(bool on)
         write_whole_file(file.s, "");
         return;
     }
-    DeleteFileW(file.s);
+    delete_file(file.s);
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.warm.next_us = g_r2.warm.until_us = 0;
     ReleaseSRWLockExclusive(&g_r2.lock);

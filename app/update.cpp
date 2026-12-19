@@ -457,8 +457,9 @@ static i32 g_update_kept_n;
 
 static Path update_kept_dir(const Path &local) { return path_join(local, L"before-update"); }
 
-// Copies the files `pattern` names from `from` to `to`, over what is there. How many couldn't be.
-static i32 update_copy(const Path &from, const Path &to, const wchar_t *pattern)
+// Copies the files `pattern` names from `from` to `to`, over what is there. How many couldn't be; `full` is set when
+// one didn't fit.
+static i32 update_copy(const Path &from, const Path &to, const wchar_t *pattern, bool *full = 0)
 {
     WIN32_FIND_DATAW fd = {};
     HANDLE h = from.s[0] ? FindFirstFileW(path_join(from, pattern).s, &fd) : INVALID_HANDLE_VALUE;
@@ -469,15 +470,18 @@ static i32 update_copy(const Path &from, const Path &to, const wchar_t *pattern)
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         Path a = path_join(from, fd.cFileName), b = path_join(to, fd.cFileName);
         if (CopyFileW(a.s, b.s, FALSE)) continue;
-        log_line("update: couldn't copy %ls to %ls (%lu)", a.s, b.s, GetLastError());
+        DWORD e = GetLastError();
+        if (full && (e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL)) *full = true;
+        log_line("update: couldn't copy %ls to %ls (%lu)", a.s, b.s, e);
         failed++;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     return failed;
 }
 
-// Copies what an update changes; `data` is the save folder's Data. False when a file couldn't be copied.
-static bool update_keep(const Path &config, const Path &local, const Path &data)
+// Copies what an update changes; `data` is the save folder's Data. False when a file couldn't be copied,
+// with `full` set when that's for want of space.
+static bool update_keep(const Path &config, const Path &local, const Path &data, bool *full = 0)
 {
     Path kept = update_kept_dir(local);
     install_delete_now(kept.s); // an earlier update's
@@ -490,7 +494,7 @@ static bool update_keep(const Path &config, const Path &local, const Path &data)
     };
     static_assert(COUNT(all) == COUNT(g_update_kept));
     i32 failed = 0;
-    for (const UpdateKept &k : all) failed += update_copy(k.from, k.to, k.pattern);
+    for (const UpdateKept &k : all) failed += update_copy(k.from, k.to, k.pattern, full);
     memcpy(g_update_kept, all, sizeof all);
     g_update_kept_n = failed ? 0 : COUNT(all);
     if (failed) install_delete_now(kept.s);
@@ -518,6 +522,7 @@ static void update_cleanup()
     }
     HANDLE t = CreateThread(0, 0, [](void *) -> DWORD {
         Sleep(UPDATE_TRIAL_MS);
+        if (going_back()) return 0; // the rollback still needs them
         install_delete_now(update_kept_dir(g_app.paths.local_dir).s);
         install_cleanup();
         return 0;
@@ -562,11 +567,14 @@ static bool update_rollback()
     if (!g_update_started_ms || GetTickCount64() - g_update_started_ms >= UPDATE_TRIAL_MS) return false;
     Path self = {};
     GetModuleFileNameW(0, self.s, MAX_PATH);
-    if (!update_put_back(self)) return false;
+    // This copy's other threads still run, and the library's may be moving a list: from here they change nothing the
+    // version before needs
+    if (!going_back_start()) log_line("update: a file was still being changed when the rollback began");
+    if (!update_put_back(self)) {
+        InterlockedExchange(&g_going_back, 0);
+        return false;
+    }
     if (recorder_pid()) sup_end(false);
-    // Twice: this copy's other threads still run, and the library's may be in the middle of moving a list
-    update_kept_restore();
-    Sleep(300);
     if (update_kept_restore()) install_delete_now(update_kept_dir(g_app.paths.local_dir).s);
     update_skip_write(g_app.paths.local_dir, REKODR_VERSION);
     log_line("update: %s crashed in its first minute; the exe it replaced is back", REKODR_VERSION);
@@ -626,10 +634,13 @@ static bool update_keep_start(char *why, i32 cap)
 {
     if (!g_update_started_ms) return true;
     const Config &c = g_app.config;
-    if (update_keep(g_app.paths.config_dir, g_app.paths.local_dir, c.save_dir.s[0] ? save_data_dir(c.save_dir) : Path{}))
+    const Path &local = g_app.paths.local_dir;
+    bool full = false;
+    if (update_keep(g_app.paths.config_dir, local, c.save_dir.s[0] ? save_data_dir(c.save_dir) : Path{}, &full))
         return true;
-    snprintf(why, cap, "your settings and lists couldn't be copied first (is the drive of %ls full?)",
-             g_app.paths.local_dir.s);
+    snprintf(why, cap, "your settings and lists couldn't be copied first: %s%.2ls",
+             full ? "there isn't enough free space on drive " : "the log says which file, in Rekodr's folder on drive ",
+             local.s);
     return false;
 }
 

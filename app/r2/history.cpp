@@ -213,7 +213,7 @@ static void r2_keys_note(const Path &file, const char *key, bool add)
     free(text);
     if (add) str_set(keys[n++], key);
     if (add || had) {
-        if (!n) DeleteFileW(file.s);
+        if (!n) delete_file(file.s);
         else {
             Path tmp = file;
             wcscat_s(tmp.s, MAX_PATH, L".tmp");
