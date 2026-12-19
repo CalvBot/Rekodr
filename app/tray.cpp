@@ -1,5 +1,5 @@
-// The tray icon: red dot while recording, grey with a pause sign while paused. Left click opens the window; right
-// click has the menu. Icons 1-3 come from rekodr.rc (app, recording, paused).
+// The tray icon: red dot while recording, grey with a pause sign while paused or the first-run setup isn't done.
+// Left click opens the window; right click has the menu. Icons 1-3 come from rekodr.rc (app, recording, paused).
 
 #define WM_APP_TRAY (WM_APP + 2)
 
@@ -22,7 +22,22 @@ static void tray_save(const Config &c, char *action, i32 action_cap, wchar_t *la
 }
 
 static UINT g_taskbar_created; // Explorer restarted: add the icon again
-static bool g_tray_paused_shown;
+
+// What the tray says of the recording: its icon (rekodr.rc's 2 or 3) and tip, the menu's line for it with the command
+// that line runs, and whether Save clip can be picked. Nothing is recorded until the first-run setup is done, so till
+// then it says that, and its line goes to the setup, at the page it was left on. A setup run again changes nothing.
+struct TrayState {
+    i32            icon;
+    const wchar_t *tip, *line;
+    const char    *command;
+    bool           can_save;
+};
+static TrayState tray_state(bool setup_done, bool paused)
+{
+    if (!setup_done) return {3, L"" APP_NAME " (finish the setup to record)", L"Finish setup", "open", false};
+    if (paused) return {3, L"" APP_NAME " (not recording)", L"Start recording", "toggle", true};
+    return {2, L"" APP_NAME, L"Stop recording", "toggle", true};
+}
 
 // A test copy run off screen (REKODR_MONITOR=off) has no tray icon, so nothing of it shows on the taskbar. The dev
 // window and other test copies keep theirs.
@@ -36,10 +51,10 @@ static void tray_update(HWND hwnd, bool add)
     n.uID = 1;
     n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
     n.uCallbackMessage = WM_APP_TRAY;
-    bool paused = g_app.recorder.paused;
-    n.hIcon = (HICON)LoadImageW(GetModuleHandleW(0), MAKEINTRESOURCEW(paused ? 3 : 2), IMAGE_ICON,
+    TrayState st = tray_state(g_app.config.setup_done, g_app.recorder.paused);
+    n.hIcon = (HICON)LoadImageW(GetModuleHandleW(0), MAKEINTRESOURCEW(st.icon), IMAGE_ICON,
                                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
-    wcscpy_s(n.szTip, paused ? L"" APP_NAME " (not recording)" : L"" APP_NAME);
+    wcscpy_s(n.szTip, st.tip);
     if (add) {
         Shell_NotifyIconW(NIM_ADD, &n);
         n.uVersion = NOTIFYICON_VERSION_4;
@@ -48,7 +63,6 @@ static void tray_update(HWND hwnd, bool add)
         Shell_NotifyIconW(NIM_MODIFY, &n);
     }
     if (n.hIcon) DestroyIcon(n.hIcon);
-    g_tray_paused_shown = paused;
 }
 
 static void tray_init(HWND hwnd)
@@ -74,8 +88,9 @@ static void tray_menu(HWND hwnd, char *command, i32 command_size)
     wchar_t save_label[64];
     tray_save(g_app.config, save, sizeof save, save_label, COUNT(save_label));
     AppendMenuW(menu, MF_STRING, TRAY_OPEN, L"Open " APP_NAME);
-    AppendMenuW(menu, MF_STRING, TRAY_SAVE, save_label);
-    AppendMenuW(menu, MF_STRING, TRAY_PAUSE, g_app.recorder.paused ? L"Start recording" : L"Stop recording");
+    TrayState st = tray_state(g_app.config.setup_done, g_app.recorder.paused);
+    AppendMenuW(menu, MF_STRING | (st.can_save ? 0 : MF_GRAYED), TRAY_SAVE, save_label);
+    AppendMenuW(menu, MF_STRING, TRAY_PAUSE, st.line);
     AppendMenuW(menu, MF_STRING, TRAY_FOLDER, L"Open clips folder");
     AppendMenuW(menu, MF_SEPARATOR, 0, 0);
     AppendMenuW(menu, MF_STRING, TRAY_QUIT, L"Quit");
@@ -94,7 +109,7 @@ static void tray_menu(HWND hwnd, char *command, i32 command_size)
     switch (cmd) {
     case TRAY_OPEN: snprintf(command, command_size, "open"); break;
     case TRAY_SAVE: snprintf(command, command_size, "%s", save); break;
-    case TRAY_PAUSE: snprintf(command, command_size, "toggle"); break;
+    case TRAY_PAUSE: snprintf(command, command_size, "%s", st.command); break;
     case TRAY_FOLDER: snprintf(command, command_size, "folder"); break;
     case TRAY_QUIT: snprintf(command, command_size, "quit"); break;
     default: break;

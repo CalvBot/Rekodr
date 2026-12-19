@@ -4574,8 +4574,8 @@ static void toast_save_failed(SaveKind kind, const char *why); // toast.cpp
 
 // Saves the last `secs` seconds of the buffer as a clip in <save_dir>\Clips\<year>. A start before the oldest
 // footage is moved up to it, so the saved line says what the clip holds. Refused, with the Failed sound, while
-// recording is paused, waiting for a game in Games only, or stopped by an error: the clip would only hold footage
-// from before.
+// recording is paused, waiting for a game in Games only, stopped by an error, or not started as the first-run setup
+// isn't done: the clip would only hold footage from before.
 // A clip's start before the oldest footage moves up to it, when that is still before `to`. True when it moved
 // (the clip is trimmed).
 static bool save_trim_start(i64 *from, i64 to)
@@ -4590,10 +4590,12 @@ static void save_last(i64 secs)
 {
     const Recorder &rec = g_app.recorder;
     bool waiting = keep_waiting();
-    if (rec.paused || waiting || (!rec.recording && rec.last_error.s[0])) {
-        const char *why = rec.paused  ? "recording is paused"
-                          : waiting ? "Games only: nothing is buffered outside games"
-                                    : "recording has stopped";
+    bool started = g_app.config.setup_done;
+    if (!started || rec.paused || waiting || (!rec.recording && rec.last_error.s[0])) {
+        const char *why = !started     ? "recording starts when the setup is finished"
+                          : rec.paused ? "recording is paused"
+                          : waiting    ? "Games only: nothing is buffered outside games"
+                                       : "recording has stopped";
         log_line("save: not saved, %s", why);
         pipe_saved(SAVE_CLIP, false, why);
         sound_event(SOUND_FAILED);

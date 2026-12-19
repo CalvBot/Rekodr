@@ -632,6 +632,22 @@ TEST(test_diag_keep_newest)
     remove_tree(dir);
 }
 
+// The tray before the first-run setup is done, while recording and while paused; a setup run again (done already) is
+// as either of those. The setup's first page says when recording starts only until it is done.
+TEST(test_tray_state)
+{
+    for (i32 paused = 0; paused < 2; paused++) {
+        TrayState st = tray_state(false, paused != 0);
+        T(st.icon == 3 && !wcscmp(st.tip, L"Rekodr (finish the setup to record)") && !wcscmp(st.line, L"Finish setup"));
+        T(!strcmp(st.command, "open") && !st.can_save); // "open" shows the setup at the page it was left on
+    }
+    TrayState on = tray_state(true, false), off = tray_state(true, true);
+    T(on.icon == 2 && !wcscmp(on.tip, L"Rekodr") && !wcscmp(on.line, L"Stop recording"));
+    T(off.icon == 3 && !wcscmp(off.tip, L"Rekodr (not recording)") && !wcscmp(off.line, L"Start recording"));
+    T(!strcmp(on.command, "toggle") && !strcmp(off.command, "toggle") && on.can_save && off.can_save);
+    T(strstr(setup_welcome_line(false), "starts when you finish") && strstr(setup_welcome_line(true), "always recording"));
+}
+
 // A test copy run off screen (REKODR_MONITOR=off) has no tray icon; with the variable unset or "main" it has one
 TEST(test_tray_hidden_off_screen)
 {

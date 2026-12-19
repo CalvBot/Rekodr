@@ -196,6 +196,7 @@ static void setup_finish(const char *how)
         event_post(e);
     }
     recording_begin();
+    tray_update(g_app.msg_hwnd, false); // it said to finish the setup
     log_line("setup %s: online names (Discord's list) %s, game detection %s, own key %s, usage stats %s, "
              "crash reports %s, share raw file %s, tooltips %s, cloudflare %s",
              how, c.game_lookup ? "on" : "off", c.art_service.s[0] ? c.art_service.s : "off",
@@ -404,15 +405,21 @@ static f32 setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     return h;
 }
 
-// Welcome: its step, what Rekodr does, the clip key, and under PREFERENCES tooltips and starting with Windows side by
-// side.
+// Welcome's line under its name: when recording starts, on a first setup; what it is for, on one run again.
+static const char *setup_welcome_line(bool done)
+{
+    return done ? APP_NAME " is always recording, so you can clip something after it happens."
+                : "Recording starts when you finish this setup.";
+}
+
+// Welcome: its step, its line (setup_welcome_line), the clip key, and under PREFERENCES tooltips and starting with
+// Windows side by side.
 static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     Config &c = g_app.config;
     setup_text_tracked(dl, g_font_hero, ImVec2(x0, y), COL_TEXT, "Welcome to " APP_NAME, -dp(0.6f));
     y += g_font_hero->FontSize + dp(8);
-    opt_text_at(dl, g_font, ImVec2(x0, y), COL_DIM, APP_NAME " is always recording, so you can clip something after it happens.",
-                x1);
+    opt_text_at(dl, g_font, ImVec2(x0, y), COL_DIM, setup_welcome_line(c.setup_done), x1);
     y += g_font->FontSize + dp(24);
     y += setup_clip_key_card(dl, x0, x1, y) + dp(32);
 
