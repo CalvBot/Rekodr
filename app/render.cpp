@@ -172,13 +172,14 @@ static bool render_restore(const LibItem &it)
     if (!path_exists(src.s)) return true;
     if (!MoveFileExW(src.s, clip.s, MOVEFILE_REPLACE_EXISTING)) {
         if (g_render.restore_logged != it.key)
-            log_line("render: couldn't put %s's original back (%d); trying again", it.name, (int)GetLastError());
+            log_line("render: couldn't put %s's original back (%d); trying again", log_tag(it.name).s,
+                     (int)GetLastError());
         g_render.restore_logged = it.key;
         return false;
     }
     DeleteFileW(lib_render_note_path(it).s);
     projects_media_moved(src, clip);
-    log_line("render: %s is its original again", it.name);
+    log_line("render: %s is its original again", log_tag(it.name).s);
     return true;
 }
 
@@ -196,7 +197,7 @@ static bool render_swap(const LibItem &it, const Path &made, DWORD *err)
         *wcsrchr(dir.s, L'\\') = 0;
         SHCreateDirectoryExW(0, dir.s, 0);
         if (path_exists(src.s)) {
-            log_line("render: %s has an original in Source already; left as it is", it.name);
+            log_line("render: %s has an original in Source already; left as it is", log_tag(it.name).s);
             *err = ERROR_ALREADY_EXISTS;
             return false;
         }
@@ -246,7 +247,7 @@ static bool render_start(const LibItem &it, const EditRecord &rec, i64 edit_mtim
     g_render.item = it;
     g_render.edit_mtime_us = edit_mtime_us;
     g_render.edit_hash = hash;
-    log_line("render: %s queued (save %u)", it.name, id);
+    log_line("render: %s queued (save %u)", log_tag(it.name).s, id);
     return true;
 }
 
@@ -257,7 +258,7 @@ static void render_finish()
     LibItem it = g_render.item;
     it.rendered = true;
     render_note_write(it, note);
-    log_line("render: %s is its edit now, the original in Clips\\Source", g_render.item.name);
+    log_line("render: %s is its edit now, the original in Clips\\Source", log_tag(it.name).s);
     g_render.made = {};
     library_rescan();
 }
@@ -273,7 +274,8 @@ static bool render_swap_in()
     if (!swapped && r.swap_tries % RENDER_LET_GO_EVERY == 0) {
         scrub_links_let_go();
         swapped = render_swap(r.item, r.made, &err);
-        if (!swapped) log_line("render: couldn't put %s's render in place (%d); trying again", r.item.name, (int)err);
+        if (!swapped) log_line("render: couldn't put %s's render in place (%d); trying again",
+                               log_tag(r.item.name).s, (int)err);
     }
     if (swapped) {
         render_finish();
@@ -331,10 +333,8 @@ static SavedEdit render_saved_clip(const SaveSettings &c, const Path &clip, cons
     e.height = rec.height;
     rec.height = h;
     e.wrote = edit_write(edit, rec);
-    char path[MAX_PATH * 3];
-    wide_to_utf8(clip.s, path, sizeof path);
-    if (e.wrote) log_line("render: %s is kept at %dp", path, h);
-    else log_line("render: %s stays as recorded, not %dp: its edit couldn't be written", path, h);
+    if (e.wrote) log_line("render: %s is kept at %dp", log_tag(clip.s).s, h);
+    else log_line("render: %s stays as recorded, not %dp: its edit couldn't be written", log_tag(clip.s).s, h);
     return e;
 }
 
@@ -522,7 +522,7 @@ static void render_tick()
         const SaveJobView *v = save_view(r.job);
         if (!v || v->state >= SAVE_DONE) r.job = 0; // cancelled before it ran
         else if (game) {
-            log_line("render: a game is being played; %s waits", r.item.name);
+            log_line("render: a game is being played; %s waits", log_tag(r.item.name).s);
             save_cancel(r.job);
             r.job = 0;
         }

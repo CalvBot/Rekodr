@@ -604,9 +604,7 @@ static i32 play_video_open(Play *p, PlayVideo *v, i64 after, i64 t, PlayClip *c)
             if (at > 0) scrub_seek(v->d, at);
             return ci;
         }
-        char u[MAX_PATH * 3];
-        wide_to_utf8(path.s, u, sizeof u);
-        log_line("play: %s: %s", u, err);
+        log_line("play: %s: %s", log_tag(path.s).s, err);
     }
 }
 
@@ -865,7 +863,7 @@ static bool play_lane_open(PlayLane *L, const Path &path, i32 stream, bool joine
              swr_init(L->swr) >= 0;
     }
     if (!ok) {
-        log_line("play: %s: no sound to read", u);
+        log_line("play: %s: no sound to read", log_tag(u).s);
         play_lane_close(L);
         return false;
     }

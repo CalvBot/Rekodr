@@ -653,14 +653,14 @@ static void ed_save_record()
     if (!ed.dirty || !ed.item.name[0]) return;
     if (!ed.open && !path_is_file(ed.path.s)) return;
     if (edit_write(lib_edit_path(ed.item), ed.edit)) {
-        if (ed.save_told) log_line("editor: the edit of %s is saved now", ed.item.name);
+        if (ed.save_told) log_line("editor: the edit of %s is saved now", log_tag(ed.item.name).s);
         ed.dirty = ed.save_wait = ed.save_told = false;
         return;
     }
     ed.save_wait = true;
     if (ed.save_told) return;
     ed.save_told = true;
-    log_line("editor: the edit of %s couldn't be saved: it's kept to try again", ed.item.name);
+    log_line("editor: the edit of %s couldn't be saved: it's kept to try again", log_tag(ed.item.name).s);
     if (!g_app.quitting) toast_notice("Edit not saved", "The save drive is full or can't be written to", true);
 }
 
@@ -737,7 +737,7 @@ static void ed_update_link()
     if (!ed.open || !ed.item.name[0] || !memcmp(&ed.at_open, &ed.edit, sizeof ed.edit)) return;
     const char *title = ed_link_title();
     if (share_update_link(ed.path.s, ed_share_info(), &ed.edit, title, ed.item.info.game, ed.item.key))
-        log_line("editor: %s was edited: its link gets the new cut", ed.item.name);
+        log_line("editor: %s was edited: its link gets the new cut", log_tag(ed.item.name).s);
 }
 
 // A marker as an export carries it: where it is in the video and how long it runs (0 for a moment), its colour (an
@@ -869,7 +869,7 @@ static void ed_mark_clicks(i32 hot, f64 u, void (*seek)(f64))
         io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < still * still) {
         seek(u);
         g_ed_mark_pick = hot;
-        log_line("editor: playhead to marker %s", g_ed_marks[hot].name);
+        log_line("editor: playhead to marker %d", hot + 1);
     }
     if (hot >= 0 && hot < g_ed_mark_n && g_ed_marks[hot].t_us && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         const ClipMark &mk = g_ed_marks[hot];
@@ -949,7 +949,7 @@ static void editor_open(const LibItem &item)
     ed.wave = wave_open(ed.path, lib_wave_path(item), item.info.duration, item.info.track_count, tracks, n,
                         g_app.config.wave_ms);
     g_app.ui.screen = SCREEN_EDITOR;
-    log_line("editor: %s, %d markers", item.name, g_ed_mark_n);
+    log_line("editor: %s, %d markers", log_tag(item.name).s, g_ed_mark_n);
     ui_wake();
 }
 
@@ -962,7 +962,7 @@ static void editor_open_file(const char *path)
     ed.pending_since = GetTickCount64();
     library_rescan();
     g_app.ui.screen = SCREEN_EDITOR;
-    log_line("editor: waiting for the library to have %s", path);
+    log_line("editor: waiting for the library to have %s", log_tag(path).s);
     ui_wake();
 }
 
@@ -1004,7 +1004,7 @@ static void ed_check_pending()
         return;
     }
     if (GetTickCount64() - ed.pending_since > 15000 && !lib.scanning) {
-        log_line("editor: %s never turned up in the library", ed.pending);
+        log_line("editor: %s never turned up in the library", log_tag(ed.pending).s);
         ed.pending[0] = 0;
     }
 }
@@ -1087,7 +1087,7 @@ static void ed_keep_height(i32 h)
         log_line("editor: %s's clips kept at %d (0 = as recorded)", a.exe.s, h);
         break;
     }
-    log_line("editor: %s kept at %d (0 = as recorded)", ed.item.name, h);
+    log_line("editor: %s kept at %d (0 = as recorded)", log_tag(ed.item.name).s, h);
 }
 
 // Keep, or with small a Keep at the size Share would make its file (share_decide): a smaller clip kept in Clips for
@@ -1808,7 +1808,7 @@ static void ed_refresh_wave()
     i32 n = ed_tracks(ed.item.info, tracks, MEDIA_MAX_TRACKS);
     ed.wave = wave_open(ed.path, lib_wave_path(ed.item), ed.item.info.duration, ed.item.info.track_count, tracks, n,
                         g_app.config.wave_ms, WAVE_AGAIN);
-    log_line("editor: audio preview measured again for %s", ed.item.name);
+    log_line("editor: audio preview measured again for %s", log_tag(ed.item.name).s);
 }
 
 // The preview's colour: the picture drawn again with a pixel shader in place of ImGui's, doing the sums of ffmpeg's eq
@@ -3471,7 +3471,7 @@ static bool ed_export_out(ExportFormat fmt, Path *file, const char **name)
     wide_to_utf8(file->s, x8, sizeof x8);
     *name = strrchr(x8, '\\') ? strrchr(x8, '\\') + 1 : x8;
     ed.result_path[0] = ed.result_url[0] = 0;
-    log_line("editor: wrote %s", x8);
+    log_line("editor: wrote %s's %s", log_tag(x8).s, fmt == EXPORT_OTIO ? "OTIO" : "XML");
     reveal_file(*file);
     return true;
 }
@@ -3502,7 +3502,7 @@ static void ed_open_in(i32 i)
         ed.result_error = true;
         return;
     }
-    log_line("editor: started %s for %s", o.name, name);
+    log_line("editor: started %s for %s", o.name, log_tag(name).s);
     snprintf(ed.result, sizeof ed.result, "Saved %s. In %s: File > Import > Timeline, then pick it.", name, o.name);
     ed.result_error = false;
 }

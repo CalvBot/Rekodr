@@ -165,7 +165,7 @@ static void session_write_record(Session *s)
     SHCreateDirectoryExW(0, dir.s, 0);
     FILE *f = _wfopen(tmp.s, L"wb");
     if (!f) {
-        log_line("session %u: couldn't write its record %s (%d)", s->id, rel, (int)GetLastError());
+        log_line("session %u: couldn't write its record (%d)", s->id, (int)GetLastError());
         return;
     }
     fprintf(f, "# Rekodr session record. Its video, if saved, has the same name with .mp4 in Sessions. Times are UTC\n"
@@ -176,7 +176,7 @@ static void session_write_record(Session *s)
     fprintf(f, "video = %s\n", s->video);
     bool ok = fclose(f) == 0 && replace_file(tmp.s, file.s);
     if (!ok) {
-        log_line("session %u: couldn't write its record %s (%d)", s->id, rel, (int)GetLastError());
+        log_line("session %u: couldn't write its record (%d)", s->id, (int)GetLastError());
         return;
     }
     if (s->record[0] && strcmp(s->record, rel)) { // renamed (saved, or changed): the old one goes
@@ -200,12 +200,12 @@ static bool session_save(Session *s)
     u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name, &s->buffer, &all, false, s->stem,
                          s->picked ? "" : s->exe);
     if (!job) {
-        log_line("session %u (%s): couldn't queue the save", s->id, s->name);
+        log_line("session %u: couldn't queue the save", s->id);
         if (s->state == SES_ASKING) s->state = SES_NOT_SAVED;
         g_app.sessions.dirty = true;
         return false;
     }
-    log_line("session %u (%s): saving as job %u", s->id, s->name, job);
+    log_line("session %u: saving as job %u", s->id, job);
     s->job = job;
     s->state = SES_SAVING;
     g_app.sessions.dirty = true;
@@ -264,7 +264,7 @@ static void sessions_check_saves()
             const char *base = strrchr(v->path, '\\');
             str_set(s->video, base ? base + 1 : v->path);
             session_write_record(s);
-            log_line("session %u (%s): saved", s->id, s->name);
+            log_line("session %u: saved", s->id);
             // Its display name goes with the file, keyed as the Library keys it (its size and time): the clip's .rkdr
             // file is its home from now on, so the session lets it go.
             wchar_t wp[MAX_PATH];
@@ -281,7 +281,7 @@ static void sessions_check_saves()
             }
         } else {
             s->state = SES_NOT_SAVED;
-            log_line("session %u (%s): the save %s; it's under unsaved sessions", s->id, s->name,
+            log_line("session %u: the save %s; it's under unsaved sessions", s->id,
                      !v ? "was lost" : v->state == SAVE_FAILED ? "failed" : "was cancelled");
         }
         s->job = 0;
@@ -303,7 +303,7 @@ static void sessions_expire()
             _wcsicmp(s->buffer.s, g_app.config.buffer_dir.s))
             continue;
         if (s->state == SES_ASKING || s->state == SES_NOT_SAVED)
-            log_line("session %u (%s): not saved, and now gone from the buffer", s->id, s->name);
+            log_line("session %u: not saved, and now gone from the buffer", s->id);
         *s = {};
         ss.dirty = true;
         ui_wake();
@@ -471,7 +471,7 @@ static void sessions_away_take()
                 continue;
             }
             if (s->state == SES_ASKING || s->state == SES_NOT_SAVED)
-                log_line("session %u (%s): not saved, and its footage is gone from %s", s->id, s->name, a);
+                log_line("session %u: not saved, and its footage is gone from %s", s->id, a);
             *s = {};
             g_app.sessions.dirty = true;
             ui_wake();
@@ -519,7 +519,7 @@ static i32 sessions_drop_in(const Path &dir)
     for (Session &s : ss.items) {
         if (s.state == SES_FREE || s.state == SES_SAVING || _wcsicmp(s.buffer.s, dir.s)) continue;
         if (s.state == SES_NOT_SAVED || s.state == SES_ASKING) {
-            log_line("session %u (%s): not saved, and its old buffer was deleted", s.id, s.name);
+            log_line("session %u: not saved, and its old buffer was deleted", s.id);
             lost++;
         }
         s = {};
@@ -563,13 +563,13 @@ static void session_end(Session *s)
     ss.dirty = true;
     s->stopped_us = s->hole_us = 0;
     if (session_length(*s) < sessions_min_us()) {
-        log_line("session %u (%s): ended after %s, shorter than the minimum; dropped", s->id, s->name, len);
+        log_line("session %u: ended after %s, shorter than the minimum; dropped", s->id, len);
         *s = {};
         return;
     }
     const AppInfo *a = sessions_app(s->exe);
     SessionMode mode = a ? a->session_mode : SESSION_ASK;
-    log_line("session %u (%s): ended after %s", s->id, s->name, len);
+    log_line("session %u: ended after %s", s->id, len);
     if (mode == SESSION_NEVER) { // changed to Never while it ran
         *s = {};
     } else if (mode == SESSION_ALWAYS) {
@@ -592,7 +592,7 @@ static void sessions_observe(i64 now, const char *game, u32 pid = 0)
         Session *s = &ss.items[i];
         if (s->state != SES_OPEN || s->custom || !game[0] || strcmp(s->exe, game)) continue;
         if (shared && pid && s->pid && s->pid != pid) {
-            log_line("session %u (%s): %s is a new process; a new session starts", s->id, s->name, game);
+            log_line("session %u: %s is a new process; a new session starts", s->id, game);
             session_end(s);
             continue;
         }
@@ -613,7 +613,7 @@ static void sessions_observe(i64 now, const char *game, u32 pid = 0)
         Session *s = session_new(game, name, now, now);
         if (s) {
             if (shared) s->pid = pid;
-            log_line("session %u (%s): started", s->id, name);
+            log_line("session %u: started, %s", s->id, game);
         }
     }
 }
@@ -812,7 +812,7 @@ static void sessions_replay(i64 alive_until)
         // recorder watched end is asked about, or saved, as if main had seen it: once, as sessions.txt keeps it.
         s->state = SES_NOT_SAVED;
         if (!ended_watched) continue;
-        log_line("session %u (%s): ended while main was down", s->id, s->name);
+        log_line("session %u: ended while main was down", s->id);
         session_end(s);
         asked++;
     }
@@ -965,7 +965,7 @@ static void sessions_not_now()
         if (s->state != SES_ASKING || !s->asked) continue;
         s->state = SES_NOT_SAVED;
         ss.dirty = true;
-        log_line("session %u (%s): not now; unsaved", s->id, s->name);
+        log_line("session %u: not now; unsaved", s->id);
     }
 }
 
@@ -986,13 +986,14 @@ static void sessions_prompt()
     }
     if (!fresh) return;
     if (sessions_game_in_front()) {
-        if (ss.waiting_logged != newest->id) log_line("session %u (%s): the toast waits until no game is in front", newest->id, newest->name);
+        if (ss.waiting_logged != newest->id)
+            log_line("session %u: the toast waits until no game is in front", newest->id);
         ss.waiting_logged = newest->id;
         return;
     }
     for (i32 i = 0; i < COUNT(ss.items); i++)
         if (ss.items[i].state == SES_ASKING) ss.items[i].asked = true;
-    log_line("session %u (%s): asking%s", newest->id, newest->name, n > 1 ? ", with others waiting" : "");
+    log_line("session %u: asking%s", newest->id, n > 1 ? ", with others waiting" : "");
     if (!toast_session(*newest, n - 1)) sessions_not_now();
 }
 
@@ -1047,8 +1048,7 @@ static void sessions_game_renamed(const char *exe, bool other_game)
             // Its window names Minecraft before the service names the modpack: that isn't the answer yet.
             if (!strcmp(name, "Minecraft") && strcmp(s->name, "Minecraft")) continue;
             if (strcmp(name, s->name)) {
-                log_line("session %u (%s): %s is %s after the restart; a new session starts", s->id, s->name, exe,
-                         name);
+                log_line("session %u: %s is another game after the restart; a new session starts", s->id, exe);
                 s->end_us = s->carried_us;
                 session_end(s);
                 ss.dirty = true;
@@ -1058,10 +1058,10 @@ static void sessions_game_renamed(const char *exe, bool other_game)
         }
         if (!strcmp(name, s->name)) continue;
         if (other_game) {
-            log_line("session %u (%s): %s is now %s; a new session starts", s->id, s->name, exe, name);
+            log_line("session %u: %s is another game now; a new session starts", s->id, exe);
             session_end(s);
         } else {
-            log_line("session %u: %s is %s", s->id, s->name, name);
+            log_line("session %u: %s has its game's name", s->id, exe);
             str_set(s->name, name);
         }
         ss.dirty = true;
@@ -1144,13 +1144,12 @@ static u32 sessions_add_manual(i64 from_us, i64 to_us, const char *name, const P
     fmt_stamp(to_us, b, sizeof b);
     i64 oldest = g_app.recorder.oldest_us;
     if (oldest && to_us <= oldest && !_wcsicmp(s->buffer.s, g_app.config.buffer_dir.s)) {
-        log_line("session %u (%s): made by hand, %s to %s; none of it is in the buffer, so it's only a record", s->id,
-                 shown, a, b);
+        log_line("session %u: made by hand, %s to %s; none of it is in the buffer, so it's only a record", s->id, a, b);
         *s = {};
         g_app.sessions.dirty = true;
         return 0;
     }
-    log_line("session %u (%s): made by hand, %s to %s", s->id, shown, a, b);
+    log_line("session %u: made by hand, %s to %s", s->id, a, b);
     ui_wake();
     return s->id;
 }
@@ -1189,13 +1188,11 @@ static bool sessions_set_game(u32 id, const char *game)
     str_set(name, game);
     clean_name(name);
     if (!strcmp(name, s->name)) return false;
-    char was[128];
-    str_set(was, s->name);
     str_set(s->name, name);
     s->picked = true;
     if (s->record[0]) session_write_record(s);
     g_app.sessions.dirty = true;
-    log_line("session %u: changed by hand from %s to %s", s->id, was, name);
+    log_line("session %u: its game changed by hand", s->id);
     const AppInfo *a = s->exe[0] ? sessions_app(s->exe) : 0;
     AppCategory cat = a ? app_category(g_app.config, *a) : CAT_NONE;
     if (a && (cat == CAT_GAME || cat == CAT_NONE)) gamedb_pick(*a, was, game, s->pid);

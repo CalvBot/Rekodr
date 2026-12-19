@@ -367,10 +367,85 @@ static bool replace_file(const wchar_t *from, const wchar_t *to)
     return false;
 }
 
+// FNV-1a, for cache keys and names made from a path.
+static u64 fnv64(const void *data, size_t n, u64 h = 14695981039346656037ull)
+{
+    const u8 *b = (const u8 *)data;
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+
+// How a clip, an export or another file the player can name is written in the log, which crash reports and shared logs
+// carry: "#4821", made from its name. The same for its name alone, its path, and its files in Data, in any case.
+struct LogTag { char s[8]; };
+static LogTag log_tag(const char *name_or_path)
+{
+    const char *b = name_or_path;
+    for (const char *p = b; *p; p++)
+        if (*p == '\\' || *p == '/') b = p + 1;
+    char low[MAX_PATH * 3];
+    i32 n = 0;
+    for (; b[n] && n < (i32)sizeof low - 1; n++) low[n] = b[n] >= 'A' && b[n] <= 'Z' ? (char)(b[n] + 32) : b[n];
+    low[n] = 0;
+    static const char *const EXTS[] = {".mp4", ".mkv", ".mov", ".webm", ".part", ".tmp", ".rkdr", ".wave", ".txt",
+                                       ".session", ".layers", ".render", ".edit", ".xml", ".otio"};
+    for (bool again = true; again;) {
+        again = false;
+        for (const char *e : EXTS) {
+            i32 en = (i32)strlen(e);
+            if (n > en && !strcmp(low + n - en, e)) low[n -= en] = 0, again = true;
+        }
+    }
+    LogTag t;
+    snprintf(t.s, sizeof t.s, "#%04u", (u32)(fnv64(low, n) % 10000));
+    return t;
+}
+static LogTag log_tag(const wchar_t *name_or_path)
+{
+    char u[MAX_PATH * 3];
+    wide_to_utf8(name_or_path, u, sizeof u);
+    return log_tag(u);
+}
+
+// Each path in a message not written here (FFmpeg's) becomes its file's log_tag. A path ends after the last extension
+// in the rest of the message, or with the message: a file's name can hold anything, a quote or ": " too.
+static void log_hide_paths(char *msg, i32 cap)
+{
+    for (char *p = msg; *p; p++) {
+        if (!isalpha((u8)p[0]) || p[1] != ':' || (p[2] != '\\' && p[2] != '/')) continue;
+        if (p > msg && isalnum((u8)p[-1])) continue; // "http://"
+        char *end = p + strlen(p), *file = end;
+        for (char *d = p + 3; *d; d++) {
+            i32 n = 0;
+            while (d[0] == '.' && isalnum((u8)d[1 + n])) n++;
+            if (n >= 2 && n <= 5 && isalpha((u8)d[1])) file = d + 1 + n;
+        }
+        char rest[2048], at = *file;
+        str_set(rest, file);
+        *file = 0;
+        LogTag t = log_tag(p);
+        *file = at;
+        snprintf(p, cap - (p - msg), "%s%s", t.s, rest);
+    }
+}
+
+// A file's name for the log: Rekodr's own as it is, a clip's (its .rkdr, .wave, .session.txt and the like) as its tag.
+struct LogFile { char s[64]; };
+static LogFile log_file(const Path &path)
+{
+    const wchar_t *b = wcsrchr(path.s, L'\\') ? wcsrchr(path.s, L'\\') + 1 : path.s;
+    const wchar_t *dot = wcschr(b, L'.'), *last = wcsrchr(b, L'.');
+    LogFile f;
+    if (dot != last || (last && (!_wcsicmp(last, L".rkdr") || !_wcsicmp(last, L".wave"))))
+        snprintf(f.s, sizeof f.s, "%s%.12ls", log_tag(b).s, last);
+    else wide_to_utf8(b, f.s, sizeof f.s);
+    return f;
+}
+
 static FILE *file_new(const Path &path)
 {
     FILE *f = _wfopen(file_new_tmp(path).s, L"wb");
-    if (!f) log_line("couldn't write %ls (%d)", wcsrchr(path.s, L'\\') ? wcsrchr(path.s, L'\\') + 1 : path.s, errno);
+    if (!f) log_line("couldn't write %s (%d)", log_file(path).s, errno);
     return f;
 }
 
@@ -380,18 +455,11 @@ static bool file_new_done(FILE *f, const Path &path)
     bool written = !ferror(f); // a write that failed midway: fclose only tells of the last one
     bool ok = fclose(f) == 0 && written && replace_file(tmp.s, path.s);
     if (!ok) {
-        log_line("couldn't save %ls (%d)", wcsrchr(path.s, L'\\') ? wcsrchr(path.s, L'\\') + 1 : path.s, (int)GetLastError());
+        DWORD e = GetLastError();
+        log_line("couldn't save %s (%d)", log_file(path).s, (int)e);
         DeleteFileW(tmp.s);
     }
     return ok;
-}
-
-// FNV-1a, for cache keys and names made from a path.
-static u64 fnv64(const void *data, size_t n, u64 h = 14695981039346656037ull)
-{
-    const u8 *b = (const u8 *)data;
-    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
-    return h;
 }
 
 // A home's short name: FNV-1a over its path, lowered, never 0.

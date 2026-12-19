@@ -8660,6 +8660,72 @@ TEST(test_sessions_pick_in_fallback)
     g_rec.settings = keep_rec, g_rec.generation = keep_gen, g_sup.config_serial = keep_serial;
 }
 
+// No clip's or export's name leaves in a crash report or a shared log: a line is written with the file's tag. The names
+// are plain words, with what ends a path or a quoted text for the two filters.
+TEST(test_log_names)
+{
+    T(!strcmp(log_tag("Sam, the best clip").s, log_tag(L"D:\\Clips\\sam, The best clip.mp4").s));
+    T(!strcmp(log_tag("a.session.txt").s, log_tag("a").s) && !strcmp(log_tag("a.mp4.part").s, log_tag("a").s));
+    T(strcmp(log_tag("a").s, log_tag("b").s) && log_tag("a").s[0] == '#' && strlen(log_tag("a").s) == 5);
+    Path own = {L"C:\\x\\settings.txt"}, rkdr = {L"C:\\x\\Sam won.rkdr"}, rec = {L"C:\\x\\Sam won.session.txt"};
+    T(!strcmp(log_file(own).s, "settings.txt"));
+    T(log_file(rkdr).s[0] == '#' && strstr(log_file(rkdr).s, ".rkdr"));
+    T(log_file(rec).s[0] == '#' && strstr(log_file(rec).s, ".txt"));
+    char msg[200], want[200];
+    str_set(msg, "opening D:\\Clips\\It's Sam: clip (with Bob), 2.mp4: No such file");
+    snprintf(want, sizeof want, "opening %s: No such file", log_tag("It's Sam: clip (with Bob), 2").s);
+    log_hide_paths(msg, sizeof msg);
+    T(!strcmp(msg, want));
+    str_set(msg, "fetch http://a.example/b at 1:2");
+    log_hide_paths(msg, sizeof msg);
+    T(!strcmp(msg, "fetch http://a.example/b at 1:2"));
+
+    // Lines as the program writes them, into a log of the test's own
+    wchar_t temp[MAX_PATH], path[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(path, MAX_PATH, L"%srekodr-tests-names-%lu.log", temp, GetCurrentProcessId());
+    DeleteFileW(path);
+    wcscpy_s(g_log_path, path);
+    static const char *const NAMES[] = {"Zebra, the violet clip", "It's Zebra (with violet)", "zebra: violet's win"};
+    Library &lib = g_app.library;
+    char message[sizeof lib.message];
+    str_set(message, lib.message);
+    for (const char *name : NAMES) {
+        Path clip = {}, gone = {};
+        swprintf(gone.s, MAX_PATH, L"%srekodr-tests-no-such-folder\\%hs.rkdr", temp, name);
+        swprintf(clip.s, MAX_PATH, L"%srekodr-tests-no-such-folder\\%hs.mp4", temp, name);
+        T(!file_new(gone));
+        lib_message(true, "Couldn't delete %s", name);
+        static MediaJob j;
+        media_job_reset(&j);
+        media_add_input(&j, clip, false);
+        media_add_output(&j, "0:v", true);
+        j.out_path = clip;
+        str_set(j.out_format, "mp4");
+        T(media_run(&j) != 0 && !strstr(j.error, "iolet"));
+    }
+    str_set(lib.message, message);
+    log_flush();
+    g_log_path[0] = 0;
+    char *log = read_file(path, 0);
+    DeleteFileW(path);
+    T(log && strstr(log, "couldn't write #") && strstr(log, "library: Couldn't delete ...") && strstr(log, "media: "));
+    if (!log) return;
+    static char report[65536];
+    snprintf(report, sizeof report, "kind crash\ncode 0xc0000005\nwhere x\nuptime 1\nlog\n%s", log);
+    char *body = crash_body("0.4.0-ABCDEF", report, (const u8 *)"", 0, "C:\\Users\\Someone", "1");
+    static ScrubKnown none;
+    i32 n = 0;
+    char *lines = logs_lines(log, false, none, &n);
+    T(body && lines && n > 0 && strstr(body, "couldn't write #") && strstr(lines, "couldn't write #"));
+    for (char *text : {log, body, lines}) {
+        if (!text) continue;
+        _strlwr_s(text, strlen(text) + 1);
+        T(!strstr(text, "zebra") && !strstr(text, "violet"));
+        free(text);
+    }
+}
+
 // The log: lines queue on the calling thread and reach the file in order once flushed
 TEST(test_log_queue)
 {

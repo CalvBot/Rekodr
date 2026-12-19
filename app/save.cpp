@@ -947,7 +947,7 @@ static void parts_note(const Path &part, bool add)
         if (!n) delete_file(list.s);
         else if (!write_whole_file(tmp.s, out) || !replace_file(tmp.s, list.s)) {
             DeleteFileW(tmp.s);
-            log_line("save: couldn't note %s in parts.txt", p8);
+            log_line("save: couldn't note %s in parts.txt", log_tag(p8).s);
         }
     }
     free(out);
@@ -976,8 +976,10 @@ static void parts_sweep()
         utf8_to_wide(line, p.s, MAX_PATH);
         size_t wn = wcslen(p.s);
         if (wn < 5 || _wcsicmp(p.s + wn - 5, L".part") || !path_exists(p.s)) continue;
-        if (DeleteFileW(p.s)) log_line("save: deleted %s, left half-written when Rekodr stopped", line);
-        else log_line("save: couldn't delete %s, left half-written (%d)", line, (int)GetLastError());
+        bool gone = DeleteFileW(p.s);
+        DWORD err = GetLastError();
+        if (gone) log_line("save: deleted %s, left half-written when Rekodr stopped", log_tag(line).s);
+        else log_line("save: couldn't delete %s, left half-written (%d)", log_tag(line).s, (int)err);
     }
     free(text);
     delete_file(list.s);
@@ -2069,7 +2071,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
                      own_tracks + 1, chapter_count, cam ? ", webcam" : "",
                      !cut ? (as_is ? ", video as recorded" : "") : smart ? ", cut on the frame (smart cut)"
                                                                          : ", cut on the frame",
-                     final8);
+                     log_tag(final8).s);
         code = save_media(w, out, out_cap);
         if (!copy) break;
         if (code != 0 && code != -2 && plan.vendor != VENDOR_CPU) {
@@ -4067,7 +4069,8 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         log_line("%s %u: %.1f s in %d piece%s from %.2f s, transitions %s, zoom %d, colour %s, audio %s, %s -> %s",
                  share ? "share" : link ? "link" : "keep", req.id, dur, np, np == 1 ? "" : "s", from,
                  transitions_any(tr, np) ? "yes" : "no",
-                 zoom ? j.edit.key_count : 0, colored ? "changed" : "as recorded", mix ? "re-mixed" : "as recorded", reencode ? "re-encoded" : "copied", final8);
+                 zoom ? j.edit.key_count : 0, colored ? "changed" : "as recorded", mix ? "re-mixed" : "as recorded",
+                 reencode ? "re-encoded" : "copied", log_tag(final8).s);
         if (adv) log_line("%s %u: advanced, %d items", share ? "share" : link ? "link" : "keep", req.id, j.edit.item_count);
         if (fit_w && !link)
             log_line("%s %u: %dx%d made %dx%d%s", share ? "share" : "keep", req.id, m.width, m.height, fit_w, fit_h,
@@ -4436,7 +4439,7 @@ static i32 saves_retry()
         Path out = {};
         if (p.out[0]) utf8_to_wide(p.out, out.s, MAX_PATH);
         if (out.s[0] && path_exists(out.s)) {
-            log_line("save: the clip from %s was finished when Rekodr stopped (%s)", hm, p.out);
+            log_line("save: the clip from %s was finished when Rekodr stopped (%s)", hm, log_tag(p.out).s);
             continue;
         }
         if (p.tries) {
@@ -5007,7 +5010,7 @@ static void save_on_event(const Event &e)
         str_set(v->path, e.text);
         if (v->kind != SAVE_LINK) str_set(g_app.saving.last_saved, e.text);
         g_app.saving.jobs_running--;
-        log_line("save %u: saved %s", id, e.text);
+        log_line("save %u: saved %s", id, log_tag(e.text).s);
         saved_add(v->kind, v->from_us, v->to_us, e.text);
         if (v->kind == SAVE_CLIP || v->kind == SAVE_SESSION || v->kind == SAVE_KEEP) {
             wave_after_save(e.text);

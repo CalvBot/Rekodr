@@ -333,7 +333,7 @@ static void markers_add_late(i64 t_us, u8 colour, const char *note, const char *
         Path video = {};
         utf8_to_wide(r.path, video.s, COUNT(video.s));
         if (layers_mark_add(layers_video_path(g_app.config.save_dir, video), t_us, colour, note, detail))
-            log_line("markers: \"%s\" added to %s", note, r.path);
+            log_line("markers: one found late added to %s", log_tag(r.path).s);
     }
 }
 
@@ -426,8 +426,7 @@ static void marker_command(const char *arg)
         char note[256];
         marker_args(arg, &colour, note);
         markers_add(t, colour, note);
-        log_line("markers: %s%s%s", MARKER_COLOURS[colour].name, colour && note[0] ? ", " : "",
-                 note[0] ? note : colour ? "" : "plain");
+        log_line("markers: %s%s", MARKER_COLOURS[colour].name, note[0] ? ", with a note" : "");
     }
     ui_wake();
 }

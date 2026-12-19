@@ -176,7 +176,7 @@ static DWORD WINAPI pipe_client_thread(void *arg)
             *nl = 0;
             char *line = trim(start);
             if (!*line) continue;
-            DEV_LOG("pipe: \"%s\"", line);
+            DEV_LOG("pipe: \"%.*s\"", (int)strcspn(line, " "), line); // what follows can be a path or a note
             if (!strncmp(line, "hello ", 6)) {
                 AcquireSRWLockExclusive(&g_pipe.lock);
                 str_set(g_pipe.names[slot], trim(line + 6));

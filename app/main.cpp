@@ -507,7 +507,7 @@ static const Command COMMANDS[] = {
          utf8_to_wide(arg, file.s, MAX_PATH);
          MediaInfo m = {};
          char game[64] = "";
-         if (!lib_probe(file, &m, game, sizeof game)) log_line("share: couldn't read %s", arg);
+         if (!lib_probe(file, &m, game, sizeof game)) log_line("share: couldn't read %s", log_tag(arg).s);
          else if (!share_clip(file.s, m, game, 0, 0, 0, SHARE_AS_IS, "the pipe"))
              log_line("share: every share job is busy");
      }},
@@ -689,7 +689,7 @@ static void run_command(const char *text, const char *from)
     if (arg) *arg++ = 0;
     else arg = cmd + strlen(cmd);
     arg = trim(arg);
-    DEV_LOG("main: command \"%s\" (%s)", text, from);
+    DEV_LOG("main: command \"%s\" (%s)", cmd, from); // its argument can be a path or a marker's note
     const Command *c = 0;
     for (const Command &k : COMMANDS)
         if (!strcmp(cmd, k.name) && (*arg || !k.needs_arg)) {
@@ -697,7 +697,7 @@ static void run_command(const char *text, const char *from)
             break;
         }
     if (c) c->run(cmd, arg);
-    else log_line("main: unknown command \"%s\"", text);
+    else log_line("main: unknown command \"%s\"", cmd);
     pipe_publish();
 }
 

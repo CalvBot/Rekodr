@@ -427,7 +427,8 @@ static DWORD WINAPI wave_thread(void *arg)
     if (wchar_t *slash = wcsrchr(dir.s, L'\\')) *slash = 0;
     SHCreateDirectoryExW(0, dir.s, 0);
     if (!wave_clear(w)) {
-        log_line("waveform: couldn't make %ls (error %lu)", w->file.s, GetLastError());
+        DWORD err = GetLastError();
+        log_line("waveform: couldn't make %s (error %lu)", log_tag(w->file.s).s, err);
         InterlockedExchange(&w->state, 2);
         ui_wake();
         wave_release(w);
@@ -494,7 +495,8 @@ static WaveData *wave_new(const Path &file, f64 duration, i32 file_tracks, i32 m
     w->fh = CreateFileW(file.s, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                         0, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (w->fh == INVALID_HANDLE_VALUE) {
-        log_line("waveform: couldn't open %ls (error %lu)", file.s, GetLastError());
+        DWORD err = GetLastError();
+        log_line("waveform: couldn't open %s (error %lu)", log_tag(file.s).s, err);
         wave_release(w);
         return 0;
     }

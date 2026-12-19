@@ -825,7 +825,7 @@ static void rr_run(const char *command, const char *from)
     snprintf(line, sizeof line, "do %s\t%s", from, command);
     if (g_rr.main_up && link_send(&g_rr.link, line)) return;
     if (strcmp(cmd, "save")) {
-        log_line("recorder: \"%s\" (%s) dropped: it needs main, which is down", command, from);
+        log_line("recorder: \"%s\" (%s) dropped: it needs main, which is down", cmd, from);
         return;
     }
     log_line("recorder: \"%s\" (%s) while main is down", command, from);
@@ -1134,7 +1134,7 @@ static bool recorder_run(const char *command)
     snprintf(line, sizeof line, "run %s", command);
     AllowSetForegroundWindow(g_sup.pid);
     if (link_send(&g_sup.link, line)) return true;
-    log_line("recorder: \"%s\" not sent: the recorder is down", command);
+    log_line("recorder: \"%.*s\" not sent: the recorder is down", (int)strcspn(command, " "), command); // no note
     return false;
 }
 
@@ -1150,8 +1150,7 @@ static void recorder_mark(const char *arg)
     marker_args(arg, &colour, note);
     markers_add(now_us(), colour, note);
     sound_event(SOUND_MARKER);
-    log_line("markers: %s%s%s, while the recorder is down", MARKER_COLOURS[colour].name, colour && note[0] ? ", " : "",
-             note[0] ? note : colour ? "" : "plain");
+    log_line("markers: %s%s, while the recorder is down", MARKER_COLOURS[colour].name, note[0] ? ", with a note" : "");
 }
 
 static bool rec_captures() { return g_rec.recorder_thread || InterlockedCompareExchange(&g_sup.captures, 0, 0); }

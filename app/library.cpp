@@ -1203,7 +1203,7 @@ static DWORD WINAPI lib_prober(void *param)
         if (lib_probe(lib_file_path(run.save_dir, it), &it.info, tagged, sizeof tagged)) {
             lib_cache_write(run.cache, it.key, it.info, tagged);
         } else {
-            log_line("library: couldn't probe %s%s", it.name, it.ext);
+            log_line("library: couldn't probe %s (%s)", log_tag(it.name).s, it.ext);
             it.info.duration = 0; // shown without a length rather than asked again and again this scan
         }
         it.probed = true;
@@ -1616,9 +1616,7 @@ static u32 *lib_card_frame(IWICImagingFactory *wic, ScrubLink *link, const LibTa
         ScrubAnswer ans;
         u8 *got = 0;
         if (!scrub_ask(link, a, &ans, &got)) {
-            char f8[MAX_PATH * 3];
-            wide_to_utf8(t.path.s, f8, sizeof f8);
-            log_line("library: no card picture from %s: %s", f8, ans.err);
+            log_line("library: no card picture from %s: %s", log_tag(t.path.s).s, ans.err);
             free(got);
             break;
         }
@@ -2329,7 +2327,7 @@ static void lib_favourite_set(const char *list, const char *name, bool on)
         memmove(&lib.favourites[i], &lib.favourites[i + 1], (lib.favourite_count - i - 1) * sizeof lib.favourites[0]);
         lib.favourite_count--;
     }
-    log_line("library: %s %s %s", list, name, on ? "favourited" : "unfavourited");
+    log_line("library: one of the %s %s", list, on ? "favourited" : "unfavourited");
     lib_favourites_save();
 }
 
@@ -2376,7 +2374,7 @@ static i32 lib_folder_new(const char *base)
     i32 i = lib.folder_count++;
     str_set(lib.folders[i].name, name);
     lib.folders[i].view = lib.view;
-    log_line("library: folder %s made in %s", name, lib_view_word(lib.view));
+    log_line("library: a folder made in %s", lib_view_word(lib.view));
     lib_folders_save();
     lib_refilter();
     return i;
@@ -2394,7 +2392,7 @@ static void lib_folder_rename(i32 i, const char *to)
         return;
     }
     if (fo.view == lib.view && !strcmp(lib.folder, fo.name)) str_set(lib.folder, n);
-    log_line("library: folder %s is now %s", fo.name, n);
+    log_line("library: a folder renamed");
     i32 fav = lib_favourite_find(lib_view_word(fo.view), fo.name);
     str_set(fo.name, n);
     if (fav >= 0) {
@@ -2642,7 +2640,7 @@ static bool library_set_game(const LibItem &it, const char *game)
     str_set(g, game);
     char *t = trim(g);
     if (!*t || strchr(t, '|')) return false;
-    log_line("library: %s is now %s", it.name, t);
+    log_line("library: %s is now %s", log_tag(it.name).s, t);
     const char *name = it.name;
     return lib_notes_write(&it.key, &name, 1, "game", t);
 }
@@ -2650,7 +2648,7 @@ static bool library_set_game(const LibItem &it, const char *game)
 // A display name for the file `name` at `path` (empty takes it off). Its links show it, or the file's name without it.
 static bool library_set_display_name(u64 key, const char *text, const char *name, const wchar_t *path)
 {
-    log_line("library: display name on %s %s", name, text[0] ? "set" : "removed");
+    log_line("library: display name on %s %s", log_tag(name).s, text[0] ? "set" : "removed");
     char t[128];
     str_set(t, text);
     char *shown = trim(t);
@@ -2667,6 +2665,26 @@ static bool library_set_display_name(u64 key, const char *text, const char *name
     return true;
 }
 
+// A message for the player, for the log: without what is filled in, which can be a clip's, a folder's or a link's name.
+// One that is only "%s" is a sentence of Rekodr's own.
+static void lib_log_said(const char *fmt, const char *text)
+{
+    if (!strcmp(fmt, "%s")) return log_line("library: %s", text);
+    char said[300];
+    i32 n = 0;
+    for (const char *p = fmt; *p && n < (i32)sizeof said - 4;) {
+        if (*p != '%') {
+            said[n++] = *p++;
+            continue;
+        }
+        p += 1 + strcspn(p + 1, "sdu%"); // the program's own formats: %s, %d, %u
+        p += *p != 0;
+        n += snprintf(said + n, sizeof said - n, "...");
+    }
+    said[n] = 0;
+    log_line("library: %s", said);
+}
+
 // What an action did, in the log. A failure (`error`) also shows in the pager row, until the next action succeeds;
 // a success only clears it.
 static void lib_message(bool error, const char *fmt, ...)
@@ -2678,7 +2696,7 @@ static void lib_message(bool error, const char *fmt, ...)
     vsnprintf(text, sizeof text, fmt, args);
     va_end(args);
     str_set(lib.message, error ? text : "");
-    log_line("library: %s", text);
+    lib_log_said(fmt, text);
 }
 
 static void toast_notice(const char *title, const char *text, bool failed); // toast.cpp
@@ -2858,7 +2876,7 @@ static void library_on_event(const Event &e)
 // touches the clipboard, and goes on as if it had.
 static bool clipboard_copy_file(const wchar_t *path)
 {
-    if (is_test_copy()) return log_line("library: a test copy doesn't copy %ls", path), true;
+    if (is_test_copy()) return log_line("library: a test copy doesn't copy %s", log_tag(path).s), true;
     size_t n = wcslen(path);
     HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + (n + 2) * sizeof(wchar_t));
     if (!mem) return false;
@@ -2897,7 +2915,7 @@ static DWORD WINAPI show_in_folder_thread(void *arg)
 static void show_in_folder(const wchar_t *path)
 {
     if (off_screen()) {
-        log_line("off screen: not showing %ls in Explorer", path);
+        log_line("off screen: not showing %s in Explorer", log_tag(path).s);
         return;
     }
     wchar_t *copy = _wcsdup(path);
@@ -3646,7 +3664,7 @@ static bool library_set_comment(u64 key, const char *text, const char *name)
     char *s = trim(t);
     if (!strcmp(s, lib_comment(key))) return true;
     lib_comment_put(key, name, s);
-    log_line("library: comment on %s %s", name, *s ? "set" : "removed");
+    log_line("library: comment on %s %s", log_tag(name).s, *s ? "set" : "removed");
     lib_refilter();
     if (lib_comment_store(key, name)) return true;
     lib_message(true, "Couldn't save the comment on %s", name);
@@ -3971,7 +3989,7 @@ static bool library_set_tags(u64 key, const char *tags, const char *name)
 {
     if (!strcmp(tags, lib_tags(key))) return true;
     lib_tags_put(key, name, tags);
-    log_line("library: tags on %s %s", name, *tags ? "set" : "removed");
+    log_line("library: tags on %s %s", log_tag(name).s, *tags ? "set" : "removed");
     lib_refilter();
     if (lib_tags_store(key, name)) return true;
     lib_message(true, "Couldn't save the tags on %s", name);
@@ -4095,7 +4113,7 @@ static void lib_note(bool error, const char *fmt, ...)
     g_lib_note_error = error;
     g_lib_note_link = false;
     g_lib_note_us = now_us();
-    log_line("library: %s", g_lib_note);
+    lib_log_said(fmt, g_lib_note);
     ui_wake();
 }
 
@@ -5340,7 +5358,7 @@ static void share_too_big_ask(const LibItem *it, const ShareTooBig &t, bool can_
     share_size_text(t.bytes, size, sizeof size);
     share_size_text(t.max_bytes, max, sizeof max);
     log_line("share: %s is too big for a file (%s, max %s) with no host for a link: its ways out",
-             it ? it->name : "the editor's clip", size, max);
+             it ? log_tag(it->name).s : "the editor's clip", size, max);
 }
 
 // A row of the menu: kit_menu_item with `right` (a size) dim at its right end
@@ -5613,6 +5631,7 @@ static bool lib_rename_apply()
     char *t = trim(name);
     str_set(cleaned, t);
     clean_name(cleaned);
+    const char *refused = lib.rename_error; // for the log
     if (!*t) str_set(lib.rename_error, "The name can't be empty");
     else if (!strcmp(t, lib_own_name(lib.target))) return true;
     else if (strcmp(cleaned, t)) str_set(lib.rename_error, "A name can't hold < > : \" / \\ | ? * or end in a dot");
@@ -5695,9 +5714,10 @@ static bool lib_rename_apply()
                                            : "Couldn't rename it (error %d). Is it open somewhere?";
             if (stuck) snprintf(lib.rename_error, sizeof lib.rename_error, why, t);
             else snprintf(lib.rename_error, sizeof lib.rename_error, why, (int)err);
+            if (stuck) refused = "some of its files kept the new name";
         }
     }
-    log_line("library: rename refused: %s", lib.rename_error);
+    log_line("library: rename refused: %s", refused);
     return false;
 }
 
@@ -5816,7 +5836,7 @@ static bool lib_recycle(const LibItem &it, bool *undo, Path *sent = 0, i32 *sent
     for (i32 i = 0; i < count && !first; i++)
         if (files[i].s[0]) first = files[i].s;
     bool in_bin = r == 0 && lib_undo_flag() && first && recycle_went(first, when);
-    log_line("library: %s %s (%d)", it.name, lib_recycle_said(r, in_bin, lib_undo_flag() != 0), r);
+    log_line("library: %s %s (%d)", log_tag(it.name).s, lib_recycle_said(r, in_bin, lib_undo_flag() != 0), r);
     if (r) return false;
     *undo = in_bin;
     if (sent) {
@@ -6017,7 +6037,7 @@ static void lib_sel_folder_put(i32 fi, bool in)
     }
     if (in) lib_message(false, "Added %d %s to %s", n, lib_noun(n), lib.folders[fi].name);
     else lib_message(false, "Took %d %s out of %s", n, lib_noun(n), lib.folders[fi].name);
-    log_line("library: %d %s %s %s", n, lib_noun(n), in ? "put in" : "taken out of", lib.folders[fi].name);
+    log_line("library: %d %s %s a folder", n, lib_noun(n), in ? "put in" : "taken out of");
     lib_folders_save();
     lib_refilter();
 }

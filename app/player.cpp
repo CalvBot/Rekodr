@@ -701,9 +701,7 @@ static bool player_open(Player *p, const Path &path, f64 start, bool autoplay, b
     }
     CloseHandle(th);
     p->probe = r;
-    char p8[MAX_PATH * 3];
-    wide_to_utf8(path.s, p8, sizeof p8);
-    DEV_LOG("player %d: open %s at %.2f s", p->id, p8, start);
+    DEV_LOG("player %d: open %s at %.2f s", p->id, log_tag(path.s).s, start);
     ui_wake();
     return true;
 }

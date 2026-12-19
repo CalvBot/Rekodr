@@ -52,9 +52,7 @@ static void reveal_file(const Path &path)
     wchar_t args[MAX_PATH + 16];
     swprintf(args, COUNT(args), L"/select,\"%s\"", path.s);
     shell_open(L"explorer.exe", args);
-    char u[MAX_PATH * 3];
-    wide_to_utf8(path.s, u, sizeof u);
-    log_line("showing %s in Explorer", u);
+    log_line("showing %s in Explorer", log_tag(path.s).s);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

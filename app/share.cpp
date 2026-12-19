@@ -628,7 +628,8 @@ static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
     sound_event(j.v.error[0] ? SOUND_FAILED : SOUND_SHARE_READY);
     if (!j.v.reused && j.hash) share_made_add(j.hash, j.lib_key, j.source, what); // a buffer's: once its clip is saved
     else if (j.v.kind != SHARE_LINK) telemetry_shared(); // a made file is counted as its save ends
-    log_line("share %u: %s %s", j.v.id, j.v.reused ? "gave again" : "made", what);
+    log_line("share %u: %s %s", j.v.id, j.v.reused ? "gave again" : "made",
+             j.v.kind == SHARE_LINK ? what : log_tag(what).s);
     share_log_end(j);
 }
 
@@ -1107,7 +1108,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
         }
     }
     log_line("share %u: %s of %s, %s (recommended %.1f MB, Max size setting %.1f MB)", j.v.id,
-             j.update ? "new cut in its link" : link ? "link" : "file", j.name,
+             j.update ? "new cut in its link" : link ? "link" : "file", log_tag(j.name).s,
              link ? d.host_label : j.squeezed ? "squeezed" : "as is", d.reco_bytes / SHARE_MIB,
              d.max_bytes / SHARE_MIB);
     share_poll();

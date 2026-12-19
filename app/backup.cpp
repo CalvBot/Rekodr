@@ -117,15 +117,17 @@ static u64 backup_plan(BackupFile *f, i32 n, u64 cap, i64 now, bool sessions)
     return total;
 }
 
-static void backup_fail(const char *fmt, ...)
+static void backup_fail(const char *file, const char *fmt, ...)
 {
     EnterCriticalSection(&g_backup.lock);
     if (!g_backup.error[0]) {
+        char why[sizeof g_backup.error];
         va_list ap;
         va_start(ap, fmt);
-        vsnprintf(g_backup.error, sizeof g_backup.error, fmt, ap);
+        vsnprintf(why, sizeof why, fmt, ap);
         va_end(ap);
-        log_line("backup: %s", g_backup.error);
+        snprintf(g_backup.error, sizeof g_backup.error, "%s%s%s", file ? file : "", file ? " " : "", why);
+        log_line("backup: %s%s%s", file ? log_tag(file).s : "", file ? " " : "", why);
     }
     LeaveCriticalSection(&g_backup.lock);
 }
@@ -303,7 +305,7 @@ static void backup_ledger_write(const BackupList &l)
     Path file = path_join(g_backup.to, BACKUP_LEDGER);
     FILE *f = file_new(file);
     if (!f) {
-        backup_fail("%ls couldn't be written (%d)", BACKUP_LEDGER, (int)GetLastError());
+        backup_fail(0, "%ls couldn't be written (%d)", BACKUP_LEDGER, (int)GetLastError());
         return;
     }
     for (i32 i = 0; i < l.n; i++) {
@@ -313,7 +315,7 @@ static void backup_ledger_write(const BackupList &l)
         wide_to_utf8(e.rel, rel, sizeof rel);
         fprintf(f, "%lld %s\n", (long long)e.gone_since, rel);
     }
-    if (!file_new_done(f, file)) backup_fail("%ls couldn't be written (%d)", BACKUP_LEDGER, (int)GetLastError());
+    if (!file_new_done(f, file)) backup_fail(0, "%ls couldn't be written (%d)", BACKUP_LEDGER, (int)GetLastError());
 }
 
 // The free space where the backup folder is, or would be made
@@ -363,7 +365,7 @@ static bool backup_copy(const BackupFile &e)
         DeleteFileW(part.s); // only the half-copied file of this run
         if (g_backup.stop) return false;
         g_backup.failed++;
-        backup_fail("%s couldn't be copied (%d)", u, (int)err);
+        backup_fail(u, "couldn't be copied (%d)", (int)err);
         return false;
     }
     g_backup.done++;
@@ -385,9 +387,9 @@ static DWORD WINAPI backup_thread(void *)
     if (!measure) log_line("backup: to %s%s", to, g_backup.sessions ? ", sessions too" : "");
     if (!measure) SHCreateDirectoryExW(0, g_backup.to.s, 0);
     if (!backup_dir_exists(g_backup.from.s)) {
-        if (!measure) backup_fail("the save folder can't be reached");
+        if (!measure) backup_fail(0, "the save folder can't be reached");
     } else if (!measure && !backup_dir_exists(g_backup.to.s)) {
-        backup_fail("%s can't be reached (%d)", to, (int)GetLastError());
+        backup_fail(0, "%s can't be reached (%d)", to, (int)GetLastError());
     } else {
         i64 now = backup_now_100ns();
         BackupList l = {};
@@ -479,7 +481,7 @@ static void backup_start(bool measure)
         g_backup.bytes = 0;
     }
     if (same) {
-        backup_fail("the backup folder is the save folder");
+        backup_fail(0, "the backup folder is the save folder");
         g_backup.ended_us = now_us();
         InterlockedExchange(&g_backup.state, BACKUP_FAILED);
         return;

@@ -295,8 +295,6 @@ static bool open_with_start(const Path &exe, const char *name, const Path &file,
     swprintf(arg, COUNT(arg), L"\"%s\"", file.s);
     wcscpy_s(dir, exe.s);
     if (wchar_t *slash = wcsrchr(dir, L'\\')) *slash = 0;
-    char f8[MAX_PATH * 3];
-    wide_to_utf8(file.s, f8, sizeof f8);
     if (shell_execute(exe.s, bare ? 0 : arg, dir, SW_SHOWNORMAL) <= 32) {
         log_line("open with: %s didn't start (%d)", name, (int)GetLastError());
         snprintf(msg, cap, "%s didn't start", name);
@@ -304,11 +302,11 @@ static bool open_with_start(const Path &exe, const char *name, const Path &file,
     }
     if (bare) {
         reveal_file(file);
-        log_line("open with: %s, and %s shown in Explorer", name, f8);
+        log_line("open with: %s, and %s shown in Explorer", name, log_tag(file.s).s);
         snprintf(msg, cap, "Opened %s. Drag the clip in from Explorer", name);
         return true;
     }
-    log_line("open with: %s with %s", name, f8);
+    log_line("open with: %s with %s", name, log_tag(file.s).s);
     snprintf(msg, cap, "Opened in %s", name);
     return true;
 }

@@ -182,8 +182,9 @@ static i32 projects_media_moved(const Path &from, const Path &to)
                     rewritten++;
                     touched = true;
                 } else {
+                    DWORD err = GetLastError();
                     DeleteFileW(part.s);
-                    log_line("projects: couldn't rewrite %ls (%lu)", f.s, GetLastError());
+                    log_line("projects: couldn't rewrite %s (%lu)", log_tag(f.s).s, err);
                 }
             }
             free(moved);
@@ -205,9 +206,11 @@ static i32 projects_media_moved(const Path &from, const Path &to)
             swprintf(name, COUNT(name), L"%s%s", new_dir, base + wcslen(dir_name));
             MoveFileExW(f.s, path_join(dir, name).s, 0);
         });
-        if (!MoveFileExW(dir.s, to_dir.s, 0)) log_line("projects: couldn't rename %ls (%lu)", dir.s, GetLastError());
+        if (MoveFileExW(dir.s, to_dir.s, 0)) return;
+        DWORD err = GetLastError();
+        log_line("projects: couldn't rename %s's folder (%lu)", log_tag(dir_name).s, err);
     });
-    if (rewritten) log_line("projects: %d exports point at %s now", rewritten, to8);
+    if (rewritten) log_line("projects: %d exports point at %s now", rewritten, log_tag(to.s).s);
     return rewritten;
 }
 

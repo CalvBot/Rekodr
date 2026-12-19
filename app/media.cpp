@@ -155,6 +155,7 @@ static void media_av_log(void *avcl, int level, const char *fmt, va_list vl)
     size_t n = strlen(line);
     while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
     if (!n) return;
+    log_hide_paths(line, sizeof line);
     // A message alone doesn't stop the job (a damaged packet is skipped); it explains a failure that follows
     if (t_media_lines) t_media_lines(t_media_lines_ctx, line);
     else if (t_media_run) media_note(t_media_run, line, false);
@@ -288,6 +289,7 @@ static void media_fail(MediaRun *r, const char *fmt, ...)
     va_start(a, fmt);
     vsnprintf(msg, sizeof msg, fmt, a);
     va_end(a);
+    log_hide_paths(msg, sizeof msg);
     media_note(r, msg, true);
 }
 
@@ -1374,7 +1376,8 @@ static bool media_open_input(MediaRun *r, i32 i)
     if (mi.seek_us != MEDIA_NONE) {
         i64 at = mi.seek_us + (f->start_time != AV_NOPTS_VALUE ? f->start_time : 0);
         e = avformat_seek_file(f, -1, INT64_MIN, at, at, 0);
-        if (e < 0) log_line("media: %s: couldn't seek to %.3f s: %s", path, mi.seek_us / 1e6, media_err(e, b));
+        if (e < 0)
+            log_line("media: %s: couldn't seek to %.3f s: %s", log_tag(path).s, mi.seek_us / 1e6, media_err(e, b));
         if (f->start_time != AV_NOPTS_VALUE) start = at;
     }
     r->in[i].offset_us = mi.offset_us - (mi.keep_ts ? 0 : start);
@@ -2578,7 +2581,7 @@ static DWORD WINAPI spool_thread(void *arg)
             }
             ReleaseSRWLockExclusive(&g_spool.lock);
             if (!ok) {
-                log_line("scrub pool: couldn't open %ls: %s", file.s, err);
+                log_line("scrub pool: couldn't open %s: %s", log_tag(file.s).s, err);
                 scrub_dec_close(&p->d);
             }
             seeked = true;

@@ -211,7 +211,7 @@ static void toast_marker_close(bool keep)
         GetWindowTextW(t.edit, wide, COUNT(wide));
         wide_to_utf8(wide, note, sizeof note);
         markers_set(t.marker, t.colour, note);
-        log_line("markers: %s%s%s", MARKER_COLOURS[t.colour].name, t.colour && note[0] ? ", " : "", note);
+        log_line("markers: %s%s", MARKER_COLOURS[t.colour].name, note[0] ? ", with a note" : "");
         ui_wake();
     }
     toast_hide(t);
@@ -686,7 +686,7 @@ static void toast_share_start(Toast &t, const MediaInfo &m, const char *game, u6
     }
     t.sharing = TSH_RUNNING;
     t.share_pct = 0;
-    log_line("toast: share %s, job %u", t.path, t.share);
+    log_line("toast: share %s, job %u", log_tag(t.path).s, t.share);
 }
 
 static void toast_share(Toast &t)
@@ -790,7 +790,7 @@ static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else if (k == TP_MAIN) open_url(t.url);
         } else if (saved) {
             if (k == TP_MAIN && t.sharing == TSH_NONE) { // Share, in place
-                log_line("toast: share %s", t.path);
+                log_line("toast: share %s", log_tag(t.path).s);
                 toast_share(t);
                 return 0;
             }
@@ -807,7 +807,7 @@ static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             toast_hide(t);
             if (k == TP_SECOND && !t.path[0]) log_line("toast: %ls", t.later); // a notice's Later puts it away
             else if (k == TP_SECOND) {
-                log_line("toast: edit %s", t.path);
+                log_line("toast: edit %s", log_tag(t.path).s);
                 ui_show(SCREEN_EDITOR);
                 editor_open_file(t.path);
                 g_app.editor.tab = 0;
@@ -1266,7 +1266,7 @@ static void toast_session_close(i32 part)
     if (part == TP_MAIN && s && s->state == SES_ASKING) session_save(s);
     sessions_not_now();
     if (part != TP_SECOND) return;
-    log_line("toast: review %s", t.more ? "the unsaved sessions" : s ? s->name : "a session that's gone");
+    log_line("toast: review %s", t.more ? "the unsaved sessions" : s ? "the session" : "a session that's gone");
     if (!t.more && s) {
         session_seen(s->id);
         ui_show(SCREEN_TIMELINE);

@@ -458,7 +458,7 @@ static bool export_jpeg(const Path &src, i64 seek_us, i64 duration_us, bool keys
     j->cancelled = export_past;
     j->ctx = &deadline;
     i32 code = export_media(j, 0);
-    if (code != 0) log_line("export: no JPEG from %ls: %s", src.s, code == -2 ? "it took too long" : j->error);
+    if (code != 0) log_line("export: no JPEG from %s: %s", log_tag(src.s).s, code == -2 ? "it took too long" : j->error);
     free(j);
     return code == 0 && GetFileAttributesW(jpg.s) != INVALID_FILE_ATTRIBUTES;
 }
@@ -497,7 +497,8 @@ static bool export_strip(const Path &src, i64 duration_us, i32 frames, i32 width
     j->cancelled = export_past;
     j->ctx = &deadline;
     i32 code = export_media(j, 0);
-    if (code != 0) log_line("export: no strip from %ls: %s", src.s, code == -2 ? "it took too long" : j->error);
+    if (code != 0)
+        log_line("export: no strip from %s: %s", log_tag(src.s).s, code == -2 ? "it took too long" : j->error);
     free(j);
     return code == 0 && GetFileAttributesW(jpg.s) != INVALID_FILE_ATTRIBUTES;
 }
@@ -645,9 +646,8 @@ static i32 export_media_job(DWORD id, u64 started)
     j.hold = 0;
     j.progress = piped ? 0 : export_progress; // a piped job's stdout is the file
     j.ctx = 0;
-    const wchar_t *slash = wcsrchr(j.out_path.s, L'\\');
-    log_line("export %lu: media to %ls (%s), %d in, %d out", id, slash ? slash + 1 : j.out_path.s, j.out_format,
-             j.in_count, j.out_count);
+    log_line("export %lu: media to %s (%s), %d in, %d out", id, piped ? "the pipe" : log_tag(j.out_path.s).s,
+             j.out_format, j.in_count, j.out_count);
     i32 code = media_run(&j);
     free(graph);
     if (code != 0) {
@@ -665,7 +665,7 @@ static i32 export_probe_job(DWORD id)
     char err[EXPORT_ERR] = {};
     if (!export_get(&path, sizeof path)) return -1;
     u8 ok = media_probe(path, &pr, err, sizeof err);
-    if (!ok) log_line("export %lu: probe of %ls failed: %s", id, path.s, err);
+    if (!ok) log_line("export %lu: probe of %s failed: %s", id, log_tag(path.s).s, err);
     export_put(&ok, 1);
     export_put(&pr, sizeof pr);
     export_put(err, sizeof err);
@@ -683,7 +683,7 @@ static i32 export_frames_job(DWORD id)
         return -1;
     MediaFrames m;
     u8 ok = media_frames(path, at, max_w, max_h, max_n, &m, err, sizeof err);
-    if (!ok) log_line("export %lu: frames of %ls before %.3f failed: %s", id, path.s, at, err);
+    if (!ok) log_line("export %lu: frames of %s before %.3f failed: %s", id, log_tag(path.s).s, at, err);
     export_put(&ok, 1);
     export_put(&m.n, sizeof m.n);
     export_put(&m.w, sizeof m.w);
@@ -711,7 +711,7 @@ static i32 export_colours_job(DWORD id)
         char err[EXPORT_ERR];
         bool none;
         c[3] = media_colour(files[i], c, c + 4, err, sizeof err, &none) ? 1 : none ? 2 : 0;
-        if (c[3] != 1) log_line("export %lu: colour of %ls failed: %s", id, files[i].s, err);
+        if (c[3] != 1) log_line("export %lu: colour of %s failed: %s", id, log_tag(files[i].s).s, err);
         read += c[3] == 1;
         export_put(c, 8);
     }
@@ -746,7 +746,7 @@ static i32 export_scrub_job(DWORD id)
         n++;
         if (!k) {
             failed++;
-            log_line("export %lu: scrub of %ls at %.3f failed: %s", id, a.file.s, a.at, ans.err);
+            log_line("export %lu: scrub of %s at %.3f failed: %s", id, log_tag(a.file.s).s, a.at, ans.err);
         }
         export_put(&ans, sizeof ans);
         if (k) export_put(k->px, (i64)k->w * k->h * 4);

@@ -500,7 +500,7 @@ static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path
     tl.view_end_us = to_us + (tl.view_span_us - span) / 2;
     tl.playhead_us = from_us;
     str_set(tl.session_name, name);
-    log_line("timeline: reviewing %s", name);
+    log_line("timeline: reviewing a session");
     g_app.ui.screen = SCREEN_TIMELINE;
     ui_wake(4);
 }
@@ -1267,7 +1267,7 @@ static void tl_clip_use(u8 act, const char *path, const char *host)
 {
     Timeline &tl = g_app.timeline;
     const char *file = strrchr(path, '\\');
-    log_line("timeline: the selection is saved already as %s", path);
+    log_line("timeline: the selection is saved already as %s", log_tag(path).s);
     if (act == TL_ACT_EDIT) {
         ui_show(SCREEN_EDITOR);
         editor_open_file(path);
@@ -1368,7 +1368,7 @@ static bool tl_trim_saved(const char *path, i32 secs)
             tl.view_end_us = z + tl.view_span_us / 8;
             tl_pin_hold(old_end, tl.view_span_us);
         }
-        log_line("timeline: In/Out set to the first %d s of %s, to fit a file", secs, path);
+        log_line("timeline: In/Out set to the first %d s of %s, to fit a file", secs, log_tag(path).s);
         return true;
     }
     return false;
@@ -1454,7 +1454,7 @@ static void tl_check_job()
     if (v && v->state < SAVE_DONE) return;
     tl.job_edit = false;
     if (v && v->state == SAVE_DONE) {
-        log_line("timeline: opening the editor on %s", v->path);
+        log_line("timeline: opening the editor on %s", log_tag(v->path).s);
         ui_show(SCREEN_EDITOR);
         editor_open_file(v->path);
     }
@@ -4359,7 +4359,7 @@ static void tl_row_preview(const char *path)
     }
     str_set(tl.row_play, path);
     tl.play_set_us = tl.playhead_us;
-    log_line("timeline: previewing %s", path);
+    log_line("timeline: previewing %s", log_tag(path).s);
 }
 
 static char g_tl_ren_path[512]; // the row being renamed (UTF-8); empty = none
@@ -4439,7 +4439,7 @@ static bool tl_ren_later_set(u32 job, const char *name)
     if (!r) r = &g_tl_ren_later[0];
     r->job = job;
     str_set(r->name, t);
-    log_line("timeline: job %u will be named %s", job, t);
+    log_line("timeline: job %u will be named %s", job, log_tag(t).s);
     return true;
 }
 
@@ -4705,7 +4705,7 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
     ImGui::SetCursorScreenPos(ImVec2(xe, by));
     kit_next_tip("Edit");
     if (kit_icon_button(ICON_EDIT, "##edit", KIT_SECONDARY)) {
-        log_line("timeline: editing %s", row.path);
+        log_line("timeline: editing %s", log_tag(row.path).s);
         ui_show(SCREEN_EDITOR);
         editor_open_file(row.path);
     }
