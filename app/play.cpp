@@ -580,23 +580,29 @@ static void play_deliver(Play *p, PlayVideo *v, u32 gen, AVFrame *fr, i64 t)
     ReleaseSRWLockExclusive(&p->lock);
 }
 
-// Video clip `ci` opened in v->d, at list time `t` when it's past the clip's start. False when it can't be read.
-static bool play_video_open(Play *p, PlayVideo *v, i32 ci, i64 t, PlayClip *c)
+// The first video clip that can be read of those ending after list time `after`, opened in v->d, at list time `t` when
+// it's past the clip's start. Its place in the list, -1 when there is none. The list can be replaced between two
+// tries, so each finds its clip by the time, with the list's count read under the same lock.
+static i32 play_video_open(Play *p, PlayVideo *v, i64 after, i64 t, PlayClip *c)
 {
-    AcquireSRWLockShared(&p->lock);
-    *c = p->list.vclips[ci];
-    Path path = play_clip_path(p->list, *c);
-    ReleaseSRWLockShared(&p->lock);
-    char err[256];
-    if (!scrub_open(v->ss, v->d, path, p->hw != 0, err, sizeof err)) {
+    for (;; after = c->end_us) {
+        AcquireSRWLockShared(&p->lock);
+        i32 ci = play_clip_at(p->list.vclips, p->list.vn, after);
+        bool in = ci < p->list.vn;
+        if (in) *c = p->list.vclips[ci];
+        Path path = in ? play_clip_path(p->list, *c) : Path{};
+        ReleaseSRWLockShared(&p->lock);
+        if (!in) return -1;
+        char err[256];
+        if (scrub_open(v->ss, v->d, path, p->hw != 0, err, sizeof err)) {
+            f64 at = c->from_s + (t > c->at_us ? (t - c->at_us) / 1e6 : 0);
+            if (at > 0) scrub_seek(v->d, at);
+            return ci;
+        }
         char u[MAX_PATH * 3];
         wide_to_utf8(path.s, u, sizeof u);
         log_line("play: %s: %s", u, err);
-        return false;
     }
-    f64 at = c->from_s + (t > c->at_us ? (t - c->at_us) / 1e6 : 0);
-    if (at > 0) scrub_seek(v->d, at);
-    return true;
 }
 
 static DWORD WINAPI play_video_thread(void *arg)
@@ -626,7 +632,6 @@ static DWORD WINAPI play_video_thread(void *arg)
         u32 g = p->gen, ls = p->list_serial;
         f64 st = p->seek_t;
         bool room = play_slot_free(p) >= 0;
-        i32 vn = p->list.vn;
         ReleaseSRWLockShared(&p->lock);
         AcquireSRWLockShared(&p->lock);
         u8 carry = p->carry_gen == g ? p->carry : 0;
@@ -643,18 +648,14 @@ static DWORD WINAPI play_video_thread(void *arg)
             av_frame_free(&held);
             av_frame_free(&pend);
             target = (i64)st;
-            AcquireSRWLockShared(&p->lock);
-            ci = play_clip_at(p->list.vclips, vn, target);
-            ReleaseSRWLockShared(&p->lock);
             seeking = true;
-            while (ci < vn && !play_video_open(p, &v, ci, target, &c)) ci++;
-            if (ci == vn) ci = -1;
+            ci = play_video_open(p, &v, target, target, &c);
             serial = ls;
         } else if (ls != serial && ci >= 0) { // a new list: the clip open is found in it by its time
             serial = ls;
             AcquireSRWLockShared(&p->lock);
-            i32 k = play_clip_at(p->list.vclips, vn, c.at_us);
-            ci = k < vn && p->list.vclips[k].at_us == c.at_us ? k : -1;
+            i32 k = play_clip_at(p->list.vclips, p->list.vn, c.at_us);
+            ci = k < p->list.vn && p->list.vclips[k].at_us == c.at_us ? k : -1;
             ReleaseSRWLockShared(&p->lock);
         }
         if (!gen || (ci < 0 && !pend && !held)) {
@@ -697,13 +698,8 @@ static DWORD WINAPI play_video_thread(void *arg)
         }
         if (over) {
             if (ci < 0) continue;
-            AcquireSRWLockShared(&p->lock);
-            i32 n = p->list.vn;
-            ReleaseSRWLockShared(&p->lock);
-            ci++;
-            while (ci < n && !play_video_open(p, &v, ci, 0, &c)) ci++;
-            if (ci >= n) {
-                ci = -1;
+            ci = play_video_open(p, &v, c.end_us, 0, &c);
+            if (ci < 0) {
                 scrub_dec_close(v.d);
                 if (held) { // the seek was past the last frame: it shows
                     play_deliver(p, &v, gen, held, held_t);
