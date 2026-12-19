@@ -943,6 +943,9 @@ static struct {
     bool no_clip; // a clip's PUT fails
     bool quit;    // Rekodr quits as a clip's PUT goes
     bool cancel;  // and the job running is cancelled just before
+    u32  clip_by[8]; // the job of each clip put in, in order
+    i32  clips;
+    i32  deletes;    // files deleted
 } g_held;
 
 static u32 held_fake(const char *method, const char *where, const char *query, const char *cond, R2Progress *p,
@@ -963,7 +966,10 @@ static u32 held_fake(const char *method, const char *where, const char *query, c
         }
         if (at == COUNT(g_held.keys)) return 500;
         if (at == g_held.n) str_set(g_held.keys[g_held.n++], where);
+        if (p && strstr(where, "/clip.mp4") && g_held.clips < COUNT(g_held.clip_by))
+            g_held.clip_by[g_held.clips++] = p->job;
     } else if (!strcmp(method, "DELETE")) {
+        g_held.deletes++;
         if (at < g_held.n && at != --g_held.n) str_set(g_held.keys[at], g_held.keys[g_held.n]);
         return 204;
     } else if (strstr(query, "list-type")) {
@@ -1217,6 +1223,124 @@ TEST(test_share_quit_while_coming)
         T(g_r2.count == 1 && s.deleting && !r2_share_live(s)); // a quit here: the next start deletes it
         h.delete_link();
     }
+}
+
+// A clip shared, cut while it still uploads into its link, and shared again: the cut goes into the same link after the
+// first upload, so the link ends on it, and nothing is deleted. The copies go through Share's own queue and the
+// uploads through the worker's, each in the order it was asked for, with every copy made before any upload ends.
+TEST(test_share_cut_while_coming)
+{
+    HeldLink h(L"cut");
+    T(!g_r2.thread);
+    if (!h.ok || g_r2.thread) {
+        test_skip("test_share_cut_while_coming", "no ffmpeg");
+        return;
+    }
+    save_stop();
+    static Saving keep_saving;
+    keep_saving = g_app.saving;
+    static Config keep_config;
+    keep_config = g_app.config;
+    i64 keep_billing = g_r2.billing_us;
+    i32 keep_tasks = g_r2.task_count;
+    g_share_q.thread = GetCurrentThread(); // a pseudo handle: save_queue starts no worker
+    g_share_q.count = 0;
+    g_r2.thread = (HANDLE)(intptr_t)-2; // nor does r2_queue
+    g_r2.task_count = 0;
+    Config &c = g_app.config;
+    str_set(c.r2_account, "acct");
+    str_set(c.r2_bucket, "bucket");
+    str_set(c.r2_public_url, "https://clips.example");
+    c.share_link_page = true;
+    c.social_copy_mb = 20;
+    for (auto &e : c.sounds) e.on = false;
+    r2_key_store("k");
+    g_r2.usage_us = g_r2.billing_us = now_us();
+    ImGuiContext *had = ImGui::GetCurrentContext(), *ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    static char copied[512];
+    copied[0] = 0;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext *, const char *u) { str_set(copied, u); };
+    for (ShareJob &j : g_share.jobs) j = {};
+    g_made = {};
+    g_made.loaded = true;
+    MediaInfo m = {};
+    m.duration = 120, m.width = 1920, m.height = 1080, m.fps = 60, m.track_count = 1;
+
+    i32 made = 0;
+    auto make = [&]() { // the next copy in Share's queue is made
+        u32 id = g_share_q.items[0].id;
+        g_share_q.count--;
+        memmove(g_share_q.items, g_share_q.items + 1, g_share_q.count * sizeof g_share_q.items[0]);
+        wchar_t name[32];
+        swprintf(name, COUNT(name), L"copy%d.mp4", made++);
+        SaveJobView *v = save_view(id);
+        T(v);
+        if (!v) return;
+        wide_to_utf8(h.copy_of_made(name).s, v->path, sizeof v->path);
+        v->state = SAVE_DONE;
+        Event e = {};
+        e.kind = EV_SAVE;
+        e.b = id;
+        r2_on_save_event(e);
+    };
+    auto upload = [&]() { // the worker's next upload
+        static R2Task t;
+        t = g_r2.tasks[0];
+        g_r2.task_count--;
+        memmove(g_r2.tasks, g_r2.tasks + 1, g_r2.task_count * sizeof g_r2.tasks[0]);
+        T(t.kind == R2_T_UPLOAD);
+        if (t.kind == R2_T_UPLOAD) r2_run_upload(t);
+        share_poll();
+    };
+    auto r2_of = [&](u32 id) {
+        for (const ShareJob &j : g_share.jobs)
+            if (id && j.v.id == id) return j.r2;
+        return 0u;
+    };
+
+    // Shared: the small copy is up and the link is out, the clip's copy still waiting
+    u32 first = share_start(SHARE_LINK, h.made.s, m, 0, "clip", "", 9, 0);
+    T(g_share_q.count == 2);
+    if (g_share_q.count == 2) make();
+    T(g_r2.task_count == 1);
+    if (g_r2.task_count) upload();
+    const R2Share &s = g_r2.shares[0];
+    T(g_r2.count == 1 && s.coming && share_job(first).early && copied[0] && !strcmp(copied, s.url));
+    char key[R2_KEY_MAX];
+    str_set(key, s.key);
+
+    // Cut and shared again, then every copy is made, and only then the uploads go
+    static EditRecord cut;
+    cut = {};
+    cut.piece_count = 1, cut.pieces[0].from = 1, cut.pieces[0].to = 100;
+    u32 second = share_start(SHARE_LINK, h.made.s, m, &cut, "clip", "", 9, 0);
+    u32 job1 = r2_of(first), job2 = r2_of(second);
+    T(second && second != first && job1 && job2 && job1 != job2 && share_job(first).state < SHARE_DONE);
+    for (i32 i = 0; i < 8 && g_share_q.count; i++) make();
+    T(g_r2.task_count == 2);
+    for (i32 i = 0; i < 8 && g_r2.task_count; i++) upload();
+
+    T(g_held.clips == 2 && g_held.clip_by[0] == job1 && g_held.clip_by[1] == job2); // the cut last
+    T(g_r2.count == 1 && !strcmp(s.key, key) && s.version == 2 && s.lib_key == 9 && r2_share_live(s) && !s.coming);
+    T(fabs(s.seconds - 99) < 0.01 && g_held.n == 4 && !g_held.deletes);
+    T(share_job(first).state == SHARE_DONE && share_job(second).state == SHARE_DONE && !strcmp(copied, s.url));
+
+    for (ShareJob &j : g_share.jobs) j = {};
+    g_made = {};
+    for (R2Job &j : g_r2.jobs)
+        if (j.id == job1 || j.id == job2) j = {};
+    DeleteFileW(share_made_path().s);
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(had);
+    r2_key_store("");
+    g_r2.thread = 0;
+    g_r2.task_count = keep_tasks;
+    g_r2.billing_us = keep_billing;
+    g_share_q.thread = 0;
+    g_share_q.count = 0;
+    g_app.saving = keep_saving;
+    g_app.config = keep_config;
 }
 
 // A bucket that stores or moves files as Infrequent Access (no free tier: a single write bills) stops an upload
