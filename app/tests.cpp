@@ -3956,6 +3956,25 @@ static i32 pls_wrong(Play *p, i64 from, i64 *pulled, f64 s, const char *what)
     return wrong;
 }
 
+// A WAV of n samples, mono: a tone of `hz`, whole turns in 0.1 s
+static bool pls_wav(const Path &path, i32 hz, i32 n)
+{
+    i16 *pcm = (i16 *)malloc(n * sizeof(i16));
+    if (!pcm) return false;
+    for (i32 i = 0; i < n; i++)
+        pcm[i] = i < 4800 ? (i16)(0.2 * 32767 * sin(2 * 3.14159265358979 * hz * i / PLAY_RATE)) : pcm[i - 4800];
+    struct { // the head: one channel, 16 bits
+        char riff[4]; u32 size; char wave[8]; u32 fmt_size; u16 format, channels; u32 rate, bytes_s;
+        u16 align, bits; char data[4]; u32 data_size;
+    } h = {{'R', 'I', 'F', 'F'}, 36 + n * 2u, {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}, 16, 1, 1,
+           (u32)PLAY_RATE, PLAY_RATE * 2u, 2, 16, {'d', 'a', 't', 'a'}, n * 2u};
+    FILE *f = _wfopen(path.s, L"wb");
+    bool ok = f && fwrite(&h, 1, sizeof h, f) == sizeof h && fwrite(pcm, sizeof(i16), n, f) == (size_t)n;
+    if (f) ok = fclose(f) == 0 && ok;
+    free(pcm);
+    return ok;
+}
+
 TEST(test_play_set_list_sound)
 {
     wchar_t temp[MAX_PATH];
@@ -3963,26 +3982,13 @@ TEST(test_play_set_list_sound)
     Path root = {};
     swprintf(root.s, MAX_PATH, L"%srekodr-test-play-swap-%u", temp, GetCurrentProcessId());
     SHCreateDirectoryExW(0, root.s, 0);
-    const i32 n = 10 * PLAY_RATE;
-    i16 *pcm = (i16 *)malloc(n * sizeof(i16));
-    bool made = pcm != 0;
+    bool made = true;
     for (i32 li = 0; made && li < PLS_LANES; li++)
         for (i32 k = 0; made && k < PLS_FILES; k++) {
-            for (i32 i = 0; i < n; i++)
-                pcm[i] = i < 4800 ? (i16)(0.2 * 32767 * sin(2 * 3.14159265358979 * pls_hz(li, k) * i / PLAY_RATE))
-                                  : pcm[i - 4800];
-            struct { // a WAV's head: one channel, 16 bits
-                char riff[4]; u32 size; char wave[8]; u32 fmt_size; u16 format, channels; u32 rate, bytes_s;
-                u16 align, bits; char data[4]; u32 data_size;
-            } h = {{'R', 'I', 'F', 'F'}, 36 + n * 2u, {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}, 16, 1, 1,
-                   (u32)PLAY_RATE, PLAY_RATE * 2u, 2, 16, {'d', 'a', 't', 'a'}, n * 2u};
             wchar_t name[32];
             swprintf(name, COUNT(name), L"l%d_%d.wav", li, k);
-            FILE *f = _wfopen(path_join(root, name).s, L"wb");
-            made = f && fwrite(&h, 1, sizeof h, f) == sizeof h && fwrite(pcm, sizeof(i16), n, f) == (size_t)n;
-            if (f) made = fclose(f) == 0 && made;
+            made = pls_wav(path_join(root, name), pls_hz(li, k), 10 * PLAY_RATE);
         }
-    free(pcm);
     T(made);
 
     static PlayList l;
@@ -4058,6 +4064,48 @@ TEST(test_play_set_list_sound)
             T(wrong == 0);
             play_free(p);
         }
+    }
+    play_list_free(&l);
+    remove_tree(root);
+}
+
+// A clip played to its end and then again from its start, as the player does: heard each time. With its sound as long as
+// the clip, and a little shorter, so the lane runs dry before the end.
+TEST(test_play_again_sound)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-play-again-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    bool made = pls_wav(path_join(root, L"tone.wav"), 500, PLAY_RATE);
+    T(made);
+    static PlayList l;
+    for (i64 end = 1000000; made && end <= 1050000; end += 50000) {
+        play_list_free(&l);
+        i32 dir = play_list_dir(&l, root);
+        play_list_lane(&l);
+        play_list_audio(&l, dir, "tone.wav", 0, end);
+        Play *p = play_open(l, 0, true);
+        T(p != 0);
+        if (!p) break;
+        static f32 pcm[PLAY_RATE / 2 * 2];
+        auto level = [&] { // of the next half second
+            play_test_pull(p, pcm, PLAY_RATE / 2);
+            f64 sum = 0;
+            for (i32 i = 0; i < PLAY_RATE / 2; i++) sum += pcm[i * 2] * (f64)pcm[i * 2];
+            return sqrt(sum / (PLAY_RATE / 2));
+        };
+        for (i32 turn = 0; turn < 3; turn++) {
+            play_seek(p, 0);
+            f64 start = level();
+            level();
+            f64 past = level();
+            printf("play again, a %.2f s clip, turn %d: level %.3f at the start, %.3f past the end\n", end / 1e6, turn,
+                   start, past);
+            T(start > 0.05 && past < 0.05);
+        }
+        play_free(p);
     }
     play_list_free(&l);
     remove_tree(root);

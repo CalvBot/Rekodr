@@ -1082,7 +1082,7 @@ static void play_lanes_reset(Play *p, i64 S)
         PlayLane *L = &p->lanes[i];
         const PlayLaneDef &d = p->list.lanes[i];
         play_lane_close(L);
-        L->next_t = 0, L->dry_at = 0;
+        L->next_t = 0, L->dry_at = 0, L->dry_until = 0;
         bool fx = d.fx && !mic_sound_plain(d.sound);
         if (fx || p->rate != 1) play_lane_graph(L, fx ? &d.sound : 0, p->rate, S);
         else play_lane_graph_free(L);
