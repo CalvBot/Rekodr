@@ -1177,7 +1177,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         __debugbreak();
     });
     _set_purecall_handler([] { log_line("main: pure virtual call"); __debugbreak(); });
-    if (!config_load(&g_app.config, g_app.paths)) {
+    char why[700];
+    if (!update_files_ready(why, sizeof why)) {
+        update_stuck(why, command, single);
+        return 1;
+    }
+    bool had_settings = config_load(&g_app.config, g_app.paths);
+    if (!update_keep_start(why, sizeof why)) {
+        update_stuck(why, command, single);
+        return 1;
+    }
+    if (!had_settings) {
         config_first_run(&g_app.config, g_app.paths);
         g_app.config.setup_done = false;
         config_save(g_app.config, g_app.paths);

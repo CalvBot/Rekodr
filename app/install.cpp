@@ -82,8 +82,9 @@ static bool install_is_self()
 // load them; pack.ps1 writes it. The program folder holds the exe and, per version, a folder named after it
 // (Programs\Rekodr\0.3.1\) with those files, which uninstall deletes whole: an install or an update unpacks the
 // payload there and puts the whole setup in place as rekodr.exe, so the exe's path (the Run value, the Start menu
-// shortcut, the Apps entry) never changes. The exe loads FFmpeg (delay-loaded) and rekodr_df.dll from its version's
-// folder, or from beside it when there is none (app\build).
+// shortcut, the Apps entry) never changes. A start that finds the folder missing or without all its DLLs unpacks it
+// itself (setup_files_ready): the updater of 0.3.1 and before only puts the exe in place. The exe loads FFmpeg
+// (delay-loaded) and rekodr_df.dll from its version's folder, or from beside it when there is none (app\build).
 //
 // The payload, little-endian, after the image:
 //   per file: u32 name bytes, the name (relative, \ or /), u64 size, u64 stored bytes, then the stored bytes:
@@ -171,6 +172,81 @@ static bool setup_read(HANDLE f, void *out, i64 n)
     return true;
 }
 
+// The next file of a payload, `left` bytes before its end: its name (as stored, and for Windows), its size, and its
+// bytes as stored, which the file pointer is at then. False when the payload is damaged.
+static bool setup_next(HANDLE f, i64 *left, char (&name8)[MAX_PATH], Path *name, i64 *size, i64 *packed)
+{
+    u32 n = 0;
+    memset(name8, 0, sizeof name8);
+    if (!(*left >= 4 && setup_read(f, &n, 4) && n && n < sizeof name8 && *left >= 4 + n + 16 &&
+          setup_read(f, name8, n) && setup_read(f, size, 8) && setup_read(f, packed, 8) && *size >= 0 && *packed >= 0 &&
+          *size <= SETUP_MAX_FILE && *packed <= *size && *left >= 4 + n + 16 + *packed))
+        return false;
+    *name = {};
+    utf8_to_wide(name8, name->s, MAX_PATH);
+    if (!setup_name_ok(name->s)) return false;
+    *left -= 4 + n + 16 + *packed;
+    return true;
+}
+
+// Calls fn(name, size) for each file of `setup`'s payload, without unpacking any. False when it has none, or it is
+// damaged (after the files before the damage).
+template <class F> static bool setup_each(const wchar_t *setup, F &&fn)
+{
+    HANDLE f = CreateFileW(setup, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    i64 start = 0, left = 0;
+    LARGE_INTEGER at = {};
+    bool ok = setup_payload(f, &start, &left);
+    at.QuadPart = start;
+    ok = ok && SetFilePointerEx(f, at, 0, FILE_BEGIN);
+    while (ok && left > 0) {
+        char name8[MAX_PATH];
+        Path name;
+        i64 size = 0, packed = 0;
+        ok = setup_next(f, &left, name8, &name, &size, &packed);
+        if (!ok) break;
+        fn(name, size);
+        at.QuadPart = packed;
+        ok = SetFilePointerEx(f, at, 0, FILE_CURRENT);
+    }
+    CloseHandle(f);
+    return ok;
+}
+
+// Windows' error `e` in words the player knows, else its number
+static const char *setup_error(DWORD e, char (&out)[40])
+{
+    if (e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL) return "the drive is full";
+    if (e == ERROR_ACCESS_DENIED || e == ERROR_WRITE_PROTECT) return "Windows doesn't allow it";
+    snprintf(out, sizeof out, "error %lu", e);
+    return out;
+}
+
+// Whether `dir` has the payload's file `name`, all `size` bytes of it
+static bool setup_has(const Path &dir, const Path &name, i64 size)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    return GetFileAttributesExW(path_join(dir, name.s).s, GetFileExInfoStandard, &a) &&
+           !(a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+           ((i64)a.nFileSizeHigh << 32 | a.nFileSizeLow) == size;
+}
+
+static bool setup_is_dll(const Path &name)
+{
+    size_t n = wcslen(name.s);
+    return n > 4 && !_wcsicmp(name.s + n - 4, L".dll");
+}
+
+// Whether the version folder `dir` has every DLL of `setup`'s payload: what Rekodr can't run without
+static bool setup_complete(const wchar_t *setup, const Path &dir)
+{
+    bool all = true;
+    return setup_each(setup, [&](const Path &name, i64 size) {
+               if (setup_is_dll(name)) all = all && setup_has(dir, name, size);
+           }) && all;
+}
+
 // Unpacks the payload of `setup` into the folder `dest`, which exists. False with `err` set when the setup has no
 // payload or it can't be read or written.
 static bool setup_extract(const wchar_t *setup, const wchar_t *dest, char *err, i32 cap)
@@ -193,22 +269,14 @@ static bool setup_extract(const wchar_t *setup, const wchar_t *dest, char *err, 
     if (ok && !SetFilePointerEx(f, at, 0, FILE_BEGIN)) ok = false;
     u8 *stored = 0, *raw = 0;
     for (i64 left = bytes; ok && left > 0;) {
-        u32 name_n = 0;
-        char name8[MAX_PATH] = {};
+        char name8[MAX_PATH];
         i64 size = 0, packed = 0;
-        ok = left >= 4 && setup_read(f, &name_n, 4) && name_n && name_n < sizeof name8 && left >= 4 + name_n + 16 &&
-             setup_read(f, name8, name_n) && setup_read(f, &size, 8) && setup_read(f, &packed, 8) && size >= 0 &&
-             packed >= 0 && size <= SETUP_MAX_FILE && packed <= size && left >= 4 + name_n + 16 + packed;
         Path name = {};
-        if (ok) {
-            utf8_to_wide(name8, name.s, MAX_PATH);
-            ok = setup_name_ok(name.s);
-        }
+        ok = setup_next(f, &left, name8, &name, &size, &packed);
         if (!ok) {
             snprintf(err, cap, "the payload is damaged after %lld files", (long long)files);
             break;
         }
-        left -= 4 + name_n + 16 + packed;
         stored = (u8 *)malloc(packed ? (size_t)packed : 1);
         raw = packed == size ? stored : (u8 *)malloc(size ? (size_t)size : 1);
         SIZE_T out_n = 0;
@@ -224,8 +292,12 @@ static bool setup_extract(const wchar_t *setup, const wchar_t *dest, char *err, 
             HANDLE out = CreateFileW(to.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
             DWORD wrote = 0;
             ok = out != INVALID_HANDLE_VALUE && WriteFile(out, raw, (DWORD)size, &wrote, 0) && wrote == (DWORD)size;
+            // On the disk before the folder gets its name: a power cut can't leave a DLL of the right size, empty
+            if (ok && setup_is_dll(name)) ok = FlushFileBuffers(out) != 0;
+            DWORD e = GetLastError();
+            char why[40];
             if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
-            if (!ok) snprintf(err, cap, "couldn't write %ls (%lu)", to.s, GetLastError());
+            if (!ok) snprintf(err, cap, "couldn't write %ls (%s)", to.s, setup_error(e, why));
         }
         if (raw != stored) free(raw);
         free(stored);
@@ -272,6 +344,16 @@ static HANDLE setup_part_lock(const wchar_t *part)
                        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, 0);
 }
 
+// The same once whoever else is unpacking there is done, waited for up to `wait_ms`
+static HANDLE setup_part_lock_wait(const wchar_t *part, DWORD wait_ms)
+{
+    for (u64 t0 = GetTickCount64();; Sleep(50)) {
+        HANDLE h = setup_part_lock(part);
+        if (h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_SHARING_VIOLATION || GetTickCount64() - t0 >= wait_ms)
+            return h;
+    }
+}
+
 static bool setup_part_locked(const wchar_t *part)
 {
     Path lock = {};
@@ -309,25 +391,53 @@ static void setup_versions_tidy(const wchar_t *dir, const char *keep, bool older
     FindClose(h);
 }
 
-// Unpacks `setup`'s payload into dir\<version>: into dir\<version>.part first, then renamed over what was there.
-// A virus scanner reading a file just unpacked holds the folder's rename up; it is tried again for up to 2 seconds.
-static bool setup_unpack(const wchar_t *setup, const wchar_t *dir, const char *version, char *err, i32 cap)
+// Whether `need` bytes fit in the `room` a drive has, with 16 MB to spare. False with `err` set.
+static bool setup_fits(i64 need, i64 room, const wchar_t *dir, char *err, i32 cap)
 {
-    Path to = {}, part = {};
-    swprintf(to.s, MAX_PATH, L"%s\\%hs", dir, version);
-    swprintf(part.s, MAX_PATH, L"%s.part", to.s);
+    need += 16ll << 20;
+    if (room >= need) return true;
+    snprintf(err, cap, "the drive of %ls is full: it needs %lld MB free and has %lld MB", dir,
+             (long long)((need + (1 << 20) - 1) >> 20), (long long)(room >> 20));
+    return false;
+}
+
+static const DWORD SETUP_LOCK_WAIT_MS = 120000; // another copy's unpack waited for, on a slow drive too
+
+// setup_unpack's work, with the lock held: into `part`, then renamed to `to` over what was there. A virus scanner
+// reading a file just unpacked holds the folder's rename up; it is tried again for up to 2 seconds.
+static bool setup_unpack_locked(const wchar_t *setup, const wchar_t *dir, const Path &to, const Path &part, bool fill,
+                                char *err, i32 cap)
+{
+    if (fill && setup_complete(setup, to)) return true;
     install_delete_now(part.s);
-    HANDLE lock = setup_part_lock(part.s); // a Rekodr starting meanwhile leaves the folder alone (setup_versions_tidy)
-    if (lock == INVALID_HANDLE_VALUE) log_line("install: no lock beside %ls (%lu)", part.s, GetLastError());
+    i64 need = 0;
+    setup_each(setup, [&](const Path &, i64 size) { need += size; }); // a damaged one: setup_extract says so
+    ULARGE_INTEGER room = {};
+    if (GetDiskFreeSpaceExW(dir, &room, 0, 0) && !setup_fits(need, (i64)room.QuadPart, dir, err, cap)) return false;
     if (!CreateDirectoryW(part.s, 0)) {
         snprintf(err, cap, "couldn't make %ls (%lu)", part.s, GetLastError());
-        if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
         return false;
     }
     if (!setup_extract(setup, part.s, err, cap)) {
         install_delete_now(part.s);
-        if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
         return false;
+    }
+    if (fill && path_exists(to.s)) {
+        setup_each(setup, [&](const Path &name, i64 size) {
+            if (setup_has(to, name, size)) return;
+            Path file = path_join(to, name.s), parent = file;
+            *wcsrchr(parent.s, L'\\') = 0;
+            SHCreateDirectoryExW(0, parent.s, 0);
+            if (!MoveFileExW(path_join(part, name.s).s, file.s, MOVEFILE_REPLACE_EXISTING))
+                log_line("install: couldn't put %ls in place (%lu)", file.s, GetLastError());
+        });
+        install_delete_now(part.s);
+        if (!setup_complete(setup, to)) {
+            snprintf(err, cap, "couldn't put the missing files in %ls", to.s);
+            return false;
+        }
+        log_line("install: unpacked what was missing in %ls", to.s);
+        return true;
     }
     install_delete_now(to.s);
     DWORD e = 0;
@@ -337,14 +447,36 @@ static bool setup_unpack(const wchar_t *setup, const wchar_t *dir, const char *v
         e = 0;
         Sleep(50);
     }
-    if (e) install_delete_now(part.s);
-    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
     if (e) {
+        install_delete_now(part.s);
         snprintf(err, cap, "couldn't put %ls in place (%lu)", to.s, e);
         return false;
     }
     log_line("install: unpacked %ls into %ls", setup, to.s);
     return true;
+}
+
+// Unpacks `setup`'s payload into dir\<version>, through dir\<version>.part.
+// One copy unpacks at a time (setup_part_lock); the others wait for it. With `fill` (a start) a folder that has every
+// DLL by then is left as it is, and one that hasn't keeps the files it has and gets the missing ones: a recorder may
+// be running from it.
+static bool setup_unpack(const wchar_t *setup, const wchar_t *dir, const char *version, char *err, i32 cap,
+                         bool fill = false, DWORD wait_ms = SETUP_LOCK_WAIT_MS)
+{
+    Path to = {}, part = {};
+    swprintf(to.s, MAX_PATH, L"%s\\%hs", dir, version);
+    swprintf(part.s, MAX_PATH, L"%s.part", to.s);
+    HANDLE lock = setup_part_lock_wait(part.s, wait_ms);
+    if (lock == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        char why[40];
+        if (e == ERROR_SHARING_VIOLATION) snprintf(err, cap, "another " APP_NAME " is still unpacking into %ls", to.s);
+        else snprintf(err, cap, "couldn't write in %ls (%s)", dir, setup_error(e, why));
+        return false;
+    }
+    bool ok = setup_unpack_locked(setup, dir, to, part, fill, err, cap);
+    CloseHandle(lock);
+    return ok;
 }
 
 // From main, first thing: FFmpeg's DLLs (delay-loaded) come from this exe's version folder when it has one.
@@ -357,6 +489,41 @@ static void setup_dll_dir()
     swprintf(slash + 1, MAX_PATH - (slash + 1 - dir.s), L"%hs", REKODR_VERSION);
     DWORD a = GetFileAttributesW(dir.s);
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) SetDllDirectoryW(dir.s);
+}
+
+// Makes sure dir\<version> has every DLL of the payload `exe` carries, unpacking it when it hasn't (`unpacked`).
+// True at once for an exe without one (a dev build). False with `err` set when it can't be.
+static bool setup_files_at(const wchar_t *exe, const wchar_t *dir, const char *version, bool *unpacked, char *err,
+                           i32 cap, DWORD wait_ms = SETUP_LOCK_WAIT_MS)
+{
+    *unpacked = false;
+    HANDLE f = CreateFileW(exe, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    i64 start = 0, bytes = 0;
+    bool payload = f != INVALID_HANDLE_VALUE && setup_payload(f, &start, &bytes);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    Path to = {};
+    swprintf(to.s, MAX_PATH, L"%s\\%hs", dir, version);
+    if (!payload || setup_complete(exe, to)) return true;
+    log_line("install: %ls is missing or not complete: unpacking it", to.s);
+    u64 t0 = GetTickCount64();
+    if (!setup_unpack(exe, dir, version, err, cap, true, wait_ms)) return false;
+    log_line("install: ready after %llu ms", GetTickCount64() - t0);
+    *unpacked = true;
+    return true;
+}
+
+// The same for this exe's own version folder, from main (update_files_ready) once it is the only one running and
+// before anything calls FFmpeg. The recorder main starts finds the folder there.
+static bool setup_files_ready(bool *unpacked, char *err, i32 cap)
+{
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(0, exe, MAX_PATH);
+    Path dir = {};
+    wcscpy_s(dir.s, exe);
+    if (wchar_t *slash = wcsrchr(dir.s, L'\\')) *slash = 0;
+    if (!setup_files_at(exe, dir.s, REKODR_VERSION, unpacked, err, cap)) return false;
+    if (*unpacked) setup_dll_dir();
+    return true;
 }
 
 // Whether a test install takes its answers from REKODR_INSTALL_ANSWER instead of showing its window.

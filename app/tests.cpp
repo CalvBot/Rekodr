@@ -19637,6 +19637,169 @@ TEST(test_setup_payload)
     install_delete_now(dir.s);
 }
 
+// A start whose version folder isn't there or lacks a DLL unpacks it, as after an update by 0.3.1, which only puts the
+// exe in place: after a cut-off unpack, with two copies at once, and over a folder in use. What can't be done says why.
+TEST(test_setup_files_at_start)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static Path dir, exe;
+    dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-startfiles-%lu", temp, GetCurrentProcessId());
+    install_delete_now(dir.s);
+    CreateDirectoryW(dir.s, 0);
+    exe = path_join(dir, L"rekodr.exe");
+    static u8 big[300000];
+    for (i32 i = 0; i < COUNT(big); i++) big[i] = (u8)(i % 241 ^ i / 991);
+    FILE *f = _wfopen(exe.s, L"wb");
+    fwrite("MZ", 1, 2, f);
+    payload_add(f, "avcodec-63.dll", big, sizeof big);
+    payload_add(f, "rekodr_df.dll", big, 5000);
+    payload_add(f, "licences/rekodr.txt", "MIT", 3);
+    payload_end(f, 2, 0);
+    fclose(f);
+    Path v = path_join(dir, L"0.4.0"), part = path_join(dir, L"0.4.0.part");
+    Path av = path_join(v, L"avcodec-63.dll"), df = path_join(v, L"rekodr_df.dll");
+    Path text = path_join(v, L"licences\\rekodr.txt");
+    char err[512] = {};
+    bool unpacked = false;
+    auto ready = [&](DWORD wait_ms = 1000) {
+        return setup_files_at(exe.s, dir.s, "0.4.0", &unpacked, err, sizeof err, wait_ms);
+    };
+    auto whole = [&] { return file_is(av, big, sizeof big) && file_is(df, big, 5000) && !path_exists(part.s); };
+
+    T(ready() && unpacked && whole() && file_is(text, "MIT", 3));
+    T(ready() && !unpacked); // there: nothing to do
+    DeleteFileW(text.s);
+    T(ready() && !unpacked); // runs without it
+
+    // Cut off: a .part left half done and no version folder; then a folder with a DLL gone and one cut short
+    install_delete_now(v.s);
+    CreateDirectoryW(part.s, 0);
+    put_file(path_join(part, L"avcodec-63.dll"), "half");
+    T(ready() && unpacked && whole());
+    DeleteFileW(df.s);
+    put_file(av, "short");
+    put_file(path_join(v, L"mine.txt"), "x");
+    T(ready() && unpacked && whole());
+    T(path_exists(path_join(v, L"mine.txt").s)); // filled in, not made again
+
+    // A recorder runs from the folder: the DLL it holds stays, and the missing one comes
+    HANDLE held = CreateFileW(av.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    DeleteFileW(df.s);
+    T(held != INVALID_HANDLE_VALUE && ready() && unpacked && whole());
+    CloseHandle(held);
+
+    // Two copies at once: both get there, and no .part or lock is left
+    install_delete_now(v.s);
+    static volatile LONG good;
+    good = 0;
+    HANDLE th[2];
+    for (HANDLE &h : th)
+        h = CreateThread(0, 0, [](void *) -> DWORD {
+            char e[512];
+            bool u;
+            if (setup_files_at(exe.s, dir.s, "0.4.0", &u, e, sizeof e)) InterlockedIncrement(&good);
+            else printf("two at once: %s\n", e);
+            return 0;
+        }, 0, 0, 0);
+    WaitForMultipleObjects(2, th, TRUE, INFINITE);
+    for (HANDLE h : th) CloseHandle(h);
+    T(good == 2 && whole() && !path_exists(path_join(dir, L"0.4.0.part.lock").s));
+
+    // Another copy unpacks and stays at it: waited for, then said; once it lets go, this one unpacks
+    install_delete_now(v.s);
+    HANDLE lock = setup_part_lock(part.s);
+    u64 t0 = GetTickCount64();
+    T(!ready(200) && GetTickCount64() - t0 >= 200 && strstr(err, "still unpacking") && !path_exists(v.s));
+    CloseHandle(lock);
+    T(ready() && whole());
+
+    // A folder Windows doesn't let it write in (here the lock's name is taken by a folder), and one that isn't there
+    install_delete_now(v.s);
+    Path block = path_join(dir, L"0.4.0.part.lock");
+    CreateDirectoryW(block.s, 0);
+    T(!ready() && strstr(err, "couldn't write in") && strstr(err, "Windows doesn't allow it") && !path_exists(v.s));
+    RemoveDirectoryW(block.s);
+    T(!setup_files_at(exe.s, path_join(dir, L"gone").s, "0.4.0", &unpacked, err, sizeof err, 0) && err[0]);
+
+    // A full drive: said with what it needs before anything is written, and a write that fails leaves no .part
+    T(setup_fits(100ll << 20, 116ll << 20, dir.s, err, sizeof err));
+    T(!setup_fits(100ll << 20, 40ll << 20, dir.s, err, sizeof err) && strstr(err, "needs 116 MB free and has 40 MB"));
+    char why[40];
+    T(!strcmp(setup_error(ERROR_DISK_FULL, why), "the drive is full"));
+    Path bad = path_join(dir, L"bad.exe");
+    f = _wfopen(bad.s, L"wb");
+    fwrite("MZ", 1, 2, f);
+    payload_add(f, "fine.dll", big, 5000);
+    payload_add(f, "no<good.dll", big, 5000); // a name Windows refuses
+    payload_end(f, 2, 0);
+    fclose(f);
+    T(!setup_files_at(bad.s, dir.s, "0.4.1", &unpacked, err, sizeof err, 0) && strstr(err, "couldn't write"));
+    T(!path_exists(path_join(dir, L"0.4.1").s) && !path_exists(path_join(dir, L"0.4.1.part").s));
+
+    // An exe without a payload (a dev build) needs nothing
+    Path bare = path_join(dir, L"bare.exe");
+    put_file(bare, "MZ just the exe");
+    T(setup_files_at(bare.s, dir.s, "0.4.2", &unpacked, err, sizeof err, 0) && !unpacked);
+    install_delete_now(dir.s);
+}
+
+// An update that can't run puts the exe it replaced back, and everything it changed in its first minute: lists,
+// settings and edits are as the old version left them. What the player is told says which version runs.
+TEST(test_update_goes_back)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-goesback-%lu", temp, GetCurrentProcessId());
+    install_delete_now(dir.s);
+    Path config = path_join(dir, L"config"), local = path_join(dir, L"local"), data = path_join(dir, L"Data");
+    Path gamedb = path_join(local, L"gamedb");
+    const Path made[] = {config, gamedb, data};
+    for (const Path &p : made) SHCreateDirectoryExW(0, p.s, 0);
+    Path comments = path_join(config, L"comments.txt"), shares = path_join(config, L"shares.tsv");
+    Path sessions = path_join(local, L"sessions.txt"), packs = path_join(gamedb, L"packs.txt");
+    Path edit = path_join(data, L"Ace.edit.txt"), rkdr = path_join(data, L"Ace.rkdr");
+    const Path files[] = {comments, shares, sessions, packs, edit};
+    for (const Path &p : files) put_file(p, "old");
+    put_file(path_join(local, L"rekodr-native.log"), "log");
+    WIN32_FILE_ATTRIBUTE_DATA was = {}, now = {};
+    GetFileAttributesExW(edit.s, GetFileExInfoStandard, &was);
+
+    T(update_keep(config, local, data));
+    Path kept = update_kept_dir(local);
+    T(path_exists(path_join(kept, L"edits\\Ace.edit.txt").s) && path_exists(path_join(kept, L"gamedb\\packs.txt").s));
+    T(!path_exists(path_join(kept, L"local\\rekodr-native.log").s));
+    const Path moved[] = {comments, packs, edit}; // into the clips' files
+    for (const Path &p : moved) DeleteFileW(p.s);
+    put_file(shares, "new form"), put_file(sessions, "new form"), put_file(rkdr, "rkdr 1");
+    T(update_kept_restore());
+    for (const Path &p : files) T(file_is(p, "old", 3));
+    GetFileAttributesExW(edit.s, GetFileExInfoStandard, &now);
+    T(!CompareFileTime(&was.ftLastWriteTime, &now.ftLastWriteTime)); // its own time
+    T(file_is(rkdr, "rkdr 1", 6));
+    // A list that can't be copied: nothing is kept, so the update doesn't go on
+    HANDLE held = CreateFileW(shares.s, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    T(!update_keep(config, local, data) && !path_exists(kept.s) && !g_update_kept_n);
+    CloseHandle(held);
+
+    // The exe: back when an update left the old one, untouched when it didn't
+    Path exe = path_join(dir, L"rekodr.exe"), old = path_join(dir, L"rekodr.old.exe");
+    put_file(exe, "new");
+    T(!update_put_back(exe) && file_is(exe, "new", 3));
+    put_file(old, "old");
+    T(update_put_back(exe) && file_is(exe, "old", 3) && file_is(old, "new", 3));
+    T(!path_exists(path_join(dir, L"rekodr.bad.exe").s));
+
+    char text[1024];
+    update_stuck_text("the drive is full", true, text, sizeof text);
+    T(strstr(text, "is back") && strstr(text, "Why: the drive is full.") && strstr(text, "update again"));
+    update_stuck_text("the drive is full", false, text, sizeof text);
+    T(strstr(text, "nothing is being recorded") && strstr(text, "rekodr-setup.exe"));
+    install_delete_now(dir.s);
+}
+
 static Path g_now[64];
 static i32 g_now_n;
 static void record_now(const wchar_t *p)

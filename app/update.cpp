@@ -444,16 +444,84 @@ static void update_downloads_tidy(const Path &dir, const char *version)
     FindClose(h);
 }
 
-// From main at start, in place of install_cleanup: a copy an update started keeps rekodr.old.exe for its first
-// minute, so update_rollback can put it back.
+// ---------------------------------------------------------------------------------------------------------------
+// What an update changes for good (the old lists and edits moved into the clips' files, the settings and lists
+// written in the new version's form) is copied first, to <local>\before-update: the .txt, .tsv and .bin files of the
+// settings folder (settings\) and the local folder (local\), gamedb\packs.txt (gamedb\) and the Data folder's edits
+// (edits\, *.edit.txt). A rollback copies them back, so the old version finds everything as it left it; the copy goes
+// once the first minute is over.
+
+struct UpdateKept { Path from, to; const wchar_t *pattern; };
+static UpdateKept g_update_kept[8]; // set by update_keep, for update_kept_restore
+static i32 g_update_kept_n;
+
+static Path update_kept_dir(const Path &local) { return path_join(local, L"before-update"); }
+
+// Copies the files `pattern` names from `from` to `to`, over what is there. How many couldn't be.
+static i32 update_copy(const Path &from, const Path &to, const wchar_t *pattern)
+{
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = from.s[0] ? FindFirstFileW(path_join(from, pattern).s, &fd) : INVALID_HANDLE_VALUE;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    SHCreateDirectoryExW(0, to.s, 0);
+    i32 failed = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        Path a = path_join(from, fd.cFileName), b = path_join(to, fd.cFileName);
+        if (CopyFileW(a.s, b.s, FALSE)) continue;
+        log_line("update: couldn't copy %ls to %ls (%lu)", a.s, b.s, GetLastError());
+        failed++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return failed;
+}
+
+// Copies what an update changes; `data` is the save folder's Data. False when a file couldn't be copied.
+static bool update_keep(const Path &config, const Path &local, const Path &data)
+{
+    Path kept = update_kept_dir(local);
+    install_delete_now(kept.s); // an earlier update's
+    Path settings = path_join(kept, L"settings"), lists = path_join(kept, L"local");
+    const UpdateKept all[] = {
+        {config, settings, L"*.txt"}, {config, settings, L"*.tsv"}, {config, settings, L"*.bin"},
+        {local, lists, L"*.txt"},     {local, lists, L"*.tsv"},     {local, lists, L"*.bin"},
+        {path_join(local, L"gamedb"), path_join(kept, L"gamedb"), L"packs.txt"},
+        {data, path_join(kept, L"edits"), L"*.edit.txt"},
+    };
+    static_assert(COUNT(all) == COUNT(g_update_kept));
+    i32 failed = 0;
+    for (const UpdateKept &k : all) failed += update_copy(k.from, k.to, k.pattern);
+    memcpy(g_update_kept, all, sizeof all);
+    g_update_kept_n = failed ? 0 : COUNT(all);
+    if (failed) install_delete_now(kept.s);
+    return !failed;
+}
+
+// The files update_keep copied, back where they were. False when one couldn't be.
+static bool update_kept_restore()
+{
+    i32 failed = 0;
+    for (i32 i = 0; i < g_update_kept_n; i++)
+        failed += update_copy(g_update_kept[i].to, g_update_kept[i].from, g_update_kept[i].pattern);
+    return !failed;
+}
+
+// From main at start, in place of install_cleanup: a copy an update started keeps rekodr.old.exe and what it
+// changed (update_keep) for its first minute, so update_rollback can put them back.
 static void update_cleanup()
 {
     update_downloads_tidy(cache_path(CACHE_UPDATES), REKODR_VERSION);
     if (!g_update_started_ms) {
+        install_delete_now(update_kept_dir(g_app.paths.local_dir).s);
         install_cleanup();
         return;
     }
-    HANDLE t = CreateThread(0, 0, [](void *) -> DWORD { Sleep(UPDATE_TRIAL_MS); install_cleanup(); return 0; }, 0, 0, 0);
+    HANDLE t = CreateThread(0, 0, [](void *) -> DWORD {
+        Sleep(UPDATE_TRIAL_MS);
+        install_delete_now(update_kept_dir(g_app.paths.local_dir).s);
+        install_cleanup();
+        return 0;
+    }, 0, 0, 0);
     if (t) CloseHandle(t);
 }
 
@@ -473,20 +541,96 @@ static void update_skip_write(const Path &local, const char *version)
         }
 }
 
+static void sup_end(bool ask); // record.cpp
+
+// Puts the exe an update replaced (rekodr.old.exe) back as `self`, beside it. False when there's none, or it can't.
+static bool update_put_back(const Path &self)
+{
+    Path dir = self;
+    if (wchar_t *slash = wcsrchr(dir.s, L'\\')) *slash = 0;
+    Path old = path_join(dir, L"rekodr.old.exe"), bad = path_join(dir, L"rekodr.bad.exe");
+    if (!path_is_file(old.s) || !install_swap(old.s, self.s, bad.s, true)) return false;
+    MoveFileExW(bad.s, old.s, MOVEFILE_REPLACE_EXISTING); // the next start deletes it
+    return true;
+}
+
 // From the crash handler. A copy an update started that crashes within its first minute puts the exe it replaced
-// back, and writes its own version where checks pass it by (update_skip_write). True when the old exe is back.
+// back with the files it had (update_keep), ends its recorder, which would record on beside the old version's, and
+// writes its own version where checks pass it by (update_skip_write). True when the old exe is back.
 static bool update_rollback()
 {
     if (!g_update_started_ms || GetTickCount64() - g_update_started_ms >= UPDATE_TRIAL_MS) return false;
-    wchar_t self[MAX_PATH];
-    GetModuleFileNameW(0, self, MAX_PATH);
-    Path old = update_beside(L"rekodr.old.exe"), bad = update_beside(L"rekodr.bad.exe");
-    if (GetFileAttributesW(old.s) == INVALID_FILE_ATTRIBUTES) return false;
-    if (!install_swap(old.s, self, bad.s, true)) return false;
-    MoveFileExW(bad.s, old.s, MOVEFILE_REPLACE_EXISTING); // the next start deletes it
+    Path self = {};
+    GetModuleFileNameW(0, self.s, MAX_PATH);
+    if (!update_put_back(self)) return false;
+    if (recorder_pid()) sup_end(false);
+    // Twice: this copy's other threads still run, and the library's may be in the middle of moving a list
+    update_kept_restore();
+    Sleep(300);
+    if (update_kept_restore()) install_delete_now(update_kept_dir(g_app.paths.local_dir).s);
     update_skip_write(g_app.paths.local_dir, REKODR_VERSION);
     log_line("update: %s crashed in its first minute; the exe it replaced is back", REKODR_VERSION);
     return true;
+}
+
+// What the player is told when this version can't run: `why`, and whether the version before it is back (`back`).
+static void update_stuck_text(const char *why, bool back, char *out, i32 cap)
+{
+    if (back)
+        snprintf(out, cap, APP_NAME " %s couldn't be set up, so the version before it is back and starts now. Your "
+                 "clips and settings are as they were.\n\nWhy: %s.\n\nOnce that's fixed, update again.", REKODR_VERSION, why);
+    else
+        snprintf(out, cap, APP_NAME " %s can't start, and nothing is being recorded: its files couldn't be set up. Your "
+                 "clips and settings are as they were.\n\nWhy: %s.\n\nOnce that's fixed, start " APP_NAME " again, or "
+                 "install it again with rekodr-setup.exe.", REKODR_VERSION, why);
+}
+
+// From main, when it can't run because of `why`: the version before comes back and starts with `command`, when an
+// update left it. Either way the player is told and main ends (it never tries again by itself). `single`, main's
+// mutex, is let go first, so the old version can start while the message is up.
+static void update_stuck(const char *why, const char *command, HANDLE single)
+{
+    log_line("main: can't start: %s", why);
+    Path self = {};
+    GetModuleFileNameW(0, self.s, MAX_PATH);
+    bool back = update_put_back(self);
+    g_update_started_ms = 0; // rolled back already, or there's nothing to go back to
+    ReleaseMutex(single);
+    CloseHandle(single);
+    if (back) {
+        wchar_t args[64];
+        utf8_to_wide(command, args, COUNT(args));
+        back = install_start(self.s, args);
+        log_line("update: the exe this version replaced is back%s", back ? " and started" : ", but didn't start");
+    }
+    log_flush();
+    char text[1024];
+    update_stuck_text(why, back, text, sizeof text);
+    install_box(install_place(), text, MB_OK | MB_ICONERROR);
+}
+
+// From main, before anything calls FFmpeg: this version's files are there, unpacked now if they weren't (the updater
+// of 0.3.1 and before leaves that to this start). The first minute counts from here: the unpack can take a while. A
+// start that had to unpack with the replaced exe still there is an update's first, whoever started it.
+static bool update_files_ready(char *why, i32 cap)
+{
+    bool unpacked = false;
+    if (!setup_files_ready(&unpacked, why, cap)) return false;
+    if (g_update_started_ms || (unpacked && path_is_file(update_beside(L"rekodr.old.exe").s)))
+        g_update_started_ms = GetTickCount64();
+    return true;
+}
+
+// From main, with the settings read and nothing written yet: an update's first start copies what it changes
+static bool update_keep_start(char *why, i32 cap)
+{
+    if (!g_update_started_ms) return true;
+    const Config &c = g_app.config;
+    if (update_keep(g_app.paths.config_dir, g_app.paths.local_dir, c.save_dir.s[0] ? save_data_dir(c.save_dir) : Path{}))
+        return true;
+    snprintf(why, cap, "your settings and lists couldn't be copied first (is the drive of %ls full?)",
+             g_app.paths.local_dir.s);
+    return false;
 }
 
 // For main: `update-check [apply]`, one check in the foreground for tests. True if it was that command.
