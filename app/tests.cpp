@@ -3367,6 +3367,27 @@ TEST(test_save_seams)
         T(off_lags == 0 && weak == 0);
         free(got);
     }
+    // A drive that can't take the finished clip: the save fails, with no file by its name or half-written one left
+    {
+        w->req.id = 76;
+        w->cfg.save_dir = path_join(root, L"refused");
+        auto clips = [&] {
+            i32 n = 0;
+            WIN32_FIND_DATAW fd;
+            HANDLE h = FindFirstFileW(path_join(save_clips_dir(w->cfg.save_dir, 2023), L"*.mp4*").s, &fd);
+            if (h == INVALID_HANDLE_VALUE) return n;
+            do n++;
+            while (FindNextFileW(h, &fd));
+            FindClose(h);
+            return n;
+        };
+        char out[1024];
+        g_write_fail = [](const Path &p) { return wcsstr(p.s, L".mp4.part") != 0; };
+        i64 ev = save_run(w, out, sizeof out);
+        g_write_fail = 0;
+        T(ev == SAVE_EV_FAILED && strstr(out, "couldn't take") && !clips());
+        T(save_run(w, out, sizeof out) == SAVE_EV_DONE && clips() == 1);
+    }
     // A Share's copy of the buffer itself (save_range_copy): cut on the frame, the picture at the height asked for,
     // the Mix alone, in its folder under its stem, under the size it must fit
     {
