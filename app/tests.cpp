@@ -1050,14 +1050,17 @@ TEST(test_toast_png)
     toast_saved_show(SAVE_CLIP, "C:\\nowhere\\clip.mp4", false, "");
     RECT r = {};
     T(g_toast_saved.open && GetWindowRect(g_toast_saved.hwnd, &r) && !MonitorFromRect(&r, MONITOR_DEFAULTTONULL));
-    RECT moved = {}; // moved onto the main monitor, as Windows can do when the monitors change: it doesn't go
-    SetWindowPos(g_toast_saved.hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    T(GetWindowRect(g_toast_saved.hwnd, &moved) && moved.left == OFF_SCREEN_X);
-    SetWindowPos(g_toast_saved.hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
-    T(GetWindowRect(g_toast_saved.hwnd, &moved) && moved.left == OFF_SCREEN_X); // nor one that wasn't asked
     T(toast_png(png) && png_look(png, &w, &h, &opaque, &lit));
     T(w > 100 && h > 40 && opaque == (i32)(w * h) && lit > (i32)(w * h) / 2);
     toast_hide(g_toast_saved);
+    // Moved onto the main monitor, as Windows can do when the monitors change: it doesn't go, nor when it isn't asked
+    // (SWP_NOSENDCHANGING). Hidden by now, so that nothing shows there if it does
+    T(!IsWindowVisible(g_toast_saved.hwnd));
+    for (UINT unasked : {0u, (UINT)SWP_NOSENDCHANGING}) {
+        if (IsWindowVisible(g_toast_saved.hwnd)) break;
+        SetWindowPos(g_toast_saved.hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | unasked);
+        T(GetWindowRect(g_toast_saved.hwnd, &r) && r.left == OFF_SCREEN_X);
+    }
     DeleteFileW(png);
     toast_saved_show(SAVE_CLIP, "C:\\nowhere\\clip.mp4", true, "");
     T(g_toast_saved.open && g_toast_saved.pill);
