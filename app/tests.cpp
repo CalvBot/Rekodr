@@ -7406,8 +7406,8 @@ TEST(test_backup_edit_undone)
 TEST(test_backup_put_by_hand)
 {
     BackupTest b(L"backup-hand");
-    const wchar_t *big = L"Clips\\2026\\big.mp4", *small = L"Clips\\2026\\small.mp4";
-    b.put(b.from, small, "ours", 3600);
+    const wchar_t *big = L"Clips\\2026\\big.mp4", *little = L"Clips\\2026\\small.mp4";
+    b.put(b.from, little, "ours", 3600);
     b.put(b.from, big, "too big", 7200);
     g_backup.cap_gb = 5e-9f;
     T(b.run() == BACKUP_DONE && g_backup.done == 1 && !path_exists(path_join(b.to, big).s));
@@ -7415,7 +7415,7 @@ TEST(test_backup_put_by_hand)
     for (i32 i = 0; i < 4; i++) {
         if (i == 2) b.gone(b.from, big);
         T(b.run() == BACKUP_DONE && !g_backup.dropped && !g_backup.done && !g_backup.blocked && b.age() == 0);
-        T(b.holds(b.to, big, "too big") && b.holds(b.to, small, "ours") && g_backup.others == 7 &&
+        T(b.holds(b.to, big, "too big") && b.holds(b.to, little, "ours") && g_backup.others == 7 &&
           g_backup.used[BK_CLIP] == 4);
     }
 }
