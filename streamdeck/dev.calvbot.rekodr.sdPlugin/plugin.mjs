@@ -10,6 +10,7 @@ import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { C, card, saveKey, tick, cross, film, track, sliders, dot, bars, ring, offlineKey } from "./render.mjs";
 import { recordKey } from "./record.mjs";
+import { startPress } from "./start.mjs";
 
 const argv = process.argv.slice(2);
 const arg = k => argv[argv.indexOf(k) + 1];
@@ -54,7 +55,8 @@ function installedExe() {
 const rekodr = {
   // waiting: Save keys whose save hasn't finished. accent: the app's accent colour, kept while Rekodr is away
   // starting: a key started Rekodr and it hasn't connected yet
-  pipe: null, connected: false, state: null, buffer: "", waiting: [], accent: C.accent, starting: false,
+  // then: the screen to ask it for then
+  pipe: null, connected: false, state: null, buffer: "", waiting: [], accent: C.accent, starting: false, then: "",
   connect() {
     clearTimeout(this.retry);
     // REKODR_PIPE: a test copy's pipe (\\.\pipe\rekodr-test-<hash of its home>), for testing the plugin
@@ -101,17 +103,15 @@ const rekodr = {
       this.waiting.shift()?.finished(m.ok);
     }
   },
-  // Sends a command to the running Rekodr, or starts Rekodr. Returns false if neither worked. Rekodr starts
-  // only plainly or with `open` (any other command makes a copy that isn't running quit), so a key that opens a
-  // screen starts it with `open` and sends its screen once the pipe connects; any other key starts it plainly,
-  // which starts recording.
+  // Sends a command to the running Rekodr, or starts Rekodr (start.mjs). Returns false if neither worked.
   command(text) {
     if (this.connected) { this.pipe.write(text + "\n"); return true; }
+    const { run, then } = startPress(this.starting, this.then, text);
+    if (!run) { this.then = then; return true; }
     const exe = exePath();
     if (!fs.existsSync(exe)) { log("Rekodr isn't running and " + exe + " doesn't exist"); return false; }
-    const screen = ["open", "timeline", "options"].includes(text);
-    this.then = screen && text !== "open" ? text : "";
-    spawn(exe, screen ? ["open"] : [], { detached: true, stdio: "ignore" }).unref();
+    this.then = then;
+    spawn(exe, run, { detached: true, stdio: "ignore" }).unref();
     this.starting = true;
     clearTimeout(this.startTimer);
     this.startTimer = setTimeout(() => { this.starting = false; renderAll(); }, 30000);
