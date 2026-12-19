@@ -642,6 +642,49 @@ TEST(test_main_restart_allowed)
     T(MAIN_HANG_AGAIN_MS > (u64)DIAG_RESTART_MS); // a copy stuck from its start never restarts twice
 }
 
+// A copy started by one that is ending waits for it, after an update as after a crash, and takes its mutex, also while
+// a copy the player started meanwhile has the mutex open. One that doesn't end in time isn't taken over.
+TEST(test_main_waits_for_old)
+{
+    u64 update_started = g_update_started_ms;
+    g_update_started_ms = 0;
+    T(!main_old_pid() && !g_update_started_ms);
+    SetEnvironmentVariableW(L"REKODR_AFTER_UPDATE", L"4321");
+    T(main_old_pid() == 4321 && g_update_started_ms);
+    T(!main_old_pid()); // read once
+    g_update_started_ms = update_started;
+
+    static const wchar_t *const NAME = L"Local\\rekodr.test.takeover";
+    static HANDLE held, end, olds;
+    held = CreateEventW(0, TRUE, FALSE, 0), end = CreateEventW(0, TRUE, FALSE, 0);
+    HANDLE old = CreateThread(0, 0, [](void *) -> DWORD { // ends with the mutex, as a process that is killed does
+        olds = CreateMutexW(0, TRUE, NAME);
+        SetEvent(held);
+        WaitForSingleObject(end, 10000);
+        return 0;
+    }, 0, 0, 0);
+    T(WaitForSingleObject(held, 10000) == WAIT_OBJECT_0);
+    HANDLE single = CreateMutexW(0, TRUE, NAME);
+    T(GetLastError() == ERROR_ALREADY_EXISTS);
+    HANDLE players = OpenMutexW(SYNCHRONIZE, FALSE, NAME);
+    bool taken = true;
+    T(players && !main_take_over(old, single, 50, &taken) && taken);
+    SetEvent(end);
+    T(main_take_over(old, single, 10000, &taken) && !taken);
+    // Another copy that has the mutex keeps it
+    HANDLE other = CreateThread(0, 0, [](void *mutex) -> DWORD {
+        bool has = false;
+        HANDLE gone = CreateEventW(0, TRUE, TRUE, 0);
+        bool ended = main_take_over(gone, (HANDLE)mutex, 0, &has);
+        CloseHandle(gone);
+        return ended && has;
+    }, single, 0, 0);
+    DWORD kept = 0;
+    T(WaitForSingleObject(other, 10000) == WAIT_OBJECT_0 && GetExitCodeThread(other, &kept) && kept == 1);
+    ReleaseMutex(single);
+    for (HANDLE h : {old, other, players, olds, single, held, end}) CloseHandle(h);
+}
+
 // Only the newest few dumps and report pairs are kept: older ones, and a report's .dmp twin, are deleted
 TEST(test_diag_keep_newest)
 {

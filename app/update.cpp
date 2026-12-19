@@ -428,18 +428,14 @@ static bool update_apply(bool start_new = true)
     return true;
 }
 
-// From main, before taking the single-instance mutex: a copy started by update_apply waits for the old one to go.
-static void update_wait_for_old()
+// From main_old_pid: the copy that started this one by update_apply and is quitting, 0 when none did. Read once.
+static DWORD update_old_pid()
 {
     wchar_t pid[16] = {};
-    if (!GetEnvironmentVariableW(L"REKODR_AFTER_UPDATE", pid, COUNT(pid)) || !pid[0]) return;
+    if (!GetEnvironmentVariableW(L"REKODR_AFTER_UPDATE", pid, COUNT(pid)) || !pid[0]) return 0;
     SetEnvironmentVariableW(L"REKODR_AFTER_UPDATE", 0);
-    HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(pid, 0, 10));
-    if (old) {
-        WaitForSingleObject(old, 15000);
-        CloseHandle(old);
-    }
-    g_update_started_ms = GetTickCount64();
+    g_update_started_ms = GetTickCount64(); // counted from update_files_ready, once the old one has gone
+    return wcstoul(pid, 0, 10);
 }
 
 // The downloads in `dir` (the cache's Updates) that are done with: a setup of this version or an older one

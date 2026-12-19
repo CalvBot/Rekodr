@@ -1099,9 +1099,43 @@ static bool command_starts_app(const char *command)
 }
 
 // Sends the command to a running copy. Returns false if there isn't one.
-// How long a copy started by one that crashed or took itself over waits for that one to end: first, then at the
-// mutex in all, before it gives up
+// How long a copy started by one that crashed, took itself over or updated waits for that one to end: first, then at
+// the mutex in all, before it gives up
 static const DWORD MAIN_OLD_WAIT_MS = 10000, MAIN_OLD_WAIT_MAX_MS = 120000;
+
+// The copy that started this one and is ending, 0 for any other start: one that crashed, that took itself over
+// (main_restart_start), or that an update replaced (update_apply). Read once, with why it did.
+static DWORD main_old_pid()
+{
+    DWORD old_pid = update_old_pid();
+    wchar_t after[16] = {};
+    if (GetEnvironmentVariableW(L"REKODR_AFTER_CRASH", after, COUNT(after)) && after[0]) {
+        g_after_crash = g_logs.after_crash = true;
+        SetEnvironmentVariableW(L"REKODR_AFTER_CRASH", 0);
+        old_pid = wcstoul(after, 0, 10);
+    }
+    wchar_t restarted[48] = {};
+    if (GetEnvironmentVariableW(L"REKODR_RESTARTED", restarted, COUNT(restarted)) && restarted[0]) {
+        SetEnvironmentVariableW(L"REKODR_RESTARTED", 0);
+        wchar_t *why = 0;
+        old_pid = wcstoul(restarted, &why, 10);
+        while (why && *why == L' ') why++;
+        g_after_gpu = why && !wcscmp(why, L"gpu");
+        g_after_hang = why && !wcscmp(why, L"hang");
+    }
+    return old_pid;
+}
+
+// Waits up to `ms` for the copy before this one (`old`) to end, then takes its mutex. False when it hasn't ended.
+// `taken`: another copy has the mutex by then. One that only has it open, as a start by the player during the wait
+// does while it looks for a running copy, doesn't count.
+static bool main_take_over(HANDLE old, HANDLE single, DWORD ms, bool *taken)
+{
+    if (WaitForSingleObject(old, ms) != WAIT_OBJECT_0) return false;
+    DWORD got = WaitForSingleObject(single, 0);
+    *taken = got != WAIT_OBJECT_0 && got != WAIT_ABANDONED;
+    return true;
+}
 
 static bool send_to_running(const char *command)
 {
@@ -1131,25 +1165,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     command_from_args(command, sizeof command);
     if (!strncmp(command, "record", 6) && (!command[6] || command[6] == ' ')) return record_main(command + 6);
 
-    // Started by a copy that crashed, or that took itself over (main_restart_start): wait until it has gone, so its
-    // mutex, hotkeys and tray icon are free. One stuck ending (in a driver, say) is waited for again at the mutex.
+    // Started by a copy that is ending (main_old_pid): wait until it has gone, so its mutex, hotkeys and tray icon are
+    // free. One stuck ending (in a driver, say) is waited for again at the mutex.
     g_started_ms = GetTickCount64();
-    DWORD old_pid = 0;
-    wchar_t after[16] = {};
-    if (GetEnvironmentVariableW(L"REKODR_AFTER_CRASH", after, COUNT(after)) && after[0]) {
-        g_after_crash = g_logs.after_crash = true;
-        SetEnvironmentVariableW(L"REKODR_AFTER_CRASH", 0);
-        old_pid = wcstoul(after, 0, 10);
-    }
-    wchar_t restarted[48] = {};
-    if (GetEnvironmentVariableW(L"REKODR_RESTARTED", restarted, COUNT(restarted)) && restarted[0]) {
-        SetEnvironmentVariableW(L"REKODR_RESTARTED", 0);
-        wchar_t *why = 0;
-        old_pid = wcstoul(restarted, &why, 10);
-        while (why && *why == L' ') why++;
-        g_after_gpu = why && !wcscmp(why, L"gpu");
-        g_after_hang = why && !wcscmp(why, L"hang");
-    }
+    DWORD old_pid = main_old_pid();
     HANDLE old = old_pid ? OpenProcess(SYNCHRONIZE, FALSE, old_pid) : 0;
     if (old) WaitForSingleObject(old, MAIN_OLD_WAIT_MS);
 
@@ -1170,19 +1189,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (update_command(command, &code)) return code;
         if (export_command(command, &code)) return code;
     }
-    update_wait_for_old(); // started by an update: the old copy is quitting
     HANDLE single = CreateMutexW(0, TRUE, mutex_name);
     bool taken = GetLastError() == ERROR_ALREADY_EXISTS;
     if (taken && old) { // the copy before this one holds it still: waited for up to MAIN_OLD_WAIT_MAX_MS in all
-        if (WaitForSingleObject(old, MAIN_OLD_WAIT_MAX_MS - MAIN_OLD_WAIT_MS) == WAIT_OBJECT_0) {
-            CloseHandle(single);
-            single = CreateMutexW(0, TRUE, mutex_name);
-            taken = GetLastError() == ERROR_ALREADY_EXISTS;
-        } else {
+        if (!main_take_over(old, single, MAIN_OLD_WAIT_MAX_MS - MAIN_OLD_WAIT_MS, &taken)) {
             paths_init(&g_app.paths);
             log_line("main: the copy before this one (pid %lu) is still ending after %lu s, so this one doesn't "
-                     "start and there's no window; the recorder goes on recording", old_pid,
-                     MAIN_OLD_WAIT_MAX_MS / 1000);
+                     "start and there's no window%s", old_pid, MAIN_OLD_WAIT_MAX_MS / 1000,
+                     g_update_started_ms ? "" : "; the recorder goes on recording"); // an update's old copy stops it
             log_flush();
             CloseHandle(old);
             CloseHandle(single);
