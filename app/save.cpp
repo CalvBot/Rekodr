@@ -4806,10 +4806,11 @@ static u32 save_social_range(i64 from, i64 to, const Path &buffer, const MediaIn
 
 static void toast_save_failed(SaveKind kind, const char *why); // toast.cpp
 
-// Saves the last `secs` seconds of the buffer as a clip in <save_dir>\Clips\<year>. A start before the oldest
-// footage is moved up to it, so the saved line says what the clip holds. Refused, with the Failed sound, while
-// recording is paused, waiting for a game in Games only, stopped by an error, or not started as the first-run setup
-// isn't done: the clip would only hold footage from before.
+// Saves the last `secs` seconds of the buffer as a clip in <save_dir>\Clips\<year>, up to the moment it was asked for
+// (g_asked_us), however late the command gets here. A start before the oldest footage is moved up to it, so the saved
+// line says what the clip holds. Refused, with the Failed sound, while recording is paused, waiting for a game in
+// Games only, stopped by an error, or not started as the first-run setup isn't done: the clip would only hold footage
+// from before.
 // A clip's start before the oldest footage moves up to it, when that is still before `to`. True when it moved
 // (the clip is trimmed).
 static bool save_trim_start(i64 *from, i64 to)
@@ -4836,7 +4837,7 @@ static void save_last(i64 secs)
         toast_save_failed(SAVE_CLIP, why);
         return;
     }
-    i64 to = now_us(), from = to - secs * 1000000;
+    i64 now = now_us(), to = asked_moment(g_asked_us, now), from = to - secs * 1000000;
     bool trimmed = save_trim_start(&from, to);
     u32 id = save_range(from, to, SAVE_CLIP, "");
     if (!id) {
@@ -4845,7 +4846,9 @@ static void save_last(i64 secs)
     }
     save_view(id)->trimmed = trimmed;
     save_view(id)->announce = true;
-    log_line("save %u: last %lld s queued", id, secs);
+    char late[48] = "";
+    if (now - to >= 100000) snprintf(late, sizeof late, ", asked for %.1f s before", (now - to) / 1e6);
+    log_line("save %u: last %lld s queued%s", id, secs, late);
 }
 
 // Saves the wall-clock stretch [from_us, to_us] as a clip: "save <from> <to>" from the pipe or the command line,

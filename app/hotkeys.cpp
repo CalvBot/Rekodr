@@ -444,17 +444,19 @@ static void hotkeys_refused_told(const char *list, char *title, i32 cap)
 #define TIMER_HOLD 2 // while a hotkey with a hold action is down: tap or hold
 
 // The hotkey whose keys are down, while it's not yet known whether it's a tap or a hold.
-static struct { i32 index = -1; u64 since; HotkeyKeys keys; } g_hotkey_hold;
+// at_us: when it was pressed, kept until the next one.
+static struct { i32 index = -1; u64 since; i64 at_us; HotkeyKeys keys; } g_hotkey_hold;
 
-// Hotkey i was pressed (its WM_HOTKEY): the action to run now, or 0. One with a hold action waits to be told apart
-// from a tap: hotkey_hold_tick, on hwnd's TIMER_HOLD, gives its action then.
-static const char *hotkey_pressed(HWND hwnd, const Config &c, i32 i)
+// Hotkey i was pressed at at_us (its WM_HOTKEY): the action to run now, or 0. One with a hold action waits to be told
+// apart from a tap: hotkey_hold_tick, on hwnd's TIMER_HOLD, gives its action then.
+static const char *hotkey_pressed(HWND hwnd, const Config &c, i32 i, i64 at_us)
 {
     if (i < 0 || i >= c.hotkey_count || g_hotkey_hold.index >= 0) return 0; // still telling the last press apart
     const Hotkey &h = c.hotkeys[i];
     if (!h.hold.s[0] || !hotkey_parse(h.keys.s, &g_hotkey_hold.keys)) return h.action.s;
     g_hotkey_hold.index = i;
     g_hotkey_hold.since = GetTickCount64();
+    g_hotkey_hold.at_us = at_us;
     SetTimer(hwnd, TIMER_HOLD, 15, 0);
     return 0;
 }

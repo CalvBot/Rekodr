@@ -23,7 +23,8 @@ enum EventKind : u8 {
 
 // Where an EV_COMMAND came from, for the log. Main gets CMD_FROM_WINDOW (its own window's controls) and
 // CMD_FROM_RECORDER (text: "<from>\t<command>", the recorder's own words for the source). The recorder gets
-// CMD_FROM_PIPE (b: the client's slot) and CMD_FROM_MAIN_LINE (main's command line, for the recorder to run).
+// CMD_FROM_PIPE and CMD_FROM_MAIN_LINE (main's command line, for the recorder to run). b: when it was asked for (the
+// key's press, the client's line), 0 = now.
 enum CommandFrom : u8 {
     CMD_FROM_WINDOW,
     CMD_FROM_RECORDER,
@@ -36,6 +37,25 @@ struct Event {
     i64       a, b;
     char      text[512];
 };
+
+static const i64 ASKED_MAX_US = 600LL * 1000000; // a command waiting longer than this is taken as asked for now
+
+// When the message being handled was posted: `now` less the time it waited, from the tick counts now and then
+// (GetTickCount, GetMessageTime). `now` when the two make no sense together.
+static i64 posted_us(i64 now, u32 ticks, u32 posted)
+{
+    i64 waited = (i64)(u32)(ticks - posted) * 1000;
+    return waited <= ASKED_MAX_US ? now - waited : now;
+}
+
+// While a command runs (main thread): when it was asked for, 0 = now
+static i64 g_asked_us;
+
+// The moment a command asked for at `asked` is about: never in the future, nor further back than ASKED_MAX_US
+static i64 asked_moment(i64 asked, i64 now)
+{
+    return asked && asked < now && now - asked <= ASKED_MAX_US ? asked : now;
+}
 
 struct EventQueue {
     SRWLOCK lock;

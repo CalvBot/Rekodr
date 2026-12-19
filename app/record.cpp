@@ -914,9 +914,9 @@ static LRESULT rr_power_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 // A hotkey's action or a pipe client's command: the recorder runs `mark` and `gsi-dump` itself; main runs the rest
-// while it is up, told `from` (one word: "hotkey", "pipe:<client>", "command-line") for its log.
-// While it is down the recorder runs a save itself and drops anything else.
-static void rr_run(const char *command, const char *from)
+// while it is up, told `from` (one word: "hotkey", "pipe:<client>", "command-line") for its log and when it was asked
+// for (at_us, 0 = now). While it is down the recorder runs a save itself and drops anything else.
+static void rr_run(const char *command, const char *from, i64 at_us)
 {
     if (!command || !command[0]) return;
     char cmd[1024];
@@ -933,27 +933,29 @@ static void rr_run(const char *command, const char *from)
         return;
     }
     char line[1100];
-    snprintf(line, sizeof line, "do %s\t%s", from, command);
+    snprintf(line, sizeof line, "do %lld %s\t%s", at_us, from, command);
     if (g_rr.main_up && link_send(&g_rr.link, line)) return;
     if (strcmp(cmd, "save")) {
         log_line("recorder: \"%s\" (%s) dropped: it needs main, which is down", cmd, from);
         return;
     }
     log_line("recorder: \"%s\" (%s) while main is down", command, from);
+    g_asked_us = at_us;
     save_command(trim(arg));
+    g_asked_us = 0;
 }
 
-// A hotkey's action: "timeline" from a game is the quick save.
-static void rr_hotkey_run(const char *action)
+// The action of a hotkey pressed at at_us: "timeline" from a game is the quick save.
+static void rr_hotkey_run(const char *action, i64 at_us)
 {
-    if (action) rr_run(!strcmp(action, "timeline") ? "quick" : action, "hotkey");
+    if (action) rr_run(!strcmp(action, "timeline") ? "quick" : action, "hotkey", at_us);
 }
 
 // A command on the recorder's queue: a pipe client's ("<client>\t<command>") or main's command line's.
 static void rr_command_event(const Event &e)
 {
     if (e.a != CMD_FROM_PIPE) {
-        rr_run(e.text, "command-line");
+        rr_run(e.text, "command-line", e.b);
         return;
     }
     char from[48] = "pipe:";
@@ -963,7 +965,7 @@ static void rr_command_event(const Event &e)
     if (n > (i32)sizeof from - 6) n = (i32)sizeof from - 6;
     memcpy(from + 5, e.text, (size_t)n);
     from[5 + n] = 0;
-    rr_run(tab + 1, from);
+    rr_run(tab + 1, from, e.b);
 }
 
 // Tells main who is on the pipe when that changed: Options > Integrations shows it.
@@ -983,9 +985,13 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_APP_EVENT: return 0; // drained by the loop
-    case WM_HOTKEY: rr_hotkey_run(hotkey_pressed(hwnd, g_app.config, hotkey_of(wp))); return 0;
+    case WM_HOTKEY: {
+        i64 at = posted_us(now_us(), GetTickCount(), (u32)GetMessageTime());
+        rr_hotkey_run(hotkey_pressed(hwnd, g_app.config, hotkey_of(wp), at), at);
+        return 0;
+    }
     case WM_TIMER:
-        if (wp == TIMER_HOLD) rr_hotkey_run(hotkey_hold_tick(hwnd, g_app.config));
+        if (wp == TIMER_HOLD) rr_hotkey_run(hotkey_hold_tick(hwnd, g_app.config), g_hotkey_hold.at_us);
         return 0;
     case WM_APP_CONFIG:
         rr_reread();
@@ -1434,11 +1440,13 @@ static void sup_line(char *line, LONG *beat, u64 *beat_moved)
         }
     } else if (!strncmp(line, "refused ", 8)) { // the hotkeys whose keys another program has
         sup_post(REC_KEYS, 0, line + 8);
-    } else if (!strncmp(line, "do ", 3)) { // a hotkey's action or a pipe client's command: "do <from>\t<command>"
+    } else if (!strncmp(line, "do ", 3)) { // a hotkey's action or a client's: "do <when, us> <from>\t<command>"
         Event e = {};
         e.kind = EV_COMMAND;
         e.a = CMD_FROM_RECORDER;
-        str_set(e.text, line + 3);
+        char *p = line + 3;
+        e.b = strtoll(p, &p, 10);
+        str_set(e.text, *p == ' ' ? p + 1 : p);
         event_post(e);
     } else if (!strncmp(line, "clients ", 8)) {
         long keys = 0, all = 0;

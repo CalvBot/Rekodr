@@ -194,6 +194,7 @@ static DWORD WINAPI pipe_client_thread(void *arg)
             Event e = {};
             e.kind = EV_COMMAND;
             e.a = CMD_FROM_PIPE;
+            e.b = now_us();
             snprintf(e.text, sizeof e.text, "%s\t%s", name, line);
             event_post(e);
         }

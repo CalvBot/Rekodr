@@ -708,13 +708,12 @@ static void run_command(const char *text, const char *from)
 static void command_event(const Event &e)
 {
     const char *tab = e.a == CMD_FROM_RECORDER ? strchr(e.text, '\t') : 0;
-    if (!tab) {
-        run_command(e.text, e.a == CMD_FROM_RECORDER ? "the recorder" : "the window");
-        return;
-    }
     char from[64];
-    snprintf(from, sizeof from, "the recorder: %.*s", (int)(tab - e.text), e.text);
-    run_command(tab + 1, from);
+    if (tab) snprintf(from, sizeof from, "the recorder: %.*s", (int)(tab - e.text), e.text);
+    else str_set(from, e.a == CMD_FROM_RECORDER ? "the recorder" : "the window");
+    g_asked_us = e.b;
+    run_command(tab ? tab + 1 : e.text, from);
+    g_asked_us = 0;
 }
 
 static void handle_event(const Event &e)
