@@ -28,7 +28,7 @@ Where it goes: Rekodr's own service, which runs on Cloudflare Workers. The servi
 
 How long it is kept: the service doesn't log requests and never stores your IP address. Each lookup counts the network it came from (the first three parts of the address), kept only as part of a hash, so that games are named better when many people pick the same one. These counts are deleted after 30 days. The install clues are also added up per game with no network attached; those totals are kept. A program the service couldn't name is kept with its exe and folder names and install clues, and deleted 90 days after it was last asked about. So is what was sent about a modpack it couldn't name, with a hash of the network.
 
-How to turn it off: Options > General > Privacy > "Look up games online". Off, usage stats, crash reports and graphics reports stop at once, and from the next start games are named only from what is already on your PC.
+How to turn it off: Options > General > Privacy > "Look up games online". Off, usage stats, crash reports, graphics reports and clip page update reports stop at once, and from the next start games are named only from what is already on your PC.
 
 ## Send usage stats
 

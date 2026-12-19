@@ -36,7 +36,7 @@
 // page.json needs no rewrite after an install: every page is in R2_PAGE_FORMAT, which an installed release reads,
 // since r2_run_worker writes every page again whenever the way pages are made changes.
 //
-// With worker_reports on (off unless the player turns it on), a failure sends POST /v1/workerreport:
+// With worker_reports on (off unless the player turns it on) and game_lookup on, a failure sends POST /v1/workerreport:
 //   {"worker":"1.4.0","back_to":"1.3.2","app":"0.9.1","check":"route|page|deploy","status":502}
 // and nothing else: no clip ids, bucket, subdomain or links.
 //
@@ -399,9 +399,13 @@ static const char *wu_check(const R2Conf &c, const char *version, u32 *status)
     return page ? 0 : "page";
 }
 
+// Whether the player allows a failure's report: its own switch on, and "Look up games online", which holds every
+// report off
+static bool wu_report_allowed(const Config &c) { return c.worker_reports && c.game_lookup; }
+
 static void wu_report(const char *worker, const char *back_to, const char *check, u32 status)
 {
-    if (!g_app.config.worker_reports || is_test_copy() || !g_gamedb.service[0]) return;
+    if (!wu_report_allowed(g_app.config) || is_test_copy() || !g_gamedb.service[0]) return;
     char json[200];
     snprintf(json, sizeof json, "{\"worker\":\"%s\",\"back_to\":\"%s\",\"app\":\"%s\",\"check\":\"%s\",\"status\":%u}",
              worker, back_to, REKODR_VERSION, check, (unsigned)status);

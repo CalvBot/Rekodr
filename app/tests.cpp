@@ -21673,6 +21673,17 @@ TEST(test_port_owner)
     T(!owner[0]);
 }
 
+TEST(test_worker_report_switches)
+{
+    static Config c;
+    c.worker_reports = c.game_lookup = true;
+    T(wu_report_allowed(c));
+    c.game_lookup = false;
+    T(!wu_report_allowed(c));
+    c.worker_reports = false, c.game_lookup = true;
+    T(!wu_report_allowed(c));
+}
+
 TEST(test_worker_releases)
 {
     // A key pair of the tests' own, signing as the maintainer's PC does
