@@ -1788,6 +1788,8 @@ static void tl_erase_dialog()
 // the buffer from a little before the playhead, made again as play nears its end, as the newest footage comes in
 // while it plays up to it, and when the sound's streams change.
 
+static bool erase_running(); // erase.cpp
+static bool bm_renaming();   // bufmove.cpp
 static i64 tl_playhead();
 static i64 tl_newest_frame();
 static f32 tl_stream_gain(const Timeline &tl, i32 s);
@@ -1927,8 +1929,8 @@ static void tl_play_stop()
     }
 }
 
-// Before the buffer's files are moved or deleted: the Play, kept for a while after the Timeline is left (TL_KEEP_MS),
-// lets go of those it has open
+// Before the buffer's files are moved or deleted: the Play, which can be kept for a while after the Timeline is left
+// (TL_KEEP_MS), lets go of those it has open
 static void tl_play_let_go()
 {
     tl_play_stop();
@@ -2310,7 +2312,9 @@ static void tl_play_update()
         tl.rest_since = ms;
         return;
     }
-    if (tl.playhead_us && tl.parked_us != tl.playhead_us && ms - tl.rest_since >= TL_PLAY_REST_MS) {
+    // Not while footage is deleted or the buffer's folder is renamed: parked, it would hold open a file they change
+    if (tl.playhead_us && tl.parked_us != tl.playhead_us && ms - tl.rest_since >= TL_PLAY_REST_MS &&
+        !erase_running() && !bm_renaming()) {
         tl_play_park(tl_play_from(tl.playhead_us), tl.playhead_us);
     }
 }

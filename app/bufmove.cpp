@@ -667,6 +667,7 @@ static DWORD WINAPI bm_delete_thread(void *arg)
 // The main thread's side
 
 static bool bm_busy() { return g_bm.phase != BM_IDLE; }
+static bool bm_renaming() { return g_bm.phase == BM_RENAME; }
 
 // What follows the count: a rename on the same drive, else a copy when the new drive has room for the footage and
 // 2 GB more (or its free space isn't known), else nothing (BM_IDLE): the buffer stays where it is.
