@@ -12,6 +12,8 @@ While recording is on, Rekodr records:
 
 This goes into the replay buffer, on your PC unless you pick a folder elsewhere. Its oldest footage is deleted once it reaches the limits in Options. A clip or session that is saved stays until you delete it.
 
+Each new clip and session file holds a random number of its own and the version of Rekodr that saved it. The number is made on your PC and says nothing about you or the PC. Files and links made by Share don't carry it, and Share raw file leaves it out. It is in the original file itself, so also in one you copy or send as it is.
+
 ## While recording is off
 
 Recording is off when you turn it off (the switch at the top of the window, or the tray's Stop recording), and in Games only (Options > Recording > What is recorded) while no game is in front. While it is off, Rekodr keeps and sends nothing about what you do. It writes nothing about which app or window is in front or what is running: no timeline lines, sessions, new apps in Options, markers or play time, and no log line that names an app. No games are looked up. It still notices the game in front, in memory only, to use that game's own settings. When recording comes back on, it starts fresh from that moment. Only a session that was open goes on, if the break was shorter than the session gap in Options, and it keeps how long the break was.
