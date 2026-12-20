@@ -739,6 +739,28 @@ static char *read_file(const wchar_t *path, i64 *size_out, DWORD *err = 0)
     return buf;
 }
 
+// The tries at a file of Rekodr's own, or a game's, that is there but can't be read, as another program has it. They go
+// on for READ_TRIES_MS from the first that failed; then there are none until Rekodr is started again, so `over` means
+// the file is still unread: nothing is written over it and nothing dropped for what it may say. A read that works sets
+// the whole to {}. The caller sees to it that one thread at a time uses it.
+static u32 READ_TRIES_MS = 5 * 60 * 1000; // tests set a short one
+struct ReadTries {
+    u64  first_ms; // GetTickCount64 at the first failure, 0 when there's been none
+    bool over;
+};
+
+// A read failed. `what` names the file in the log, when that was the last try.
+static void read_tries_failed(ReadTries *t, const char *what)
+{
+    u64 now = GetTickCount64();
+    if (!t->first_ms) t->first_ms = now;
+    else if (!t->over && now - t->first_ms >= READ_TRIES_MS) {
+        t->over = true;
+        log_line("%s still can't be read after %u s: not tried again until Rekodr is restarted", what,
+                 (u32)((now - t->first_ms) / 1000));
+    }
+}
+
 // Writes `text` as the whole of the file at `path`, replacing it. False if it couldn't (the caller logs why it
 // mattered). `to_drive`: Windows has written it to its drive when this returns; a drive that can't do that is let be.
 static bool write_whole_file(const wchar_t *path, const char *text, bool to_drive = false)

@@ -1422,9 +1422,12 @@ static void poe_log_path(u32 app, const wchar_t *dir, wchar_t *out)
     if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) swprintf(out, MAX_PATH, L"%s\\Client.txt", p);
 }
 
-// A game's own settings file couldn't be read, so it was left as it is. The apply thread looks again in AM_UNREAD_MS.
-static bool g_am_unread, g_am_unread_told; // told: logged, until every such file is read
+// A game's own settings file couldn't be read, so it was left as it is. The apply thread looks again in AM_UNREAD_MS,
+// until the tries are over; then only as a switch changes.
+static bool g_am_unread;
+static ReadTries g_am_tries; // until every such file is read
 static const DWORD AM_UNREAD_MS = 30000;
+static DWORD am_apply_wait() { return g_am_unread && !g_am_tries.over ? AM_UNREAD_MS : INFINITE; }
 
 // A game's own settings file, which Rekodr adds lines to and the player may have written in: its text, to free, 0 when
 // there's none. False when it must not be written: it's there but can't be read (another program has it), or it isn't
@@ -1440,9 +1443,10 @@ static bool am_player_file(const Path &file, char **text, i64 *size)
         return false;
     }
     if (!err || err == ERROR_PATH_NOT_FOUND) return true; // no such file, or no such folder
-    if (!g_am_unread_told)
+    if (!g_am_tries.first_ms)
         log_line("markers: %ls can't be read (%lu): it's left as it is and tried again", wcsrchr(file.s, L'\\') + 1, err);
-    g_am_unread = g_am_unread_told = true;
+    g_am_unread = true;
+    read_tries_failed(&g_am_tries, "markers: a game's settings file");
     return false;
 }
 
@@ -2679,7 +2683,7 @@ static void automarks_apply_now()
     if (hs) hs_dir(hd);
     if (hd[0] || !hs) am_hs_cfg(hs);
     InterlockedExchange(&g_am.state[AMG_HEARTHSTONE], !hs ? AM_OFF : hd[0] ? AM_READY : AM_NOT_FOUND);
-    if (!g_am_unread) g_am_unread_told = false;
+    if (!g_am_unread) g_am_tries = {};
     wcscpy_s(g_am.hs_dir, hd);
     wchar_t ed[MAX_PATH] = L"";
     if (g_am.events[AMG_TARKOV]) eft_dir(ed);
@@ -2724,7 +2728,7 @@ static DWORD WINAPI am_apply_thread(void *)
             event_post(e);
             continue;
         }
-        if (WaitForSingleObject(g_am_apply.wake, g_am_unread ? AM_UNREAD_MS : INFINITE) == WAIT_TIMEOUT)
+        if (WaitForSingleObject(g_am_apply.wake, am_apply_wait()) == WAIT_TIMEOUT)
             InterlockedExchange(&g_am_apply.again, 1);
     }
     return 0;

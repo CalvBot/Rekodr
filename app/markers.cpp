@@ -18,6 +18,7 @@
 //
 // While markers.tsv is there but can't be read (another program holds it), what it holds isn't known: nothing is
 // written, and the markers made meanwhile, and the changes to ones not read yet, are kept in memory until it can be.
+// Once the tries at it are over (ReadTries) that stays so, but for the recorder's last tries as it ends.
 
 enum { MARKER_MAX = 2048 };
 static const u32 MARKERS_RETRY_MS = 500;  // how often an unread markers.tsv is tried again
@@ -35,6 +36,7 @@ struct Markers {
     FILETIME file_written;
     bool     unread;            // markers.tsv couldn't be read: items are only the markers made since
     u64      try_ms;            // GetTickCount64 from which it's tried again
+    ReadTries tries;            // at the first read, and at main's later ones; under lock
     MarkerChange *later;        // changes to markers not in items, made once it is read; grown as needed
     i32      later_count, later_cap;
 };
@@ -252,12 +254,13 @@ static bool markers_change(Markers *ms, const char *op, const Marker &to, bool *
 
 static void markers_write_locked();
 
-// The list is read at its first use. A file that can't be read is tried again every MARKERS_RETRY_MS, and then what was
-// made meanwhile is added to it: by the recorder into the file too, by main only what the file doesn't have yet.
+// The list is read at its first use. A file that can't be read is tried again every MARKERS_RETRY_MS, until the tries
+// are over. Once it's read, what was made meanwhile is added to it: by the recorder into the file too, by main only
+// what the file doesn't have yet.
 static void markers_load_locked()
 {
     Markers &g = g_markers;
-    if (g.loaded || (g.unread && GetTickCount64() < g.try_ms)) return;
+    if (g.loaded || (g.unread && (g.tries.over || GetTickCount64() < g.try_ms))) return;
     g.try_ms = GetTickCount64() + MARKERS_RETRY_MS;
     Markers *read = (Markers *)calloc(1, sizeof *read);
     if (!read || !markers_read(read)) {
@@ -267,8 +270,10 @@ static void markers_load_locked()
             log_line("markers: markers.tsv can't be read: it's left as it is, and new markers wait until it can");
         }
         g.unread = true;
+        read_tries_failed(&g.tries, "markers: markers.tsv");
         return;
     }
+    g.tries = {};
     bool write = false;
     if (g.unread) {
         log_line("markers: markers.tsv is read now: %d markers, %d made meanwhile", read->count, g.count);
@@ -390,14 +395,15 @@ static void markers_colour_set(i64 t_us, u8 colour)
     markers_change_now("colour", to);
 }
 
-// The recorder: an unread markers.tsv is tried again, once a second, and as it ends until it's read or for `wait_ms`.
+// The recorder: an unread markers.tsv is tried again, once a second, and as it ends until it's read or for `wait_ms`,
+// also when the tries were over.
 static void markers_retry(u32 wait_ms = 0)
 {
     for (u64 until = GetTickCount64() + wait_ms;; Sleep(50)) {
         bool last = GetTickCount64() >= until;
         AcquireSRWLockExclusive(&g_markers.lock);
         if (g_markers.unread) {
-            if (wait_ms) g_markers.try_ms = 0;
+            if (wait_ms) g_markers.try_ms = 0, g_markers.tries = {};
             markers_load_locked();
         }
         i32 lost = g_markers.unread ? g_markers.count : -1;
@@ -473,7 +479,8 @@ static void markers_pickup()
     FILETIME written;
     markers_file_stat(&size, &written);
     AcquireSRWLockShared(&g_markers.lock);
-    bool same = g_markers.loaded && size == g_markers.file_size && !CompareFileTime(&written, &g_markers.file_written);
+    bool same = g_markers.loaded && (g_markers.tries.over ||
+                (size == g_markers.file_size && !CompareFileTime(&written, &g_markers.file_written)));
     ReleaseSRWLockShared(&g_markers.lock);
     if (same) return;
     AcquireSRWLockExclusive(&g_markers.lock);
@@ -485,17 +492,21 @@ static void markers_pickup()
     if (was_unread) return;
     Markers *read = (Markers *)calloc(1, sizeof *read);
     if (!read) return;
-    if (!markers_read(read)) { // the list stays as it is, and the next look tries again
+    bool got = markers_read(read);
+    AcquireSRWLockExclusive(&g_markers.lock);
+    if (!got) { // the list stays as it is, and the next look tries again, until the tries are over
+        read_tries_failed(&g_markers.tries, "markers: markers.tsv");
+        ReleaseSRWLockExclusive(&g_markers.lock);
         free(read);
         return;
     }
-    AcquireSRWLockExclusive(&g_markers.lock);
     if (g_markers.unread) { // another thread's first read failed meanwhile: the next look adds the file to what it has
         ReleaseSRWLockExclusive(&g_markers.lock);
         free(read);
         return;
     }
     g_markers.loaded = true;
+    g_markers.tries = {};
     bool differs = read->count != g_markers.count;
     for (i32 i = 0; i < read->count && !differs; i++) {
         const Marker &x = read->items[i], &y = g_markers.items[i];

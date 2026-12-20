@@ -9569,6 +9569,33 @@ static DWORD read_fail_one(const wchar_t *path, i32 entry)
     return ERROR_NETNAME_DELETED;
 }
 
+// The tries at an unread file end READ_TRIES_MS after the first that failed, with one that fails then, and a read that
+// works starts them over
+TEST(test_read_tries)
+{
+    const u32 keep = READ_TRIES_MS;
+    T(READ_TRIES_MS == 300000);
+    ReadTries t = {};
+    for (i32 i = 0; i < 3; i++) read_tries_failed(&t, "test: a file");
+    T(t.first_ms && !t.over);
+    u64 now = GetTickCount64();
+    if (now > READ_TRIES_MS) { // the PC has been on that long
+        t.first_ms = now - READ_TRIES_MS + 60000;
+        read_tries_failed(&t, "test: a file");
+        T(!t.over);
+        t.first_ms = now - READ_TRIES_MS;
+        read_tries_failed(&t, "test: a file");
+        T(t.over);
+    }
+    READ_TRIES_MS = 0;
+    t = {};
+    read_tries_failed(&t, "test: a file");
+    T(!t.over);
+    read_tries_failed(&t, "test: a file");
+    T(t.over);
+    READ_TRIES_MS = keep;
+}
+
 // folders.txt or favourites.txt there but not readable, or their drive away: neither is taken for empty, nothing is
 // written over them, and the player is told. Once both can be read they are there whole, and changes work again.
 TEST(test_library_lists_unread)
@@ -9603,6 +9630,7 @@ TEST(test_library_lists_unread)
         lib.folder_count = lib.favourite_count = 0;
         lib.message[0] = 0;
         g_lib_lists_try_ms = 0;
+        g_lib_lists_tries = {};
     };
     g_read_fail = read_fail_one;
     t_fail_entry = 0;
@@ -9626,6 +9654,29 @@ TEST(test_library_lists_unread)
         T(same(folders, "folder | clips | Best\r\nfolder | sessions | Old\r\nfolder | clips | New folder\r\n"));
         T(same(favourites, "clips | Best\r\ngames | Rust\r\n"));
     }
+    // Held past the last try: not read again, though it could be, and still nothing is changed or written. Another save
+    // folder's lists are read all the same, and coming back reads these.
+    const u32 keep_tries = READ_TRIES_MS;
+    T(write_whole_file(folders.s, FOLDERS) && write_whole_file(favourites.s, FAVOURITES));
+    unload();
+    READ_TRIES_MS = 0;
+    t_fail_path = folders;
+    t_fail_times = -1;
+    for (i32 i = 0; i < 2; i++) {
+        g_lib_lists_try_ms = 0;
+        T(!lib_lists_load() && g_lib_lists_tries.over == (i == 1));
+    }
+    t_fail_times = 0;
+    g_lib_lists_try_ms = 0;
+    T(!lib_lists_load() && lib.folders_unread && lib_folder_new("New folder") == -1 && lib.message[0]);
+    T(same(folders, FOLDERS) && same(favourites, FAVOURITES));
+    g_app.config.save_dir = path_join(root, L"none yet");
+    T(lib_lists_moved() && !g_lib_lists_tries.over); // its tries are its own
+    T(lib_lists_load() && !lib.folder_count);
+    g_app.config.save_dir = save;
+    T(lib_lists_load() && lib.folder_count == 2);
+    T(lib_folder_new("New folder") == 2);
+    READ_TRIES_MS = keep_tries;
     g_read_fail = 0;
     // Another save folder has lists of its own: those of the one before aren't written over them, and no card is put in
     // a folder, and no folder renamed or deleted, before a scan of the new one has told what is in them
@@ -9672,7 +9723,12 @@ TEST(test_library_lists_unread)
     if (away) {
         unload();
         swprintf(g_app.config.save_dir.s, MAX_PATH, L"%c:\\Rekodr", away);
-        T(!lib_lists_load() && lib.folders_unread);
+        READ_TRIES_MS = 0;
+        for (i32 i = 0; i < 3; i++) { // its drive can come back at any time: the tries don't end
+            g_lib_lists_try_ms = 0;
+            T(!lib_lists_load() && lib.folders_unread && !g_lib_lists_tries.first_ms);
+        }
+        READ_TRIES_MS = keep_tries;
     }
     unload();
     lib_note_snaps_free(g_lib_notes.list, g_lib_notes.count);
@@ -9765,6 +9821,35 @@ TEST(test_sessions_unread)
     T(sessions_file_layers_from(now) == 0 && !t_fail_times);
     g_read_fail = 0;
     T(sessions_file_layers_from(now) == t); // the file is the same: the read that failed isn't remembered
+    T(!g_ses_file_tries.first_ms);
+
+    // Held past the last try, by the recorder and by main: every layer is kept, nothing is loaded and the file stays as
+    // it is, though it could be read by then
+    const u32 keep_tries = READ_TRIES_MS;
+    READ_TRIES_MS = 0;
+    text(L"D:\\Older buffer", was);
+    T(write_whole_file(file.s, was));
+    g_read_fail = read_fail_one;
+    t_fail_times = 2;
+    for (i32 i = 0; i < 4; i++) T(sessions_file_layers_from(now) == 0);
+    T(!t_fail_times && g_ses_file_tries.over);
+    memset(&ss, 0, sizeof ss);
+    t_fail_times = 2;
+    for (i32 i = 0; i < 4; i++) T(!sessions_load() && sessions_layers_from(now) == 0);
+    T(!t_fail_times && g_ses_tries.over && !ss.loaded);
+    g_read_fail = 0;
+    Session *late = session_new("", "Late", t + 20 * M, t + 30 * M);
+    T(late != 0);
+    if (late) late->state = SES_NOT_SAVED;
+    sessions_tick();
+    sessions_stop();
+    T(!ss.loaded);
+    char *left = read_file(file.s, 0);
+    T(left && !strcmp(left, was));
+    free(left);
+    READ_TRIES_MS = keep_tries;
+    g_ses_tries = g_ses_file_tries = {}; // as a restart
+    T(sessions_load() && ss.loaded && sessions_file_layers_from(now) == t);
 
     sessions_away_reset();
     memset(&ss, 0, sizeof ss);
@@ -19525,6 +19610,7 @@ TEST(test_markers_held_file)
     auto fresh = [] {
         g_markers.loaded = g_markers.unread = false, g_markers.count = g_markers.later_count = 0;
         g_markers.file_size = 0, g_markers.file_written = {};
+        g_markers.tries = {};
     };
     auto hold = [&] {
         HANDLE h = CreateFileW(file.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
@@ -19578,6 +19664,28 @@ TEST(test_markers_held_file)
     fresh();
     T(markers_in(T0, T0 + 9000000, got, 8) == 4 && !strcmp(got[0].note, "first") && !strcmp(got[2].note, "late"));
 
+    // Held past the last try: not read again, though it could be, and not written over. The recorder still tries as it
+    // ends, and then the file has both.
+    const u32 keep_tries = READ_TRIES_MS;
+    put_file(file, two);
+    fresh();
+    held = hold();
+    READ_TRIES_MS = 0;
+    T(markers_add(T0 + 5000000, 0, "late") != 0);
+    g_markers.try_ms = 0;
+    markers_retry();
+    T(g_markers.unread && g_markers.tries.over);
+    READ_TRIES_MS = keep_tries;
+    CloseHandle(held);
+    g_markers.try_ms = 0;
+    markers_retry();
+    T(markers_add(T0 + 6000000, 0, "later") != 0);
+    T(g_markers.unread && g_markers.tries.over && whole(two));
+    markers_retry(200);
+    T(g_markers.loaded && !g_markers.unread && !g_markers.tries.over);
+    fresh();
+    T(markers_in(T0, T0 + 9000000, got, 8) == 4 && !strcmp(got[2].note, "late") && !strcmp(got[3].note, "later"));
+
     // Main: the list stays when the file, written since, can't be read, and follows it when it can
     g_markers_tell = [](const char *) {};
     g_markers_unsent = 0, g_markers_settle_ms = 0;
@@ -19591,6 +19699,19 @@ TEST(test_markers_held_file)
     CloseHandle(held);
     markers_pickup();
     T(markers_in(T0, T0 + 9000000, got, 8) == 1 && !strcmp(got[0].note, "the only one"));
+    T(!g_markers.tries.first_ms);
+    // Past the last try main keeps the list it has
+    put_file(file, two);
+    held = hold();
+    READ_TRIES_MS = 0;
+    markers_pickup();
+    markers_pickup();
+    READ_TRIES_MS = keep_tries;
+    CloseHandle(held);
+    T(g_markers.loaded && g_markers.tries.over);
+    markers_pickup();
+    T(markers_in(T0, T0 + 9000000, got, 8) == 1 && !strcmp(got[0].note, "the only one"));
+    put_file(file, "1765000000000000\tred\tthe only one\n");
     // Held at main's first read: its own new marker isn't there twice once the recorder has written it
     fresh();
     held = hold();
@@ -27061,6 +27182,22 @@ TEST(test_settings_unreadable)
     DeleteFileW(g_app.paths.settings.s); // gone under a running recorder: no reason for other limits either
     T(!rr_settings_read() && g_rr.reread && g_app.config.buffer_hours == 48);
     T(config_save(c, g_app.paths));
+    // Held past the last try: the settings stay as they are and aren't read by themselves again; a change in Options
+    // still reads them, once each, and one that works starts the tries over
+    T(rr_settings_read() && !rr_reread_due() && !g_rr.tries.first_ms);
+    const u32 keep_tries = READ_TRIES_MS;
+    READ_TRIES_MS = 0;
+    c.buffer_hours = 36;
+    T(config_save(c, g_app.paths));
+    held = hold();
+    T(!rr_settings_read() && rr_reread_due());
+    T(!rr_settings_read() && !rr_reread_due() && g_rr.reread && g_app.config.buffer_hours == 48);
+    T(!rr_settings_read() && !rr_reread_due() && g_app.config.buffer_hours == 48);
+    CloseHandle(held);
+    READ_TRIES_MS = keep_tries;
+    T(rr_settings_read() && !g_rr.reread && !g_rr.tries.over && g_app.config.buffer_hours == 36);
+    c.buffer_hours = 48;
+    T(config_save(c, g_app.paths) && rr_settings_read());
 
     // At the start
     held = hold();
@@ -27071,7 +27208,7 @@ TEST(test_settings_unreadable)
     DeleteFileW(g_app.paths.settings.s);
     T(rr_settings_start(0) && g_app.config.buffer_hours == 24); // none there: the defaults
 
-    g_rr.reread = keep_reread;
+    g_rr.reread = keep_reread, g_rr.tries = {};
     g_app.paths = keep_paths, g_app.config = keep_config;
     remove_tree(root);
 }
@@ -27136,6 +27273,53 @@ TEST(test_start_settings_held)
     test_home_creds_end(root.s);
     SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
     remove_tree(root);
+}
+
+// Recorders that can't read settings.txt past the last try: no other is started, and Options keeps saying that nothing
+// records and why, in Games only too. A change in Options starts one more, and quitting ends the wait at once.
+TEST(test_recorder_gives_up_settings)
+{
+    static KeepState keep;
+    keep = g_keep;
+    const u32 keep_tries = READ_TRIES_MS;
+    Recorder saved = g_app.recorder;
+    g_sup = {};
+    g_sup.stop = CreateEventW(0, TRUE, FALSE, 0);
+    Event e;
+    while (event_take(&e)) {}
+    g_keep.off = KEEP_WAITING;
+    static ReadTries tries;
+    static volatile LONG done;
+    tries = {};
+    READ_TRIES_MS = 0;
+    T(sup_no_settings(&tries, 0) == 1000 && !tries.over && keep_waiting());
+    for (i32 quit = 0; quit < 2; quit++) {
+        done = 0;
+        g_keep.off = KEEP_WAITING;
+        g_app.recorder = {};
+        g_app.recorder.recording = true;
+        HANDLE t = CreateThread(0, 0, [](void *serial) -> DWORD {
+            u32 wait = sup_no_settings(&tries, (LONG)(INT_PTR)serial);
+            InterlockedExchange(&done, wait ? 2 : 1);
+            return 0;
+        }, (void *)(INT_PTR)g_sup.config_serial, 0, 0);
+        T(WaitForSingleObject(t, 600) == WAIT_TIMEOUT && !done && tries.over);
+        while (event_take(&e))
+            if (e.kind == EV_RECORDER) recorder_on_event(e);
+        T(!keep_waiting() && !keep_on()); // nothing records, so nothing is kept
+        T(!g_app.recorder.recording && strstr(g_app.recorder.last_error.s, "settings.txt"));
+        T(tray_failing(g_app.recorder, true, keep_waiting()));
+        if (quit) SetEvent(g_sup.stop);
+        else InterlockedIncrement(&g_sup.config_serial);
+        T(WaitForSingleObject(t, 10000) == WAIT_OBJECT_0 && done == 1 && keep_waiting());
+        CloseHandle(t);
+    }
+    READ_TRIES_MS = keep_tries;
+    CloseHandle(g_sup.stop);
+    while (event_take(&e)) {}
+    g_sup = {};
+    g_app.recorder = saved;
+    g_keep = keep;
 }
 
 // A recorder that can't read settings.txt when it starts ends without recording anything, and main starts another until

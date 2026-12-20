@@ -679,7 +679,29 @@ TEST(test_automarks_files_unread)
         }
     }
     g_read_fail = 0;
-    g_am_unread = g_am_unread_told = false;
+    g_am_unread = false, g_am_tries = {};
+    // Held past the last try, it isn't looked at again by itself; a switch that changes still does, and one that can be
+    // read starts the tries over
+    const u32 keep_tries = READ_TRIES_MS;
+    g_read_fail = read_fail_one;
+    t_fail_path = path_join(dir, games[0].file);
+    put_file(t_fail_path, games[0].own);
+    T(am_apply_wait() == INFINITE);
+    t_fail_times = 1;
+    set[0](true);
+    T(!t_fail_times && g_am_unread && !g_am_tries.over && am_apply_wait() == AM_UNREAD_MS);
+    READ_TRIES_MS = 0;
+    t_fail_times = 1;
+    set[0](true);
+    T(!t_fail_times && g_am_unread && g_am_tries.over && am_apply_wait() == INFINITE);
+    g_am_unread = false;
+    set[0](true);
+    char *now = read_file(t_fail_path.s, 0);
+    T(now && strstr(now, games[0].own) && strstr(now, games[0].line) && !g_am_unread);
+    free(now);
+    READ_TRIES_MS = keep_tries;
+    g_read_fail = 0;
+    g_am_unread = false, g_am_tries = {};
     // One with a 0 byte in it stays byte for byte as it is, on and off, and isn't tried again every half minute
     static const char odd[] = "bind x\0y\r\n";
     const i64 odd_n = sizeof odd - 1;

@@ -19,6 +19,7 @@ struct KeepState {
     // match's replay read afterwards) is dropped too. The last one's `to` is 0 while it lasts.
     struct { i64 from, to; } stretches[64];
     i32 count;
+    volatile LONG no_recorder; // main starts none as settings.txt can't be read (sup_no_settings)
 };
 static KeepState g_keep;
 
@@ -33,8 +34,13 @@ static bool keep_paused() { return (InterlockedCompareExchange(&g_keep.off, 0, 0
 // How many times recording went off: a source whose held line was ended while this stayed the same holds it again.
 static LONG keep_offs() { return InterlockedCompareExchange(&g_keep.offs, 0, 0); }
 
-// Games only, waiting for a game (and not stopped by the player).
-static bool keep_waiting() { return InterlockedCompareExchange(&g_keep.off, 0, 0) == KEEP_WAITING; }
+// Games only, waiting for a game (and not stopped by the player): what the texts say. Not so while no recorder is
+// started, as a game would change nothing; recording counts as off all the same (keep_on).
+static bool keep_waiting()
+{
+    return InterlockedCompareExchange(&g_keep.off, 0, 0) == KEEP_WAITING &&
+           !InterlockedCompareExchange(&g_keep.no_recorder, 0, 0);
+}
 
 // Off goes along to the copy that takes over when Rekodr starts itself again (a crash, a stuck main, a lost graphics
 // device, an update): REKODR_PAUSED=1 in its environment, set only while the player has recording off. Without it, or

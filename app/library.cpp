@@ -2245,6 +2245,7 @@ static void lib_folders_parse(char *text)
 
 enum { LIB_LISTS_RETRY_MS = 2000 };
 static u64 g_lib_lists_try_ms; // GetTickCount64 from which unread lists are tried again
+static ReadTries g_lib_lists_tries;
 static Path g_lib_lists_dir;   // the save folder the lists are of
 static bool g_lib_filed_known; // which cards are in the folders was taken from a scan since the lists were loaded
 
@@ -2261,6 +2262,7 @@ static bool lib_lists_moved()
     if (!lib.folders_loaded && !lib.folders_unread) return false;
     if (!_wcsicmp(g_lib_lists_dir.s, g_app.config.save_dir.s)) return false;
     lib.folders_loaded = lib.folders_unread = g_lib_filed_known = false;
+    g_lib_lists_tries = {};
     lib.folder_count = lib.favourite_count = lib.filed_count = g_lib_filed_saved_count = 0;
     lib.folder_renaming = 0;
     return true;
@@ -2268,13 +2270,14 @@ static bool lib_lists_moved()
 
 // Reads the folders and the favourites, both or neither, as a folder's rename and delete change both. While one can't
 // be read nothing is taken from them and nothing written to them (lib_lists_ready), and they are tried again every
-// LIB_LISTS_RETRY_MS while the Library shows. True once they are loaded.
+// LIB_LISTS_RETRY_MS while the Library shows, until the tries are over (a drive that is away counts for none). True
+// once they are loaded.
 static bool lib_lists_load()
 {
     Library &lib = g_app.library;
     lib_lists_moved();
     if (lib.folders_loaded) return true;
-    if (lib.folders_unread && GetTickCount64() < g_lib_lists_try_ms) return false;
+    if (lib.folders_unread && (g_lib_lists_tries.over || GetTickCount64() < g_lib_lists_try_ms)) return false;
     lib_lists_to_data(g_app.config.save_dir);
     char *folders = 0, *favourites = 0;
     bool ok = lib_list_read(lib_folders_file(), &folders) && lib_list_read(lib_favourites_file(), &favourites);
@@ -2292,6 +2295,10 @@ static bool lib_lists_load()
     if (ok || first) lib_notes_apply(true); // the comments and tags show without the folders too
     if (ok) log_line("library: %d folders, %d cards in them", lib.folder_count, lib.filed_count);
     else if (first) log_line("library: the folders or favourites can't be read: they stay as they are until they can");
+    if (ok) g_lib_lists_tries = {};
+    else if (lib_dir_answered(g_app.config.save_dir))
+        read_tries_failed(&g_lib_lists_tries, "library: the folders or favourites");
+    else g_lib_lists_tries = {}; // its drive is away: they are read when it's back, however long that takes
     g_lib_lists_try_ms = GetTickCount64() + LIB_LISTS_RETRY_MS;
     return ok;
 }

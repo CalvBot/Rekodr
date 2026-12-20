@@ -344,9 +344,11 @@ static bool sessions_text(char **text, DWORD *err)
 
 // The recorder's sessions_layers_from: main writes sessions.txt, so the recorder reads it, again only when it was
 // written since, and takes the starts of the sessions in another folder than the buffer. While it can't be read, 0:
-// every layer is kept, and the next call tries again. The recorder's thread.
+// every layer is kept, and the next call tries again, until the tries are over. The recorder's thread.
+static ReadTries g_ses_file_tries;
 static i64 sessions_file_layers_from(i64 oldest)
 {
+    if (g_ses_file_tries.over) return 0;
     static i64 size = -1, from_file = INT64_MAX;
     static FILETIME written;
     static char was_buffer[MAX_PATH * 3];
@@ -359,7 +361,11 @@ static i64 sessions_file_layers_from(i64 oldest)
     if (now_size != size || CompareFileTime(&a.ftLastWriteTime, &written) || strcmp(buffer, was_buffer)) {
         DWORD err;
         char *text;
-        if (!sessions_text(&text, &err)) return 0;
+        if (!sessions_text(&text, &err)) {
+            read_tries_failed(&g_ses_file_tries, "sessions: sessions.txt, for the layers,");
+            return 0;
+        }
+        g_ses_file_tries = {};
         size = now_size, written = a.ftLastWriteTime, from_file = INT64_MAX;
         str_set(was_buffer, buffer);
         char *at = text;
@@ -856,19 +862,22 @@ static void sessions_stopped(i64 now, bool on)
 
 // False while sessions.txt is there but can't be read (another program has it): nothing is loaded, and as only loaded
 // sessions are written, the file stays as it is until a later call reads it. Sessions made by hand meanwhile stay.
+// Once the tries are over it's false without a read.
+static ReadTries g_ses_tries;
 static bool sessions_load()
 {
     Sessions &ss = g_app.sessions;
-    static bool told;
+    if (g_ses_tries.over) return false;
     DWORD err;
     char *text;
     if (!sessions_text(&text, &err)) {
-        if (!told) log_line("sessions: sessions.txt can't be read (%lu): it's left as it is and tried again", err);
-        told = true;
+        if (!g_ses_tries.first_ms)
+            log_line("sessions: sessions.txt can't be read (%lu): it's left as it is and tried again", err);
+        read_tries_failed(&g_ses_tries, "sessions: sessions.txt");
         return false;
     }
-    if (told) log_line("sessions: sessions.txt can be read again");
-    told = false;
+    if (g_ses_tries.first_ms) log_line("sessions: sessions.txt can be read again");
+    g_ses_tries = {};
     ss.loaded = true;
     i64 alive_until = 0; // Rekodr was watching at least until then
     i32 loaded = 0;

@@ -219,7 +219,8 @@ struct RecRole {
     bool    test_source;  // the test picture: --test-source, or any test copy
     bool    records;      // rr_records_video
     bool    started;      // the workers run (after the first settings)
-    bool    reread;       // settings.txt couldn't be read: it is read again once a second (rr_tick)
+    bool    reread;       // settings.txt couldn't be read: it is read again once a second (rr_reread_due)
+    ReadTries tries;      // at it
     bool    detecting;    // detect_thread was started
     bool    main_seen;    // main has connected at least once
     bool    main_up;      // main is connected
@@ -628,7 +629,7 @@ static void rr_follow_pause()
 
 // settings.txt again, with the buffer's own drive check (config_buffer_follow). False when it couldn't be read: every
 // setting stays as it was, as the defaults would prune the buffer by other limits or record into another folder, and
-// rr_tick tries again.
+// rr_tick tries again, until the tries are over; then only when main says they changed, or goes.
 static bool rr_settings_read()
 {
     static Config fresh; // big: not on the stack
@@ -636,14 +637,18 @@ static bool rr_settings_read()
     if (!config_load(&fresh, g_app.paths, &err)) {
         if (!g_rr.reread) log_line("recorder: settings.txt can't be read (%lu): the settings stay as they are", err);
         g_rr.reread = true;
+        read_tries_failed(&g_rr.tries, "recorder: settings.txt");
         return false;
     }
     if (g_rr.reread) log_line("recorder: the settings are read again");
     g_rr.reread = false;
+    g_rr.tries = {};
     config_buffer_follow(&fresh, config_default_buffer_dir(g_app.paths), buffer_drive_present);
     g_app.config = fresh;
     return true;
 }
+
+static bool rr_reread_due() { return g_rr.reread && !g_rr.tries.over; }
 
 // The settings as the recorder starts, tried for `ms`. False when they can't be read. Without a settings.txt they are
 // the defaults.
@@ -903,7 +908,7 @@ static void rr_tick()
     u64 ms = GetTickCount64();
     if (ms - last < 1000) return;
     last = ms;
-    if (g_rr.reread) rr_reread();
+    if (rr_reread_due()) rr_reread();
     rr_away_tick(false);
     audio_front_tick();
     plugins_tick();
@@ -1813,16 +1818,35 @@ static u32 sup_trial_died(const char *why, u64 lived, u32 code, bool *back)
     return update_trial() && wait > 5000 ? 5000 : wait;
 }
 
+// A recorder ended as it couldn't read settings.txt. Returns the wait before the next one starts. Once the tries are
+// over it waits here, until Options writes the settings (the serial moves on from `serial`, taken before that recorder
+// started) or Rekodr quits: each change gets one more try. Nothing records meanwhile, and Options, the tray and the
+// top bar keep saying why, in Games only too, where "Waiting for a game" would stand in its place.
+static u32 sup_no_settings(ReadTries *tries, LONG serial)
+{
+    read_tries_failed(tries, "recorder: settings.txt, for a new recorder,");
+    sup_post(REC_ERROR, 0, "settings.txt can't be read; another program may have it open");
+    if (!tries->over) return 1000;
+    sup_post(REC_STOPPED, 0, "");
+    InterlockedExchange(&g_keep.no_recorder, 1);
+    while (InterlockedCompareExchange(&g_sup.config_serial, 0, 0) == serial &&
+           WaitForSingleObject(g_sup.stop, 250) != WAIT_OBJECT_0) {}
+    InterlockedExchange(&g_keep.no_recorder, 0);
+    return 0;
+}
+
 static DWORD WINAPI sup_thread(void *)
 {
     sup_gap_load();
     u32 wait = 0;
     bool back = false;
+    ReadTries tries = {}; // at settings.txt, by recorders that start
     while (!sup_stopping()) {
         if (wait && WaitForSingleObject(g_sup.stop, wait) == WAIT_OBJECT_0) break;
         wait = 0;
         // The recorder running already (left by a main that crashed), else a new one
         bool started = false;
+        LONG serial = InterlockedCompareExchange(&g_sup.config_serial, 0, 0);
         if (!sup_connect()) {
             wait = sup_spawn();
             if (wait) continue;
@@ -1841,8 +1865,7 @@ static DWORD WINAPI sup_thread(void *)
                 DWORD code = 0;
                 GetExitCodeProcess(g_sup.process, &code);
                 if (code == REC_NO_SETTINGS) { // no fault of what it records with: no step-down, nor is it the update's
-                    sup_post(REC_ERROR, 0, "settings.txt can't be read; another program may have it open");
-                    wait = 1000;
+                    wait = sup_no_settings(&tries, serial);
                     continue;
                 }
                 char why[64];
@@ -1876,6 +1899,7 @@ static DWORD WINAPI sup_thread(void *)
             sup_end(true);
             continue;
         }
+        tries = {};
         InterlockedExchange(&g_sup.captures, captures);
         FILETIME made = {}, x, k, u;
         if (g_sup.process && GetProcessTimes(g_sup.process, &made, &x, &k, &u))
@@ -2010,6 +2034,7 @@ static void sup_tell_rest()
     g_markers_tell = 0;
     if (told) { // read again: it has what the recorder made, and main's own changes were all told
         g_markers.loaded = g_markers.unread = false;
+        g_markers.tries = {};
         g_markers.count = g_markers.later_count = 0;
     }
     ReleaseSRWLockExclusive(&g_markers.lock);
