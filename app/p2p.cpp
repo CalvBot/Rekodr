@@ -349,6 +349,7 @@ struct P2pSend {
     i32      cur;            // the file being sent, -1 none
     HANDLE   fh;
     i64      pos;            // the next byte of it to go
+    i64      zeros;          // from here on it goes as zeros: the insides of its ClipBlock (p2p_block_zeros)
     BCRYPT_ALG_HANDLE  alg;
     BCRYPT_HASH_HANDLE hash; // over the current block so far
     bool     told;           // the files message went
@@ -363,6 +364,19 @@ static void p2p_send_close_file(P2pSend *x)
     if (x->fh && x->fh != INVALID_HANDLE_VALUE) CloseHandle(x->fh);
     x->fh = 0;
     x->cur = -1;
+}
+
+// Where the insides of a file's clip block begin, its size when it has none: the receiver gets no clip ID
+static i64 p2p_block_zeros(HANDLE fh, i64 size)
+{
+    u8 head[sizeof CLIP_BLOCK_HEAD];
+    LARGE_INTEGER at;
+    at.QuadPart = size - (i64)sizeof(ClipBlock);
+    DWORD got = 0;
+    if (at.QuadPart < 0 || !SetFilePointerEx(fh, at, 0, FILE_BEGIN) || !ReadFile(fh, head, sizeof head, &got, 0) ||
+        got != sizeof head || memcmp(head, CLIP_BLOCK_HEAD, sizeof head))
+        return size;
+    return at.QuadPart + (i64)sizeof head;
 }
 
 // Ready to send `files` once `peer`'s channel is open. The files must stay as they are until it is done.
@@ -449,6 +463,7 @@ static bool p2p_send_step(P2pSend *x)
                                 FILE_SHARE_DELETE, 0, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, 0);
             LARGE_INTEGER at;
             at.QuadPart = from;
+            if (x->fh != INVALID_HANDLE_VALUE) x->zeros = p2p_block_zeros(x->fh, x->files[ask].size);
             if (x->fh == INVALID_HANDLE_VALUE || !SetFilePointerEx(x->fh, at, 0, FILE_BEGIN)) {
                 p2p_send_close_file(x);
                 return false;
@@ -475,6 +490,8 @@ static bool p2p_send_step(P2pSend *x)
         if (!p2p_rate_take(x->rate, n)) return true;
         DWORD got = 0;
         if (!ReadFile(x->fh, x->buf, n, &got, 0) || (i32)got != n) return false;
+        i64 zeros = ImMax(x->zeros, x->pos);
+        if (zeros < x->pos + n) memset(x->buf + (zeros - x->pos), 0, (size_t)(x->pos + n - zeros));
         if (!x->hash && !BCRYPT_SUCCESS(BCryptCreateHash(x->alg, &x->hash, 0, 0, 0, 0, 0))) return false;
         BCryptHashData(x->hash, x->buf, n, 0);
         if (!p2p_send(x->peer, x->buf, n)) return false;

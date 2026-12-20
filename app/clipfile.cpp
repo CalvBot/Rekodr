@@ -10,12 +10,13 @@
 //   comment = <text>           its line breaks written \n and its backslashes \\
 //   tags = <tag>,<tag>
 //   folder = <clips or sessions> | <folder>    one line a folder it's in
+//   id = <hex>                 the clip's ID (save.cpp ClipBlock). Rekodr only keeps the line
 // Every other line is the edit's (editor.cpp edit_write), which keeps the notes as they are, as the notes keep it.
 // A Delete sends the file to the Recycle Bin with the footage, so a clip comes back with its notes.
 
 static const char CLIP_FORMAT[] = "rkdr 1"; // the first line, also an edit's (editor.cpp EDIT_FORMAT)
 
-static const char *const CLIP_NOTE_KEYS[] = {"match", "media", "game", "name", "comment", "tags", "folder"};
+static const char *const CLIP_NOTE_KEYS[] = {"match", "media", "game", "name", "comment", "tags", "folder", "id"};
 
 static SRWLOCK g_clipfile_lock = SRWLOCK_INIT; // one change to a clip's file at a time: the library's and the editor's
 

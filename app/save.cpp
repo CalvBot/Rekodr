@@ -578,6 +578,64 @@ static void xmp_append(const Path &mp4, const Path &xmp_file, u32 id)
     log_line("save %u: its markers as XMP%s", id, ok ? "" : ": couldn't write them");
 }
 
+// A clip's own block in its MP4: a top-level uuid box of fixed size, always the file's last 4 KB, with the clip's
+// random ID. The first half is filled and the second left empty. Whatever changes a block writes over the half with
+// the lower count, and the other one counts until that is whole, so the file's size never changes.
+struct ClipBlockHalf {
+    u32  count;      // 0: never written
+    u32  sum;        // the low half of fnv64 over count and text
+    char text[2028]; // "key = value" lines, the rest zeros: id (32 hex digits) and version (the Rekodr that saved it)
+};
+struct ClipBlock {
+    u8 size[4]; // big-endian, as every box's
+    u8 type[4];
+    u8 uuid[16];
+    ClipBlockHalf half[2];
+};
+static_assert(sizeof(ClipBlock) == 4096, "the block has no padding");
+static const u8 CLIP_BLOCK_HEAD[24] = {0,    0,    0x10, 0,    'u',  'u',  'i',  'd',  0x52, 0x3b, 0x8e, 0x61,
+                                       0x0f, 0xd4, 0x4c, 0x97, 0xa5, 0x2e, 0x7d, 0x18, 0xc6, 0x43, 0xb9, 0x0a};
+
+static u32 clip_block_sum(const ClipBlockHalf &h)
+{
+    return (u32)fnv64(h.text, sizeof h.text, fnv64(&h.count, sizeof h.count));
+}
+
+// A block with a new ID; false when Windows gives no random numbers
+static bool clip_block_make(ClipBlock *b)
+{
+    u8 raw[16];
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(0, raw, sizeof raw, BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return false;
+    memset(b, 0, sizeof *b);
+    memcpy(b, CLIP_BLOCK_HEAD, sizeof CLIP_BLOCK_HEAD);
+    char id[33];
+    for (i32 i = 0; i < 16; i++) snprintf(id + i * 2, 3, "%02x", raw[i]);
+    ClipBlockHalf &h = b->half[0];
+    h.count = 1;
+    snprintf(h.text, sizeof h.text, "id = %s\nversion = %s\n", id, REKODR_VERSION);
+    h.sum = clip_block_sum(h);
+    return true;
+}
+
+// Appends a block to the finished MP4. When it can't be written the file is cut back to what it was: the clip is
+// kept without an ID.
+static void clip_block_append(const Path &mp4, u32 id)
+{
+    ClipBlock b;
+    HANDLE h = clip_block_make(&b) ? CreateFileW(mp4.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0,
+                                                 OPEN_EXISTING, 0, 0)
+                                   : INVALID_HANDLE_VALUE;
+    LARGE_INTEGER end = {};
+    bool ok = h != INVALID_HANDLE_VALUE && GetFileSizeEx(h, &end) && SetFilePointerEx(h, end, 0, FILE_BEGIN);
+    if (ok) {
+        DWORD wrote = 0;
+        ok = WriteFile(h, &b, sizeof b, &wrote, 0) && wrote == sizeof b && !(g_write_fail && g_write_fail(mp4));
+        if (!ok && SetFilePointerEx(h, end, 0, FILE_BEGIN)) SetEndOfFile(h);
+    }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (!ok) log_line("save %u: couldn't write the clip's ID: it's kept without one", id);
+}
+
 // The times of the markers in an MP4's XMP (xmp_markers_text's, in milliseconds) into ms, up to cap: the ones
 // Premiere shows as the clip's own. How many; 0 when it carries no XMP.
 static i32 xmp_marker_ms(const Path &mp4, i64 *ms, i32 cap)
@@ -2277,6 +2335,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     i64 result;
     if (code == 0 && chapter_count && w->cfg.dev_xmp_markers)
         xmp_append(part_path, path_join(work, L"markers.xmp"), req.id);
+    if (code == 0 && !copy) clip_block_append(part_path, req.id);
     // A copy to share can be made again, so it isn't waited for
     if (code == 0 && !copy && !save_to_drive(part_path, req.id)) {
         code = -3;
@@ -4291,6 +4350,8 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     }
     i64 result;
     if (code == 0 && chapter_count && w->cfg.dev_xmp_markers) xmp_append(part_path, xmp_file, req.id);
+    // A Keep is a clip of its own, a small one too (made as Share's file is, but not `quiet`, as Share's own are)
+    if (code == 0 && (req.kind == SAVE_KEEP || (share && !j.quiet))) clip_block_append(part_path, req.id);
     // What goes in the save folder (a Keep, small or not, and a render); a copy to share isn't waited for
     size_t folder = wcslen(w->cfg.save_dir.s);
     bool kept = folder && !_wcsnicmp(part_path.s, w->cfg.save_dir.s, folder) && part_path.s[folder] == L'\\';

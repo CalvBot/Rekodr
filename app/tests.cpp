@@ -3231,6 +3231,23 @@ TEST(test_save_hevc_tag)
     T(remove_tree(root));
 }
 
+// The ID in the clip block a file ends with, "" without one
+static void test_clip_id(const Path &file, char *id, i32 cap)
+{
+    static ClipBlock b;
+    id[0] = 0;
+    FILE *f = _wfopen(file.s, L"rb");
+    if (!f) return;
+    bool ok = !fseek(f, -(long)sizeof b, SEEK_END) && fread(&b, 1, sizeof b, f) == sizeof b;
+    fclose(f);
+    const ClipBlockHalf &h = b.half[0];
+    if (!ok || memcmp(&b, CLIP_BLOCK_HEAD, sizeof CLIP_BLOCK_HEAD)) return;
+    if (h.count != 1 || h.sum != clip_block_sum(h)) return;
+    if (!strncmp(h.text, "id = ", 5) && !strcmp(h.text + 37, "\nversion = " REKODR_VERSION "\n") &&
+        strspn(h.text + 5, "0123456789abcdef") == 32)
+        snprintf(id, cap, "%.32s", h.text + 5);
+}
+
 // A save over the recorder's 10 s Opus segments: the sound runs on across each join, sample for sample, and stays
 // where it was recorded to the end of the clip. An exact save starts and ends on its frames, the sound with it. A
 // Share's copy of the buffer is made from it too.
@@ -3331,6 +3348,11 @@ TEST(test_save_seams)
         }
         char out[1024];
         T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+        Path saved;
+        char id[40];
+        utf8_to_wide(out, saved.s, MAX_PATH);
+        test_clip_id(saved, id, sizeof id);
+        T(id[0]);
         T(w->smart_ends == (sv.smart ? 2 : 0));
         T(w->buf.audio_seg_count == 4);
         // The clip is the video segments the stretch reaches into, or for an exact save the stretch itself
@@ -3430,6 +3452,9 @@ TEST(test_save_seams)
         char out[1024];
         T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
         Path made = path_join(w->req.edit.out_dir, L"copy.mp4");
+        char id[40];
+        test_clip_id(made, id, sizeof id);
+        T(!id[0]); // a copy to share has no ID
         static MediaProbe p;
         char err[256];
         T(media_probe(made, &p, err, sizeof err) && p.stream_count == 2);
@@ -4262,6 +4287,7 @@ TEST(test_edit_run_muted)
         e.info = info[c.clip];
         wide_to_utf8(c.name, e.stem, sizeof e.stem);
         if (c.kind == SAVE_SHARE) e.aim_bytes = 400000, e.limit_bytes = 500000;
+        e.quiet = c.kind == SAVE_SHARE && c.edit != WHOLE; // Share's own; the whole ones as Keep small
         if (c.edit == TRIM || c.edit == ADVANCED_TRIM || c.edit == NOT_MUTED)
             e.edit.pieces[0] = {1, 3, 0, 0}, e.edit.piece_count = 1;
         if (c.edit == CUTS) e.edit.pieces[0] = {0, 1, 0, 0}, e.edit.pieces[1] = {2, 3, 0, 0}, e.edit.piece_count = 2;
@@ -4307,6 +4333,10 @@ TEST(test_edit_run_muted)
         T(ok);
         if (!ok) printf("  %ls: %.3f s with %d sound streams, %.3f to %.3f s\n", c.name, p.duration, n, lo, hi);
         failed[why] += !ok;
+        // Only what stays in Clips as a clip of its own has an ID: no share, link or edited clip's playable copy
+        char id[40];
+        test_clip_id(made, id, sizeof id);
+        T((id[0] != 0) == (c.kind == SAVE_KEEP || (c.kind == SAVE_SHARE && !e.quiet)));
         DeleteFileW(made.s);
     }
     for (i32 i = 0; i < REASONS; i++) printf("muted export: %s: %d of %d failed\n", reasons[i], failed[i], ran[i]);
@@ -17849,6 +17879,8 @@ TEST(test_lib_side_files)
     edit_write(f, e);
     v = "ace,funny";
     T(clipfile_set(f, "tags", &v, 1));
+    v = "00112233445566778899aabbccddeeff";
+    T(clipfile_set(f, "id", &v, 1));
     static ClipNotes c;
     clipfile_read(f, &c);
     T(c.there && c.match == 0x1234 && c.media_count == 1 && !strcmp(c.media, "0,1a | a.mp4"));
@@ -17857,8 +17889,11 @@ TEST(test_lib_side_files)
     static EditRecord got;
     edit_read(f, &got);
     T(got.piece_count == 1 && got.pieces[0].from == 1 && got.pieces[0].to == 5);
-    e = {}; // an edit reset to nothing leaves the notes
+    e = {}; // an edit reset to nothing leaves the notes, the clip's ID too
     edit_write(f, e);
+    text = read_file(f.s, 0);
+    T(text && strstr(text, "\nid = 00112233445566778899aabbccddeeff\n"));
+    free(text);
     clipfile_read(f, &c);
     edit_read(f, &got);
     T(c.there && c.folder_count == 2 && edit_is_default(got));
@@ -20805,6 +20840,39 @@ TEST(test_chapters)
     DeleteFileW(xf.s);
 }
 
+// A clip's block (ClipBlock): the last 4 KB of its file, with an ID of its own. No trace of one that can't be written
+TEST(test_clip_block)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path file = {};
+    swprintf(file.s, MAX_PATH, L"%srekodr-test-block-%u.mp4", temp, GetCurrentProcessId());
+    char ids[2][40];
+    i64 size = 0;
+    for (auto &id : ids) {
+        put_file(file, "12345678");
+        g_write_fail = [](const Path &) { return true; };
+        clip_block_append(file, 0);
+        g_write_fail = 0;
+        char *text = read_file(file.s, &size);
+        T(text && size == 8 && !memcmp(text, "12345678", 8));
+        free(text);
+        // Held by a program that lets nobody write: left as it is
+        HANDLE held = CreateFileW(file.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+        clip_block_append(file, 0);
+        LARGE_INTEGER now = {};
+        T(held != INVALID_HANDLE_VALUE && GetFileSizeEx(held, &now) && now.QuadPart == 8);
+        CloseHandle(held);
+        clip_block_append(file, 0);
+        text = read_file(file.s, &size);
+        T(text && size == 8 + 4096 && !memcmp(text, "12345678", 8));
+        free(text);
+        test_clip_id(file, id, sizeof id);
+    }
+    T(ids[0][0] && ids[1][0] && strcmp(ids[0], ids[1]));
+    DeleteFileW(file.s);
+}
+
 // Games the list doesn't know: their folder, the store id their launcher left, and what goes to the art service
 TEST(test_storeids)
 {
@@ -23602,8 +23670,9 @@ struct TestP2pRecv {
     i64     pos, taken; // where the next bytes go; bytes taken since the last credit
 };
 
-// Two files over the data channel, one of 3.5 blocks and an empty one: every byte arrives in place, every block's
-// SHA-256 matches, a block the receiver turns down is sent again from its start, and credit holds the sender back.
+// Two files over the data channel, a clip of 3.5 blocks and an empty one: every byte arrives in place, only
+// what is in the clip's own ClipBlock (here over the last two messages) as zeros, every block's SHA-256 matches, a
+// block the receiver turns down is sent again from its start, and credit holds the sender back.
 TEST(test_p2p_files)
 {
     i64 keep_block = g_p2p_block;
@@ -23614,16 +23683,19 @@ TEST(test_p2p_files)
     swprintf(root.s, MAX_PATH, L"%srekodr-test-p2p-%u", temp, GetCurrentProcessId());
     SHCreateDirectoryExW(0, root.s, 0);
     static P2pFile files[2];
-    files[0] = {path_join(root, L"one.mp4"), "one.mp4", (7ll << 20) / 2};
+    files[0] = {path_join(root, L"one.mp4"), "one.mp4", (7ll << 20) / 2 + 2000};
     files[1] = {path_join(root, L"two.csv"), "two.csv", 0};
     static u8 *want;
     want = (u8 *)malloc((size_t)files[0].size);
     u32 r = 12345;
     for (i64 i = 0; i < files[0].size; i++) want[i] = (u8)((r = r * 1103515245 + 12345) >> 16);
+    u8 *block = want + files[0].size - sizeof(ClipBlock);
+    T(clip_block_make((ClipBlock *)block));
     for (i32 i = 0; i < 2; i++) {
         FILE *f = _wfopen(files[i].path.s, L"wb");
         if (f) { fwrite(want, 1, (size_t)files[i].size, f); fclose(f); }
     }
+    memset(block + sizeof CLIP_BLOCK_HEAD, 0, sizeof(ClipBlock) - sizeof CLIP_BLOCK_HEAD);
     static TestP2p t;
     t = {};
     InitializeSRWLock(&t.lock);
