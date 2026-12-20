@@ -73,10 +73,21 @@ static bool list_line(char *line, ListLine *out)
     return true;
 }
 
-// Every whole line of list.csv in `dir` into `lines` (grown with buf_grow), sorted by segment number. How many.
-static i32 list_read(const Path &dir, ListLine *&lines, i32 &cap)
+// Whether the file `name` in `dir` is there but can't be read, as another program has it
+static bool dir_file_unread(const Path &dir, const wchar_t *name)
 {
-    char *text = read_file(path_join(dir, L"list.csv").s, 0);
+    DWORD err;
+    free(read_file(path_join(dir, name).s, 0, &err));
+    return err && err != ERROR_PATH_NOT_FOUND;
+}
+
+// Every whole line of list.csv in `dir` into `lines` (grown with buf_grow), sorted by segment number. How many.
+// `unread` is set when the list is there but can't be read, and left alone otherwise.
+static i32 list_read(const Path &dir, ListLine *&lines, i32 &cap, bool *unread = 0)
+{
+    DWORD err;
+    char *text = read_file(path_join(dir, L"list.csv").s, 0, &err);
+    if (unread && err && err != ERROR_PATH_NOT_FOUND) *unread = true;
     if (!text) return 0;
     i32 n = 0;
     for (char *line = text, *nl; (nl = strchr(line, '\n')) != 0; line = nl + 1) {

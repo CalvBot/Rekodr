@@ -383,7 +383,8 @@ static i64 sessions_file_layers_from(i64 oldest)
 
 // Sessions whose footage is in a folder that isn't the buffer (the buffer setting changed without it). Nothing trims
 // such a folder, so a session there is dropped only when none of its footage is left, on a drive that is there; on a
-// drive that isn't, it waits for the drive. At start a thread reads each folder's index (one can take seconds) and
+// drive that isn't, it waits for the drive. Nor is one dropped when a run's list can't be read: its footage isn't known
+// to be gone, and the next start looks again. At start a thread reads each folder's index (one can take seconds) and
 // says which sessions have no footage; the main thread drops them (sessions_away_take). The indexes are kept, for
 // Review and the Library's previews of those sessions (sessions_away_index).
 enum { SES_AWAY_DIRS = 8 };
@@ -417,7 +418,7 @@ static DWORD WINAPI sessions_away_main(void *)
             bool there = false;
             for (i32 k = 0; k < b->seg_count && !there; k++)
                 there = b->segs[k].start_us < it.to_us && b->segs[k].end_us > it.from_us;
-            it.gone = !there;
+            it.gone = !there && !b->unread;
         }
     }
     InterlockedExchange(&g_ses_away.done, 1);

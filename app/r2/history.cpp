@@ -60,11 +60,12 @@ static void r2_history_unhide(R2Share *s, const char *hidden)
     if (at && strlen(a) == strlen(b)) memcpy(at, b, strlen(b));
 }
 
-// `unread`, when given, gets the lines that couldn't be read, whole, from malloc; 0 when there are none.
-static i32 r2_history_read(const Path &file, R2Share *out, i32 max, char **unread = 0)
+// `unread`, when given, gets the lines that couldn't be read, whole, from malloc; 0 when there are none. `err` is
+// read_file's: why the file, which is there, can't be read.
+static i32 r2_history_read(const Path &file, R2Share *out, i32 max, char **unread = 0, DWORD *err = 0)
 {
     if (unread) *unread = 0;
-    char *text = read_file(file.s, 0);
+    char *text = read_file(file.s, 0, err);
     if (!text) return 0;
     char *rest = (char *)malloc(strlen(text) + 2); // each line, taken back once it's read
     size_t rest_n = 0;
@@ -249,29 +250,61 @@ static Path r2_deleting_file();
 static i32 r2_keys_list(const Path &file, char (*keys)[R2_KEY_MAX], i32 max);
 static i32 r2_find_locked(const char *key);
 static void r2_deleting_note(const char *key, bool add);
+static bool r2_room_locked();
+static void r2_save_locked();
+
+// The tries at a shares.tsv that can't be read: until one works it isn't written, the keys in links-deleting.txt stay,
+// and the links made meanwhile are in memory, to go into it then. Under the lock.
+static ReadTries g_r2_tries;
 
 static void r2_load_locked()
 {
-    if (g_r2.loaded) return;
+    if (g_r2.loaded || g_r2_tries.over) return;
+    i32 made_n = g_r2_tries.first_ms ? g_r2.count : 0; // since the first try
+    R2Share *made = made_n ? (R2Share *)malloc(made_n * sizeof *made) : 0;
+    if (made_n && !made) return;
+    if (made) memcpy(made, g_r2.shares, made_n * sizeof *made);
+    char *unread;
+    DWORD err;
+    i32 n = r2_history_read(r2_history_file(), g_r2.shares, R2_MAX_SHARES, &unread, &err);
+    if (err && err != ERROR_PATH_NOT_FOUND) {
+        if (!g_r2_tries.first_ms) {
+            g_r2.count = 0;
+            log_line("r2: shares.tsv can't be read (%lu): it's left as it is and tried again", err);
+        }
+        read_tries_failed(&g_r2_tries, "r2: shares.tsv");
+        free(made);
+        return;
+    }
+    g_r2_tries = {};
     g_r2.loaded = true;
     free(g_r2.unread);
-    g_r2.count = r2_history_read(r2_history_file(), g_r2.shares, R2_MAX_SHARES, &g_r2.unread);
+    g_r2.unread = unread;
+    g_r2.count = n;
     if (g_r2.unread) log_line("r2: shares.tsv has lines that can't be read: they stay in it as they are");
     r2_aside_merge_locked(r2_history_file(), path_join(g_app.paths.config_dir, R2_ASIDE));
     for (i32 k = 1; k <= R2_KEPT_MAX; k++)
         r2_aside_merge_locked(r2_history_file(), r2_kept_path(g_app.paths.local_dir, k));
     static char keys[R2_MAX_SHARES][R2_KEY_MAX];
-    i32 n = r2_keys_list(r2_deleting_file(), keys, R2_MAX_SHARES);
-    for (i32 k = 0; k < n; k++) {
+    i32 key_n = r2_keys_list(r2_deleting_file(), keys, R2_MAX_SHARES);
+    for (i32 k = 0; k < key_n; k++) {
         i32 i = r2_find_locked(keys[k]);
         if (i >= 0) g_r2.shares[i].deleting = true; // tried again at the next r2_tick
         else r2_deleting_note(keys[k], false); // its entry went as it was deleted
     }
+    for (i32 i = 0; i < made_n; i++) {
+        i32 at = r2_find_locked(made[i].key);
+        if (at < 0 && !r2_room_locked()) break;
+        g_r2.shares[at < 0 ? g_r2.count++ : at] = made[i];
+    }
+    free(made);
+    if (made_n) r2_save_locked();
 }
 
 static void r2_save_locked()
 {
     g_r2.gen++;
+    if (g_r2_tries.first_ms) return; // unread: written once it has been read (r2_load_locked)
     if (!r2_history_write(r2_history_file(), g_r2.shares, g_r2.count, g_r2.unread)) log_line("r2: couldn't write shares.tsv");
 }
 

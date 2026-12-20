@@ -35,6 +35,7 @@ struct Pruner {
     i32        list_count, list_cap;
     bool       freeing;      // the last pass deleted for free space (logged once per episode)
     u32       passes;
+    bool      unread;     // this pass couldn't read a run's anchor.txt or list.csv: the oldest footage isn't known
 };
 
 static Pruner g_prune;
@@ -109,7 +110,9 @@ static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video,
     d->ours = run_dir_is_ours(dir, video);
     if (!d->ours) return;
     i64 origin = dir_origin(dir, video);
-    g_prune.list_count = list_read(dir, g_prune.list, g_prune.list_cap);
+    bool unread = video && !origin && dir_file_unread(dir, L"anchor.txt");
+    g_prune.list_count = list_read(dir, g_prune.list, g_prune.list_cap, &unread);
+    if (unread && video && !cam) g_prune.unread = true;
     Path list = path_join(dir, L"list.csv");
     WIN32_FILE_ATTRIBUTE_DATA la;
     if (GetFileAttributesExW(list.s, GetFileExInfoStandard, &la)) d->idle_us = filetime_to_us(la.ftLastWriteTime);
@@ -280,6 +283,7 @@ static void prune_pass()
 
     g_prune.dir_count = 0;
     g_prune.file_count = 0;
+    g_prune.unread = false;
     scan_tree(path_join(s.buffer_dir, L"video"), true, current_run);
     scan_tree(path_join(s.buffer_dir, L"audio"), false, current_run);
     wchar_t cam_run[64];
@@ -356,7 +360,9 @@ static void prune_pass()
         RemoveDirectoryW(dir.s); // fails harmlessly if something's still in it
     }
 
-    // What's left, for the UI and the activity log
+    // What's left, for the UI and the activity log. Both drop what is older than the oldest footage, as do the layers
+    // and the sessions: with a run whose list can't be read that isn't known, and the next pass tells it.
+    if (g_prune.unread) return;
     i64 oldest = 0, bytes = 0;
     for (i32 i = 0; i < g_prune.file_count; i++) {
         const PruneFile &f = g_prune.files[i];

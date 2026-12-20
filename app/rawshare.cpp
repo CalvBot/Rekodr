@@ -115,6 +115,7 @@ struct RawShares {
     volatile LONG stop;
     bool          dirty;     // rawshares.bin is out of date (written by raw_tick)
     bool          loaded;
+    ReadTries     tries;     // at rawshares.bin: while first_ms is set it's unread, and not written
     SRWLOCK       view_lock;
     RawView       views[RAW_VIEWS_MAX];
     i32           view_count;
@@ -151,9 +152,10 @@ static void raw_pem_unflat(char *s)
         if (*s == '~') *s = '\n';
 }
 
-// Writes every link with a code, and the ended ones; the caller holds g_raw.lock
+// Writes every link with a code, and the ended ones, unless the file couldn't be read; the caller holds g_raw.lock
 static void raw_save_locked()
 {
+    if (g_raw.tries.first_ms) return;
     size_t cap = RAW_MAX * 8192 + RAW_ENDED_MAX * 1200 + 64, n = 0;
     char *text = (char *)calloc(1, cap);
     if (!text) return;
@@ -215,18 +217,23 @@ static void raw_save_locked()
 
 static void raw_end_locked(RawShare &r, RawEnd why);
 
-// Reads the links kept, as live shares whose lines open once the thread runs; the caller holds g_raw.lock
+// Reads the links kept, as live shares whose lines open once the thread runs, beside those made since a try before
+// that failed; the caller holds g_raw.lock
 static void raw_load_locked()
 {
-    Path p = raw_store_path();
-    FILE *f = _wfopen(p.s, L"rb");
-    if (!f) return;
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    BYTE *raw = len > 0 && len < (1 << 20) ? (BYTE *)malloc(len) : 0;
-    bool got = raw && fread(raw, 1, len, f) == (size_t)len;
-    fclose(f);
+    i64 len;
+    DWORD err;
+    BYTE *raw = (BYTE *)read_file(raw_store_path().s, &len, &err);
+    if (err && err != ERROR_PATH_NOT_FOUND) {
+        if (!g_raw.tries.first_ms)
+            log_line("raw: the kept links can't be read (%lu): they're left as they are and tried again", err);
+        read_tries_failed(&g_raw.tries, "raw: rawshares.bin");
+        return;
+    }
+    if (g_raw.tries.first_ms) g_raw.dirty = true; // what was made meanwhile goes into it
+    g_raw.tries = {};
+    if (!raw) return;
+    bool got = len > 0 && len < (1 << 20);
     DATA_BLOB in = {(DWORD)len, raw}, out = {};
     if (!got || !CryptUnprotectData(&in, 0, 0, 0, 0, CRYPTPROTECT_UI_FORBIDDEN, &out)) {
         free(raw);
@@ -727,6 +734,7 @@ static void raw_tick()
     InterlockedExchange(&g_raw.upload, g_app.config.raw_upload);
     InterlockedExchange(&g_raw.recording_game, g_app.recorder.recording && g_app.audio.game.s[0]);
     AcquireSRWLockExclusive(&g_raw.lock);
+    if (g_raw.tries.first_ms && !g_raw.tries.over) raw_load_locked();
     if (!g_app.config.raw_share)
         for (RawShare &r : g_raw.items)
             if (r.state != RAW_FREE && r.state != RAW_FAILED && !r.ending && !r.stopping && !r.closing)

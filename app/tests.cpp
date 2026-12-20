@@ -9858,6 +9858,109 @@ TEST(test_sessions_unread)
     g_ses_rec_since_us = keep_since, g_ses_wait_recorder = keep_wait;
 }
 
+// A run whose list.csv or anchor.txt another program holds: its footage isn't taken for gone. The pruner says no oldest
+// footage, which would drop the sessions and layers before the next run's, and leaves the logs whole; a session in
+// another folder stays. Once the file can be read all goes on as ever.
+TEST(test_run_list_held)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-runheld-%lu", temp, GetCurrentProcessId());
+    remove_tree(root);
+    const Path video = path_join(root, L"video"), old_run = path_join(video, L"run1"),
+               new_run = path_join(video, L"run2");
+    const i64 M = 60000000, now = now_us(), first = now - 50 * M;
+    char text[256];
+    for (const Path &run : {old_run, new_run}) {
+        SHCreateDirectoryExW(0, run.s, 0);
+        snprintf(text, sizeof text, "%lld", (long long)(_wcsicmp(run.s, old_run.s) ? now - 10 * M : first));
+        put_file(path_join(run, L"anchor.txt"), text);
+        put_file(path_join(run, L"list.csv"), "v_00000.mkv,0.000000,60.000000\n");
+        put_file(path_join(run, L"v_00000.mkv"), "x");
+    }
+    const Path log = path_join(root, L"activity.tsv");
+    snprintf(text, sizeof text, "%lld\ta\n%lld\tb\n%lld\tc\n", (long long)(first - 9 * M), (long long)(first + M),
+             (long long)(now - 5 * M));
+    put_file(log, text);
+    auto hold = [](const Path &p) {
+        HANDLE h = CreateFileW(p.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+        T(h != INVALID_HANDLE_VALUE);
+        return h;
+    };
+    static RecSettings keep;
+    AcquireSRWLockExclusive(&g_rec.lock);
+    keep = g_rec.settings;
+    g_rec.settings.buffer_dir = root;
+    g_rec.settings.buffer_by_size = false;
+    g_rec.settings.buffer_hours = 24;
+    g_rec.settings.min_free_gb = 0;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    const u32 keep_passes = g_prune.passes;
+    // The oldest footage a pass says, -1 when it says none
+    auto pass = [] {
+        Event e;
+        while (event_take(&e)) {}
+        prune_pass();
+        i64 oldest = -1;
+        while (event_take(&e))
+            if (e.kind == EV_RECORDER && e.a == REC_BUFFER) oldest = e.b;
+        return oldest;
+    };
+    static BufferIdx b;
+    for (const wchar_t *name : {L"list.csv", L"anchor.txt"}) {
+        g_prune.passes = 0;
+        HANDLE held = hold(path_join(old_run, name));
+        T(pass() == -1 && !g_prune.passes);
+        T(buffer_read(root, &b) && b.unread && b.seg_count == 1);
+        buffer_idx_free(&b);
+        b = {};
+        CloseHandle(held);
+        char *whole = read_file(log.s, 0);
+        T(whole && !strcmp(whole, text));
+        free(whole);
+        T(path_exists(path_join(old_run, L"v_00000.mkv").s));
+    }
+    g_prune.passes = 1; // the logs aren't cut at this one
+    T(pass() == first);
+    T(buffer_read(root, &b) && !b.unread && b.seg_count == 2);
+    buffer_idx_free(&b);
+    b = {};
+
+    // A session in that folder while the buffer is another, at two starts
+    Sessions &ss = g_app.sessions;
+    Path keep_dir = g_app.config.buffer_dir;
+    g_app.config.buffer_dir = path_join(root, L"other");
+    memset(&ss, 0, sizeof ss);
+    ss.loaded = true;
+    Session *s = session_new("game.exe", "Game", first, first + M / 2);
+    const u32 id = s ? s->id : 0;
+    if (s) s->state = SES_NOT_SAVED, s->buffer = root;
+    auto look = [] {
+        sessions_away_start();
+        if (g_ses_away.thread) WaitForSingleObject(g_ses_away.thread, 10000);
+        sessions_away_take();
+        sessions_away_reset();
+    };
+    HANDLE held = hold(path_join(old_run, L"list.csv"));
+    look();
+    CloseHandle(held);
+    T(id && session_find(id));
+    look();
+    T(session_find(id));
+    DeleteFileW(path_join(old_run, L"v_00000.mkv").s);
+    look();
+    T(!session_find(id)); // gone for certain
+
+    memset(&ss, 0, sizeof ss);
+    g_app.config.buffer_dir = keep_dir;
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.settings = keep;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    g_prune.passes = keep_passes, g_prune.unread = false;
+    remove_tree(root);
+}
+
 // Each session keeps the buffer folder its footage is in. Only those in the recorder's folder expire with it; one
 // in another folder goes only when its footage there is gone, and waits while that folder's drive isn't there. A
 // buffer move takes along only the sessions in the folder it moved.
@@ -22271,6 +22374,56 @@ TEST(test_layers)
     w->cfg.save_dir = keep_save, g_app.config.save_dir = keep_lib;
 }
 
+// A layer's file another program holds as the store is first read: the layer goes on in memory, and nothing this run
+// writes over the samples in the file. The other layers are written as ever, and the next start has them all.
+TEST(test_layers_file_held)
+{
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-layerheld-%u", tmp, GetCurrentProcessId());
+    remove_tree(dir);
+    auto fresh_store = [&]() {
+        for (i32 k = 0; k < g_layers.set.count; k++) layer_free_samples(&g_layers.set.layers[k]);
+        g_layers = {};
+        g_layers.dir = dir;
+    };
+    fresh_store();
+    const i64 T0 = 1000000000000ll, S = 1000000;
+    i32 heart = layer_register("test heart", LAYER_VALUE, 0, 0, 0, 0),
+        bpm = layer_register("test bpm", LAYER_VALUE, 0, 0, 0, 0);
+    T(layer_value(heart, T0, 70) && layer_value(heart, T0 + S, 71) && layer_value(bpm, T0, 1));
+    const Path file = layer_file(dir, "test heart");
+    char *was = read_file(file.s, 0);
+    fresh_store();
+    HANDLE held = CreateFileW(file.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    T(was && held != INVALID_HANDLE_VALUE);
+    heart = layer_register("test heart", LAYER_VALUE, "Heart", 0, 0, 0);
+    bpm = layer_register("test bpm", LAYER_VALUE, 0, 0, 0, 0);
+    CloseHandle(held);
+    T(heart >= 0 && bpm >= 0 && g_layers.unread_count == 1);
+    T(layer_value(heart, T0 + 2 * S, 72) && layer_value(heart, T0 + 3 * S, 73));
+    T(layer_value(heart, T0 + 3600 * S, 74) && layer_value(bpm, T0 + 2 * S, 2));
+    T(g_layers.set.layers[heart].count == 3);
+    layers_prune(T0 + 3000 * S); // which writes a layer whole
+    T(g_layers.set.layers[heart].count == 2);
+    char *now = read_file(file.s, 0);
+    T(was && now && !strcmp(was, now));
+    free(was), free(now);
+    fresh_store();
+    heart = layer_register("test heart", LAYER_VALUE, 0, 0, 0, 0);
+    bpm = layer_register("test bpm", LAYER_VALUE, 0, 0, 0, 0);
+    T(!g_layers.unread_count && g_layers.set.layers[heart].count == 2 && g_layers.set.layers[heart].s[0].t_us == T0);
+    T(g_layers.set.layers[bpm].count == 1 && g_layers.set.layers[bpm].s[0].t_us == T0 + 2 * S); // it was pruned
+    T(layer_value(heart, T0 + 4 * S, 75)); // and it's written again
+    fresh_store();
+    heart = layer_register("test heart", LAYER_VALUE, 0, 0, 0, 0);
+    T(g_layers.set.layers[heart].count == 3);
+    fresh_store();
+    g_layers = {};
+    remove_tree(dir);
+}
+
 // A held line (the program in front) never runs across a time Rekodr wasn't watching: it ends where Rekodr was last
 // seen, when held lines are closed (sleep, session end, quitting), and on the next start if Rekodr stopped unseen.
 TEST(test_layers_held)
@@ -24255,6 +24408,101 @@ TEST(test_raw_store)
     RemoveDirectoryW(dir.s);
 }
 
+// rawshares.bin held by another program as the links are taken up: it isn't written over or deleted, by a new link, the
+// tick or a quit, and once it can be read its links are there beside the one made meanwhile. Past the last try it stays
+// as it is until Rekodr is started again.
+TEST(test_raw_store_held)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path keep_local = g_app.paths.local_dir, dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-raw-held-%u", temp, GetCurrentProcessId());
+    remove_tree(dir);
+    SHCreateDirectoryExW(0, dir.s, 0);
+    g_app.paths.local_dir = dir;
+    static RawShares keep;
+    keep = g_raw;
+    bool keep_on = g_app.config.raw_share;
+    g_app.config.raw_share = true;
+    auto fresh = [] {
+        g_raw = {};
+        InitializeSRWLock(&g_raw.lock);
+        InitializeSRWLock(&g_raw.view_lock);
+        g_raw.thread = (HANDLE)1; // as if running: nothing reaches for the signaller
+        g_raw.checked_ms = GetTickCount64(); // the footage isn't looked for: there is none
+    };
+    auto link = [&](RawShare &r, u32 id, const char *name, const char *code) {
+        r.id = id;
+        r.state = RAW_LIVE;
+        str_set(r.name, name);
+        r.file_count = 1;
+        r.files[0].size = 5;
+        str_set(r.files[0].name, name);
+        r.files[0].path = path_join(dir, L"Game.mp4");
+        T(p2p_link_make(&r.share.link, false, 7));
+        str_set(r.share.link.code, code);
+        r.share.link.expires = _time64(0) + 7 * 86400;
+    };
+    auto links = [] {
+        i32 n = 0;
+        for (const RawShare &r : g_raw.items) n += r.state != RAW_FREE;
+        return n;
+    };
+    fresh();
+    link(g_raw.items[0], 1, "Old.mp4", "AbCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+    raw_save_locked();
+    i64 was_n = 0;
+    char *was = read_file(raw_store_path().s, &was_n);
+    auto same = [&] {
+        i64 n = 0;
+        char *now = read_file(raw_store_path().s, &n);
+        bool is = was && now && n == was_n && !memcmp(was, now, (size_t)n);
+        free(now);
+        return is;
+    };
+    const u32 keep_tries = READ_TRIES_MS;
+    g_read_fail = read_fail_one;
+    t_fail_path = raw_store_path(), t_fail_entry = 0;
+    for (i32 over = 0; over < 2; over++) {
+        fresh();
+        t_fail_times = -1;
+        raw_load_locked();
+        raw_save_locked(); // no link there: the file isn't deleted
+        link(g_raw.items[0], 1, "New.mp4", "ZZCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+        g_raw.next_id = 1;
+        g_raw.dirty = true;
+        READ_TRIES_MS = over ? 0 : keep_tries;
+        raw_tick();
+        READ_TRIES_MS = keep_tries;
+        T(g_raw.tries.first_ms && g_raw.tries.over == (over == 1) && links() == 1);
+        t_fail_times = 0;
+        T(same());
+        if (over) {
+            raw_tick();
+            T(links() == 1 && same());
+            continue;
+        }
+        raw_tick();
+        T(!g_raw.tries.first_ms && links() == 2 && !same());
+        T(!strcmp(g_raw.items[0].name, "New.mp4") && !strcmp(g_raw.items[1].name, "Old.mp4"));
+        fresh();
+        raw_load_locked();
+        T(links() == 2);
+        // As it was, for the second round
+        g_raw.items[0] = {}, g_raw.items[1] = {};
+        link(g_raw.items[0], 1, "Old.mp4", "AbCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+        raw_save_locked();
+        free(was);
+        was = read_file(raw_store_path().s, &was_n);
+    }
+    g_read_fail = 0;
+    free(was);
+    g_raw = keep;
+    g_app.config.raw_share = keep_on;
+    g_app.paths.local_dir = keep_local;
+    remove_tree(dir);
+}
+
 // Share raw file turned off: every link stops as Stop sharing does, one whose session is still saving too, and a start
 // with the switch off takes the stopped ones up again, until the signaller has heard it
 TEST(test_raw_switch_off)
@@ -25207,6 +25455,73 @@ TEST(test_update_notes_kept)
     g_app.paths = keep_paths, g_app.config.save_dir = keep_save;
     g_update_kept_n = 0;
     install_delete_now(dir.s);
+}
+
+// shares.tsv held by another program: it isn't written over by a link made meanwhile, and the links asked to be deleted
+// stay listed. Once it can be read it has both, and past the last try it stays as it is until Rekodr is started again.
+TEST(test_links_file_held)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static Paths keep_paths;
+    keep_paths = g_app.paths;
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-tests-linksheld-%lu", temp, GetCurrentProcessId());
+    remove_tree(dir);
+    SHCreateDirectoryExW(0, dir.s, 0);
+    g_app.paths.config_dir = g_app.paths.local_dir = dir;
+    static R2Share keep_shares[R2_MAX_SHARES], w[R2_MAX_SHARES];
+    memcpy(keep_shares, g_r2.shares, sizeof keep_shares);
+    const i32 keep_count = g_r2.count;
+    const bool keep_loaded = g_r2.loaded;
+    char *keep_unread = g_r2.unread;
+    g_r2.unread = 0;
+    auto row = [](R2Share &s, char letter, i64 at) {
+        s = {};
+        snprintf(s.key, sizeof s.key, "rekodr/%c/clip.mp4", letter);
+        s.uploaded_us = at;
+    };
+    const Path list = r2_history_file();
+    row(w[0], 'a', 1), row(w[1], 'b', 2);
+    T(r2_history_write(list, w, 2));
+    r2_deleting_note(w[1].key, true);
+    char *was = read_file(list.s, 0);
+    auto same = [&] {
+        char *now = read_file(list.s, 0);
+        bool is = was && now && !strcmp(was, now);
+        free(now);
+        return is;
+    };
+    const u32 keep_tries = READ_TRIES_MS;
+    g_read_fail = read_fail_one;
+    t_fail_path = list, t_fail_entry = 0;
+    static char keys[4][R2_KEY_MAX];
+    for (i32 over = 1; over >= 0; over--) {
+        g_r2.loaded = false, g_r2.count = 0, g_r2_tries = {};
+        READ_TRIES_MS = over ? 0 : keep_tries;
+        t_fail_times = -1;
+        r2_load_locked();
+        T(!g_r2.loaded && !g_r2.count);
+        row(g_r2.shares[g_r2.count++], 'c', 3);
+        r2_save_locked();
+        r2_load_locked();
+        READ_TRIES_MS = keep_tries;
+        t_fail_times = 0;
+        T(!g_r2.loaded && g_r2.count == 1 && g_r2_tries.over == (over == 1) && same());
+        T(r2_keys_list(r2_deleting_file(), keys, 4) == 1 && !strcmp(keys[0], w[1].key));
+        r2_load_locked();
+        if (over) T(!g_r2.loaded && g_r2.count == 1 && same());
+    }
+    T(g_r2.loaded && g_r2.count == 3 && g_r2.shares[1].deleting && !strcmp(g_r2.shares[2].key, "rekodr/c/clip.mp4"));
+    T(r2_history_read(list, w, 8) == 3 && !strcmp(w[2].key, "rekodr/c/clip.mp4"));
+    g_read_fail = 0;
+    free(was);
+    free(g_r2.unread);
+    g_r2.unread = keep_unread;
+    memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
+    g_r2.count = keep_count, g_r2.loaded = keep_loaded, g_r2_tries = {};
+    g_app.paths = keep_paths;
+    remove_tree(dir);
 }
 
 // Links made in a version that then goes back are listed again after the next update; one the version before had, and

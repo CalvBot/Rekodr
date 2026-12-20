@@ -172,7 +172,7 @@ static void read_run(const Path &video_dir, BufferIdx *b, i32 i, BufferScratch *
     Path run_dir = sub_dir(video_dir, r->name);
     list_stamp(run_dir, &r->list_written_us, &r->list_bytes);
     list_media(run_dir, L"v_*.mkv", s); // the masters, not p_ files
-    s->line_count = list_read(run_dir, s->lines, s->line_cap);
+    s->line_count = list_read(run_dir, s->lines, s->line_cap, &b->unread);
     if (r->list_written_us > b->video_written_us) b->video_written_us = r->list_written_us;
     r->first_seg = b->seg_count;
     for (i32 l = 0; l < s->line_count; l++) {
@@ -220,7 +220,10 @@ static void read_video(const Path &video_dir, BufferIdx *b, BufferScratch *s)
         utf8_to_wide(s->dirs[d].name, wname, COUNT(wname));
         i32 fps;
         i64 anchor = run_anchor(path_join(video_dir, wname), &fps);
-        if (!anchor) continue;
+        if (!anchor) {
+            if (dir_file_unread(path_join(video_dir, wname), L"anchor.txt")) b->unread = true;
+            continue;
+        }
         VideoRun *r = &b->runs[b->run_count++];
         *r = {};
         str_set(r->name, s->dirs[d].name);
@@ -432,6 +435,7 @@ static void idx_clear(BufferIdx *b)
 {
     b->run_count = b->seg_count = b->stream_count = b->audio_seg_count = b->activity_count = 0;
     b->oldest_us = b->newest_us = b->video_written_us = 0;
+    b->unread = false;
 }
 
 // Fills `b` from the buffer folder. With `prev`, an index of the same folder read before, only what changed since is

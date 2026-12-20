@@ -36,6 +36,10 @@ struct LayerStore {
     Path        dir;  // <local>\layers unless set before first use
     LayerSet    set;
     LayerWrite *first, *last; // the writes not yet on disk, oldest first; under lock
+    // The files that were there but couldn't be read as the store was first read (their names): the samples in them
+    // aren't in the set, so this run writes nothing to them. Under io.
+    wchar_t     unread[LAYER_MAX][24];
+    i32         unread_count;
 };
 static LayerStore g_layers;
 
@@ -273,6 +277,13 @@ static void layer_write_file(const LayerWrite &w)
 // wrote once a second (layers_pickup); what it would write is dropped, and a held line is left as the files have it.
 static bool g_layers_read_only;
 
+static bool layer_file_unread(const LayerStore &ls, const Path &file)
+{
+    for (i32 i = 0; i < ls.unread_count; i++)
+        if (!wcscmp(ls.unread[i], wcsrchr(file.s, L'\\') + 1)) return true;
+    return false;
+}
+
 // Writes the queue to disk, oldest first, with the lock let go. Call it after letting go of the lock: when it
 // returns, what this thread queued is on disk, written by it or by the thread that was writing when it came.
 static void layers_flush(LayerStore *ls)
@@ -284,7 +295,7 @@ static void layers_flush(LayerStore *ls)
         if (w && !(ls->first = w->next)) ls->last = 0;
         ReleaseSRWLockExclusive(&ls->lock);
         if (!w) break;
-        if (!g_layers_read_only) layer_write_file(*w);
+        if (!g_layers_read_only && !layer_file_unread(*ls, w->file)) layer_write_file(*w);
         free(w->text);
         free(w);
     }
@@ -301,12 +312,13 @@ static i32 layer_fields(char *s, char **f, i32 max)
     return n;
 }
 
-// Reads a layer's file into a new layer of `set`. `read_to` gets the bytes read in whole lines.
-static void layer_load_file(const Path &dir, LayerSet *set, const Path &file, i64 *read_to = 0)
+// Reads a layer's file into a new layer of `set`. `read_to` gets the bytes read in whole lines. False when it couldn't
+// be read to its end.
+static bool layer_load_file(const Path &dir, LayerSet *set, const Path &file, i64 *read_to = 0)
 {
     if (read_to) *read_to = 0;
     FILE *f = _wfopen(file.s, L"rb");
-    if (!f) return;
+    if (!f) return false;
     char line[LAYER_TEXT_MAX + 256];
     Layer *l = 0;
     auto whole = [&] {
@@ -343,7 +355,9 @@ static void layer_load_file(const Path &dir, LayerSet *set, const Path &file, i6
         s.text = fld[4];
         if (s.t_us > 0) layer_insert(l, layer_sample_clean(l->kind, s));
     }
+    bool ok = !ferror(f);
     fclose(f);
+    return ok;
 }
 
 // Ends each layer's held Text or Spans line at `at` (its own start if that is later) and rewrites the layers that
@@ -569,7 +583,12 @@ static void layers_load(LayerStore *ls)
             do {
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
                 if (g_layers_read_only) layer_seen_reload(0, set, dir, fd.cFileName);
-                else layer_load_file(dir, set, path_join(dir, fd.cFileName));
+                else if (!layer_load_file(dir, set, path_join(dir, fd.cFileName)) && ls->unread_count < LAYER_MAX &&
+                         wcslen(fd.cFileName) < COUNT(ls->unread[0])) {
+                    wcscpy_s(ls->unread[ls->unread_count++], fd.cFileName);
+                    log_line("layers: %ls can't be read: nothing is written to it until Rekodr is restarted",
+                             fd.cFileName);
+                }
             } while (FindNextFileW(h, &fd));
             FindClose(h);
             seen = layers_seen_read(dir);

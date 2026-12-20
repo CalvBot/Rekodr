@@ -656,6 +656,7 @@ struct BufferIdx {
     i32             activity_count;
     i64             oldest_us, newest_us; // video footage span; with no video the sound's (0 if none)
     i64             video_written_us;     // last write of the newest run's list.csv: recent = recording now
+    bool            unread;               // a run read anew has an anchor.txt or a list.csv that can't be read
 };
 
 // save.cpp: turning ranges of the buffer into files (clips, sessions, the editor's Keep and Share, links and renders),
