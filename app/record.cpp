@@ -588,6 +588,14 @@ static void rec_step_down(RecSettings *s, LONG step, u8 works)
     }
 }
 
+// Whether the capture can record a window: Desktop Duplication, set in Options or stepped down to, only takes the
+// monitor.
+static bool rec_takes_window(const Config &c)
+{
+    return capture_parse(c.capture.s) != CAPTURE_DXGI &&
+           InterlockedCompareExchange(&g_rr.step, 0, 0) < SUP_STEP_DXGI;
+}
+
 // The recorder follows the game in front itself, from its start: audio.cpp's watcher runs here and tells which
 // game is played and which window to capture. From them and config.ini come the recording settings
 // (rec_settings_from, stepped down as main says: rec_step_down) and the pause: the player's own, as main last said,

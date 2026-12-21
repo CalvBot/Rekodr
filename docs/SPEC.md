@@ -211,9 +211,10 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
 - **What is recorded:** Games and desktop (default), or Games only: only while a recognised or player-marked game is
   in front or its window is recorded; otherwise there is no video, audio or mic, and the status says *Waiting for
   a game*. The video is the monitor picked in Options, also when the game is on another, or with Capture game
-  windows on the game's window. While recording is off, by the player or waiting in Games only, nothing about what
-  runs or is in front is kept, sent or logged (`app/keep.cpp`). When it comes on again, everything starts fresh, but
-  for a session that was open and less than the session gap off.
+  windows on the game's window (never with Desktop Duplication, which only takes the monitor). While recording is off,
+  by the player or waiting in Games only, nothing about what runs or is in front is kept, sent or logged
+  (`app/keep.cpp`). When it comes on again, everything starts fresh, but for a session that was open and less than the
+  session gap off.
 - **Video:** Windows Graphics Capture (FFmpeg's `gfxcapture`), or Desktop Duplication (`ddagrab`) when that
   fails -> the GPU's encoder, no B-frames, a keyframe every 2 s -> 2 s `.mkv` segments in `buffer\video\<run>\`, with
   clusters of up to 1 s written out as they're made. All of it runs through FFmpeg's libraries on a thread of the

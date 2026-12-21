@@ -13798,6 +13798,54 @@ TEST(test_keep_off)
     g_app.config.buffer_dir = buffer_before;
 }
 
+// Games only, with the player in another program and the game's window still open: recording goes on while that window
+// is what's recorded, and waits when the capture only takes the monitor (Desktop Duplication, set or stepped down to)
+TEST(test_games_only_window)
+{
+    wchar_t temp[MAX_PATH], had[64] = {};
+    GetTempPathW(MAX_PATH, temp);
+    bool set = GetEnvironmentVariableW(L"REKODR_TEST_FRONT", had, COUNT(had)) != 0;
+    SetEnvironmentVariableW(L"REKODR_TEST_FRONT", L"rekodr-test-nobody.exe"); // no game in front, whatever has the focus
+    static AudioWatch keep;
+    memcpy((void *)&keep, (const void *)&g_aw, sizeof keep);
+    KeepState keep_before = g_keep;
+    LONG keep_step = g_rr.step;
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-tests-window-%lu", temp, GetCurrentProcessId());
+    HWND window = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, 0, 0, 0);
+    T(window != 0);
+    Config &cfg = g_aw.config;
+    memset((void *)&cfg, 0, sizeof cfg);
+    cfg.record_mode = RECORD_GAMES;
+    cfg.window_capture = true;
+    cfg.buffer_dir = dir;
+    AppInfo *a = config_app(&cfg, "rekodr-test-game.exe");
+    a->category = CAT_GAME;
+    str_set(a->path, "C:\\games\\rekodr-test-game.exe");
+    g_aw.procs.count = 0;
+    const struct { const char *capture; LONG step; bool waits; } runs[] = {
+        {"auto", 0, false}, {"wgc", 0, false},           {"dxgi", 0, true},
+        {"auto", SUP_STEP_DXGI, true}, {"wgc", SUP_STEP_CPU, true}, {"auto", 0, false}};
+    for (const auto &r : runs) {
+        str_set(cfg.capture.s, r.capture);
+        g_rr.step = r.step;
+        g_keep = {};
+        g_aw.window = window; // the game was in front before, and its window is still there
+        g_aw.window_exe = a->exe;
+        str_set(g_aw.window_path, a->path);
+        audio_tick_activity();
+        T(keep_waiting() == r.waits && (g_aw.window == 0) == r.waits);
+        if (keep_waiting() != r.waits) printf("  capture %s, step %ld\n", r.capture, r.step);
+    }
+    for (Event e; event_take(&e);) {}
+    DestroyWindow(window);
+    remove_tree(dir);
+    g_rr.step = keep_step;
+    g_keep = keep_before;
+    memcpy((void *)&g_aw, (const void *)&keep, sizeof keep);
+    SetEnvironmentVariableW(L"REKODR_TEST_FRONT", set ? had : 0);
+}
+
 // A mic that fails the same way on every retry is logged once; another failure, or one after it worked, is logged
 TEST(test_audio_fail_once)
 {

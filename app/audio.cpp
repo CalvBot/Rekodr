@@ -1379,9 +1379,13 @@ static void audio_tick_streams()
     }
 }
 
-// Whether a game's window is recorded instead of the monitor: its own setting, else Config.window_capture.
+static bool rec_takes_window(const Config &c); // record.cpp
+
+// Whether a game's window is recorded instead of the monitor: its own setting, else Config.window_capture, and only
+// with a capture that can record a window.
 static bool window_capture_for(const Config &cfg, const char *exe, const char *path)
 {
+    if (!rec_takes_window(cfg)) return false;
     if (audio_category_at(cfg, exe, path) != CAT_GAME) return false;
     for (i32 i = 0; i < cfg.app_count; i++)
         if (!strcmp(cfg.apps[i].exe.s, exe) && cfg.apps[i].rec.window) return cfg.apps[i].rec.window > 0;
@@ -1445,7 +1449,7 @@ static void audio_tick_activity()
             g_aw.window_exe = front->exe;
             str_set(g_aw.window_path, front_path);
         } else if (want && (!IsWindow(want) || IsIconic(want) || !window_capture_for(cfg, g_aw.window_exe.s, g_aw.window_path))) {
-            want = 0; // gone, minimised, or its setting was turned off: the monitor again
+            want = 0; // gone, minimised, or not recorded any more (window_capture_for): the monitor again
         }
         if (want != g_aw.window) {
             g_aw.window = want;
