@@ -1787,6 +1787,11 @@ TEST(test_r2_retitle)
     i32 keep_count = g_r2.count;
     R2Job keep_job = g_r2.jobs[0];
     R2Work keep_work = g_r2.work[0];
+    Path keep_dir = g_app.paths.config_dir; // the new name is saved to shares.tsv there
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-retitle-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
     g_r2.count = 2;
     g_r2.shares[0] = {};
     g_r2.shares[1] = {};
@@ -1805,6 +1810,8 @@ TEST(test_r2_retitle)
     g_r2.count = keep_count;
     g_r2.jobs[0] = keep_job;
     g_r2.work[0] = keep_work;
+    remove_tree(g_app.paths.config_dir);
+    g_app.paths.config_dir = keep_dir;
 
     u32 keep_accent = g_app.config.accent;
     char a[65], b[65], c[65];

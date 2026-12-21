@@ -863,12 +863,23 @@ TEST(test_r2)
         // A cleanup while the space isn't known lists nothing, removes nothing and waits for the usage
         {
             i32 keep_count = g_r2.count;
+            bool keep_loaded = g_r2.loaded;
+            static R2Share keep_share;
+            keep_share = g_r2.shares[0];
+            g_r2.loaded = true; // the one link here, never what a shares.tsv holds
+            g_r2.count = 1;
+            g_r2.shares[0] = {};
+            g_r2.shares[0].bytes = R2_GB;
+            g_r2.shares[0].uploaded_us = now_us();
             g_r2.cleanup_waiting = false;
             R2Task ct = {};
             ct.kind = R2_T_CLEANUP;
             r2_run_cleanup(ct);
-            T(g_r2.cleanup_waiting && g_r2.count == keep_count);
+            T(g_r2.cleanup_waiting && g_r2.count == 1 && !g_r2.shares[0].removed);
             g_r2.cleanup_waiting = false;
+            g_r2.shares[0] = keep_share;
+            g_r2.count = keep_count;
+            g_r2.loaded = keep_loaded;
         }
         g_r2.fetched = keep_f;
         g_r2.usage_us = keep_us;
