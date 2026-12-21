@@ -18,7 +18,7 @@ AMD graphics cards record H.264 on the GPU, and AV1 is offered only where the gr
 Very wide screens record on the graphics card
 Clips can be kept at 1080p, 720p or 480p
 Change the buffer folder while recording: the footage moves too, unless the new folder already has its own. Old buffer folders can be used again or deleted
-The buffer moves to your save folder and gets a new default size, unless you set them yourself. If it holds more than that, its oldest footage goes, with sessions you haven't saved
+Unless you picked its folder yourself, the buffer moves to your save folder, with a new size unless you set one. The oldest footage that doesn't fit goes, with sessions you haven't saved
 Clip pages on your own free Cloudflare account: your own link name, links as long as you like
 Uploads go through your own clip pages, each PC with its own key, and several PCs can share one account
 Editing a clip you shared on your clip pages updates its link, and the link stays the same
