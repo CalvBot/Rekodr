@@ -1482,7 +1482,8 @@ static void config_set_rest(Config *c, const char *key, char *value)
             *h = {};
             str_set(h->keys.s, f[0]);
             str_set(h->action.s, f[1]);
-            if (f[2]) str_set(h->game.s, f[2]);
+            size_t n = f[2] ? strlen(f[2]) : 0; // a game is an exe's name; anything else is all games, so a hotkey
+            if (n > 4 && !_stricmp(f[2] + n - 4, ".exe")) str_set(h->game.s, f[2]); // is never for no game
         }
     } else if (!strcmp(key, "app")) {
         // app = overwatch.exe | Overwatch | game | ask | bitrate | fps | rate control | quality | preset | height |

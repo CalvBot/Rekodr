@@ -15492,6 +15492,21 @@ TEST(test_hotkey_commands)
     g_app.sessions = ss_before;
 }
 
+// A hotkey line's game is an exe's name; any other text there reads as all games, so the hotkey still works
+TEST(test_hotkey_game_field)
+{
+    const char *lines[][2] = {{"Alt+F7 | save 30s | Game.EXE", "Game.EXE"}, {"Alt+F7 | save 30s | save 3m", ""},
+                              {"Alt+F7 | save 30s |  | game.exe", ""}, {"Alt+F7 | save 30s", ""},
+                              {"Alt+F7 | save 30s | .exe", ""}};
+    for (auto &l : lines) {
+        Config c = {};
+        char v[128];
+        str_set(v, l[0]);
+        config_set(&c, "hotkey", v);
+        T(c.hotkey_count == 1 && !strcmp(c.hotkeys[0].action.s, "save 30s") && !strcmp(c.hotkeys[0].game.s, l[1]));
+    }
+}
+
 TEST(test_hotkey_choices)
 {
     // Each action and choice Options lists writes a command main knows, and that command picks the same again. Each
