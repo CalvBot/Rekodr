@@ -11,7 +11,9 @@ The setup updates an installed Rekodr where it is
 Volume for each sound, and one for all sounds
 Updates can install by themselves while you're away (off unless you turn it on)
 Rekodr opens its window when you start it yourself
-The webcam in a saved clip is in time with the game from its first frame
+The webcam in a saved clip is in time with the game from its first frame, also when the clip starts partway into the recording
+A mic on Clean and Steady no longer takes a quiet speaker out as noise
+Share fails at once and says why when your bucket refuses the upload, and a short blip gets one more try
 
 # 0.4.1
 Hotkeys for markers; recording and opening each one hotkey with a choice
