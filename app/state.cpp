@@ -1,5 +1,6 @@
 // The main window's place between starts, in state.txt in the local folder: its place and size, whether it was
-// maximised, and the monitor it was on ("window = x y w h max \\.\DISPLAY2"). It opens there again when that monitor
+// maximised, and the monitor it was on ("window = x y w h max \\.\DISPLAY2"); and the screen it showed last
+// ("screen = timeline"), for the hotkey that opens Rekodr where it was left. It opens there again when that monitor
 // is still there and the window's middle is on it; else in the default place on the main monitor. A test copy works
 // out the place and logs it, but keeps a place of its own (ui_init).
 // Read at start (state_load). Written through a .tmp when it changed, at most once a minute, and at quit (state_save).
@@ -9,26 +10,32 @@ struct StateWindow { i32 x, y, w, h; bool max; char monitor[32]; };
 static struct {
     Path        file;
     StateWindow win;      // the window as last seen; w 0 = none
+    i32         screen;   // the Screen it showed last; -1 = none
     bool        open_max; // the first show maximises the window
     u64         written;  // GetTickCount64 of the last write
     char        last[256];
 } g_state;
 
-static void state_text(const StateWindow &w, char *out, i32 cap)
+static void state_text(const StateWindow &w, i32 screen, char *out, i32 cap)
 {
     i32 n = snprintf(out, cap, "# Rekodr keeps this between starts (state.cpp)\n");
     if (w.w > 0 && w.h > 0 && w.monitor[0] && n < cap)
-        snprintf(out + n, cap - n, "window = %d %d %d %d %d %s\n", w.x, w.y, w.w, w.h, w.max, w.monitor);
+        n += snprintf(out + n, cap - n, "window = %d %d %d %d %d %s\n", w.x, w.y, w.w, w.h, w.max, w.monitor);
+    if (screen >= 0 && screen < COUNT(SCREEN_NAMES) && n < cap) snprintf(out + n, cap - n, "screen = %s\n", SCREEN_NAMES[screen]);
 }
 
-// Reads `text` into *w; w->w 0 when it has no window line whole
-static void state_parse(char *text, StateWindow *w)
+// Reads `text` into *w and *screen; w->w 0 when it has no window line whole, *screen -1 without a screen line
+static void state_parse(char *text, StateWindow *w, i32 *screen)
 {
     *w = {};
+    *screen = -1;
     for (char *line = strtok(text, "\r\n"); line; line = strtok(0, "\r\n")) {
         char *eq = strstr(line, " = ");
         if (!eq) continue;
         *eq = 0;
+        if (!strcmp(line, "screen"))
+            for (i32 i = 0; i < COUNT(SCREEN_NAMES); i++)
+                if (!strcmp(eq + 3, SCREEN_NAMES[i])) *screen = i;
         if (strcmp(line, "window")) continue;
         i32 max = 0;
         if (sscanf(eq + 3, "%d %d %d %d %d %31s", &w->x, &w->y, &w->w, &w->h, &max, w->monitor) != 6 || w->w <= 0 ||
@@ -70,10 +77,20 @@ static bool state_monitor_work(const char *device, RECT *work)
 static void state_load()
 {
     g_state.file = path_join(g_app.paths.local_dir, L"state.txt");
+    g_state.screen = -1;
     char *text = read_file(g_state.file.s, 0);
     if (!text) return;
-    state_parse(text, &g_state.win);
+    state_parse(text, &g_state.win, &g_state.screen);
     free(text);
+}
+
+// The screen to open on where it was left: the one shown last, the Library when none is known or it was the editor
+// with no clip open now
+static Screen state_last_screen(bool editor_open)
+{
+    i32 s = g_state.screen;
+    if (s < 0 || s >= COUNT(SCREEN_NAMES) || (s == SCREEN_EDITOR && !editor_open)) return SCREEN_LIBRARY;
+    return (Screen)s;
 }
 
 static bool state_open_max() { return g_state.open_max; }
@@ -108,6 +125,7 @@ static void state_save(bool now)
 {
     if (!g_state.file.s[0]) g_state.file = path_join(g_app.paths.local_dir, L"state.txt");
     HWND hwnd = g_app.ui.hwnd;
+    if (hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd)) g_state.screen = g_app.ui.screen;
     if (hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd) && !off_screen()) {
         // Maximised, it keeps the place it goes back to, which Windows moves with it to another monitor. That
         // place is in workspace coordinates: the main monitor's work area starts at 0,0
@@ -132,7 +150,7 @@ static void state_save(bool now)
     u64 ms = GetTickCount64();
     if (!now && g_state.written && ms - g_state.written < 60000) return;
     char text[sizeof g_state.last];
-    state_text(g_state.win, text, sizeof text);
+    state_text(g_state.win, g_state.screen, text, sizeof text);
     if (!strcmp(text, g_state.last)) return;
     FILE *f = file_new(g_state.file);
     if (!f) return;

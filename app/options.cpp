@@ -158,6 +158,39 @@ static const f32 OPT_PAD = 16;     // a card's padding left and right
 static const f32 OPT_FIELD_W = 84; // a number box
 static const f32 OPT_UNIT_W = 44;  // the unit after it ("Mbps", "hours")
 
+// The marker colours as a row of dots, as the marker pop-up draws them: the one picked has a ring of the text colour
+// around it, the one under the mouse grows a little. Returns true when a click picked another; never colour 0 (none).
+static const f32 OPT_DOT = 18, OPT_DOT_GAP = 8;
+static f32 opt_colour_dots_w() { return dp(OPT_DOT) * (COUNT(MARKER_COLOURS) - 1) + dp(OPT_DOT_GAP) * (COUNT(MARKER_COLOURS) - 2); }
+
+static bool opt_colour_dots(const char *id, ImVec2 at, u8 *colour)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 d = dp(OPT_DOT), fh = ImGui::GetFrameHeight(), y = at.y + floorf((fh - d) / 2);
+    bool changed = false;
+    ImGui::PushID(id);
+    for (i32 k = 1; k < COUNT(MARKER_COLOURS); k++) {
+        ImVec2 a(at.x + (k - 1) * (d + dp(OPT_DOT_GAP)), y);
+        ImGui::SetCursorScreenPos(a);
+        ImGui::PushID(k);
+        if (ImGui::InvisibleButton("##dot", ImVec2(d, d)) && *colour != k) {
+            *colour = (u8)k;
+            changed = true;
+        }
+        bool hot = ImGui::IsItemHovered();
+        kit_tip(MARKER_COLOURS[k].name);
+        ImGui::PopID();
+        ImVec2 c(a.x + d / 2, a.y + d / 2);
+        if (*colour == k) {
+            dl->AddCircleFilled(c, d / 2 + dp(4), col32(COL_TEXT), 24);
+            dl->AddCircleFilled(c, d / 2 + dp(2), col32(COL_PANEL), 24);
+        }
+        dl->AddCircleFilled(c, d / 2 + (hot ? dp(1) : 0), col32(MARKER_COLOURS[k].rgb), 24);
+    }
+    ImGui::PopID();
+    return changed;
+}
+
 // A text box whose edit counts only once it's finished. Returns true then, with the text in `out`.
 static bool opt_text(const char *id, const char *current, f32 width, ImGuiInputTextFlags flags, const char *hint,
                      char *out, i32 cap)
@@ -2224,20 +2257,68 @@ static void options_apps()
 // ---------------------------------------------------------------------------------------------------------------
 // Hotkeys
 
-static const char *ACTION_LABELS[] = {"Save the last", "Open the window", "Open the timeline", "Recording on / off",
-                                      "Stop recording", "Start recording"};
-static const char *ACTION_COMMANDS[] = {"save", "open", "timeline", "toggle", "pause", "resume"};
+// What a hotkey does, and its choice: a save's is its length, the others' one of a list, each a command. A Custom
+// marker's command carries its colour and note ("mark red Clutch").
+static const char *ACTION_LABELS[] = {"Save the last", "Add a marker", "Recording", "Open Rekodr"};
+enum { ACT_SAVE, ACT_MARK, ACT_RECORDING, ACT_OPEN };
+enum { MARK_DEFAULT, MARK_ADVANCED, MARK_CUSTOM };
+struct ActionChoice { const char *label, *command, *tip; };
+static const ActionChoice MARK_CHOICES[] = {
+    {"Default", "mark", "Just a marker. No pop-up, you keep playing"},
+    {"Advanced", "mark ask", "The pop-up opens: type a note, pick a colour"},
+    {"Custom", "mark red", "This colour and note every time. No pop-up"},
+};
+static const ActionChoice RECORDING_CHOICES[] = {
+    {"On / off", "toggle", "One key turns recording off, and on again"},
+    {"On", "resume", "Turns recording on. Does nothing if it is on"},
+    {"Off", "pause", "Turns recording off. Does nothing if it is off"},
+};
+static const ActionChoice OPEN_CHOICES[] = {
+    {"Library", "open", "Opens Rekodr on the Library"},
+    {"Timeline", "timeline", "Opens Rekodr on the timeline"},
+    {"Options", "options", "Opens Rekodr on Options"},
+    {"Last clip in editor", "edit-last", "Opens the newest clip in the editor"},
+    {"Last session", "last-session", "Opens the timeline on your last game session"},
+    {"Clips folder", "folder", "Opens the clips folder in Explorer, the newest clip picked"},
+    {"Where I left it", "last-screen", "Opens Rekodr on the screen you used last"},
+};
+struct ActionChoices { const ActionChoice *list; i32 count; };
+static const ActionChoices ACTION_CHOICES[] = {
+    {0, 0}, {MARK_CHOICES, COUNT(MARK_CHOICES)}, {RECORDING_CHOICES, COUNT(RECORDING_CHOICES)}, {OPEN_CHOICES, COUNT(OPEN_CHOICES)}};
 static const char *LENGTH_UNITS[] = {"sec", "min", "hr"};
 
-static i32 action_index(const char *action)
+static void marker_args(const char *arg, u8 *colour, char (&note)[256]); // markers.cpp
+
+// Which action a hotkey's action is, -1 for one not listed, and which of its choices (0 for a save)
+static i32 action_index(const char *action, i32 *choice = 0)
 {
-    char cmd[64];
-    str_set(cmd, action);
-    char *sp = strchr(cmd, ' ');
-    if (sp) *sp = 0;
-    for (i32 i = 0; i < COUNT(ACTION_COMMANDS); i++)
-        if (!strcmp(cmd, ACTION_COMMANDS[i])) return i;
+    i32 none;
+    if (!choice) choice = &none;
+    *choice = 0;
+    if (!strcmp(action, "save") || !strncmp(action, "save ", 5)) return ACT_SAVE;
+    if (!strncmp(action, "mark ", 5) && strcmp(action, "mark ask")) {
+        *choice = MARK_CUSTOM;
+        return ACT_MARK;
+    }
+    for (i32 a = 0; a < COUNT(ACTION_CHOICES); a++)
+        for (i32 k = 0; k < ACTION_CHOICES[a].count; k++)
+            if (!strcmp(action, ACTION_CHOICES[a].list[k].command)) {
+                *choice = k;
+                return a;
+            }
     return -1;
+}
+
+// A Custom marker's colour (an index into MARKER_COLOURS, never 0: it always has one) and note
+static void mark_custom_read(const char *action, u8 *colour, char (&note)[256])
+{
+    marker_args(action + 4, colour, note);
+    if (!*colour) *colour = 1;
+}
+
+static void mark_custom_set(Str64 *action, u8 colour, const char *note)
+{
+    snprintf(action->s, sizeof action->s, "mark %s%s%s", MARKER_COLOURS[colour ? colour : 1].name, note[0] ? " " : "", note);
 }
 
 // "save 90s" -> 90 and seconds; "save 2m" -> 2 and minutes.
@@ -2410,7 +2491,7 @@ static void options_hotkeys()
     i32 page = search ? 0 : o.hotkeys_page;
     if (search) rows = c.hotkey_count;
     auto action_words = [&](const Hotkey &h) {
-        i32 act = action_index(h.action.s);
+        i32 choice, act = action_index(h.action.s, &choice);
         return act >= 0 ? ACTION_LABELS[act] : h.action.s;
     };
     bool any = false;
@@ -2455,7 +2536,7 @@ static void options_hotkeys()
     opt_caption(x0, "KEYS");
     opt_caption(game_x + pad, "GAME");
     opt_caption(act_x + pad, "ACTION");
-    opt_caption(amt_x + pad, "LENGTH");
+    opt_caption(amt_x + pad, "CHOICE");
     opt_caption(hold_x + pad, "HOLD");
     opt_row_end();
     for (i32 r = 0; r < rows; r++) {
@@ -2521,18 +2602,58 @@ static void options_hotkeys()
         }
 
         ImGui::SetCursorScreenPos(ImVec2(act_x, cy));
-        i32 act = action_index(h->action.s);
+        i32 choice, act = action_index(h->action.s, &choice);
         if (opt_combo("##action", ACTION_LABELS, 0, COUNT(ACTION_LABELS), &act, act_w, 0, act < 0 ? h->action.s : 0)) {
-            if (act == 0) str_set(h->action.s, "save 30s");
-            else str_set(h->action.s, ACTION_COMMANDS[act]);
+            str_set(h->action.s, act == ACT_SAVE ? "save 30s" : ACTION_CHOICES[act].list[0].command);
+            choice = 0;
             h->hold = {}; // only a save has a hold length
             log_line("options: hotkey %s does %s", h->keys.s, h->action.s);
             options_apply(APPLY_HOTKEYS);
         }
 
+        // Any other action's choice, where a save's length is; a Custom marker's colour and note after it
+        f32 choice_w = hold_x + amt_w - amt_x, row_warn_x = warn_x;
+        if (act > ACT_SAVE) {
+            const ActionChoices &cs = ACTION_CHOICES[act];
+            const char *labels[8];
+            for (i32 k = 0; k < cs.count; k++) labels[k] = cs.list[k].label;
+            ImGui::SetCursorScreenPos(ImVec2(amt_x, cy));
+            bool picked = opt_combo("##choice", labels, 0, cs.count, &choice, choice_w);
+            kit_tip(cs.list[choice].tip);
+            if (picked) {
+                str_set(h->action.s, cs.list[choice].command);
+                log_line("options: hotkey %s does %s", h->keys.s, act == ACT_MARK ? "a marker" : h->action.s);
+                options_apply(APPLY_HOTKEYS);
+            }
+            if (act == ACT_MARK && choice == MARK_CUSTOM) {
+                u8 colour;
+                char note[256];
+                mark_custom_read(h->action.s, &colour, note);
+                f32 dots_x = amt_x + choice_w + dp(14), note_x = dots_x + opt_colour_dots_w() + dp(14);
+                f32 note_w = fminf(dp(160), del_x - dp(12) - note_x);
+                bool changed = opt_colour_dots("##colour", ImVec2(dots_x, cy), &colour);
+                char typed[256];
+                ImGui::SetCursorScreenPos(ImVec2(note_x, cy));
+                if (note_w > dp(40) && opt_text("##note", note, note_w, 0, "Note", typed, sizeof typed)) {
+                    char *t = trim(typed);
+                    i32 room = (i32)sizeof h->action.s - 6 - (i32)strlen(MARKER_COLOURS[colour].name);
+                    if ((i32)strlen(t) > room) t[room] = 0;
+                    str_set(note, t);
+                    changed = true;
+                }
+                if (changed) {
+                    mark_custom_set(&h->action, colour, note);
+                    log_line("options: hotkey %s makes a %s marker%s", h->keys.s, MARKER_COLOURS[colour].name,
+                             note[0] ? " with a note" : "");
+                    options_apply(APPLY_HOTKEYS);
+                }
+                row_warn_x = note_x + note_w + dp(14);
+            }
+        }
+
         f64 amount = 30;
         i32 unit = 0;
-        bool save = act == 0;
+        bool save = act == ACT_SAVE;
         if (save) save_length(h->action.s, &amount, &unit);
         // Only a save has a length; the other actions leave the column empty (it keeps its place).
         if (save) {
@@ -2582,7 +2703,7 @@ static void options_hotkeys()
         const char *warn = !capturing && !known ? "Not a key combination"
                            : same ? "Same keys as another hotkey"
                            : !capturing && hotkey_refused(parsed) ? "Used by another program" : 0;
-        if (warn) opt_text_at(dl, g_font, ImVec2(warn_x, opt_row_text_y(g_font)), COL_WARN, warn, del_x - dp(8));
+        if (warn) opt_text_at(dl, g_font, ImVec2(row_warn_x, opt_row_text_y(g_font)), COL_WARN, warn, del_x - dp(8));
 
         ImGui::SetCursorScreenPos(ImVec2(del_x, cy));
         kit_next_tip("Remove");
