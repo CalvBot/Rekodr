@@ -93,7 +93,7 @@ Where it goes: Rekodr's service.
 
 How long it is kept: your IP address isn't kept. A hash of your network (the first three parts of the address) is kept with the report, so that failures can be counted per network and a bad update stopped. Reports are deleted after 30 days.
 
-How to turn it on or off: it is off until you turn it on, in Options > General > Privacy > "Report clip page update failures".
+How to turn it on or off: it is off until you turn it on, in Options > About > "Report clip page update failures".
 
 ## Your Cloudflare account
 
@@ -104,7 +104,7 @@ Sharing by link with your own Cloudflare account (Options > Integrations > Stora
 - Setting up sharing also sets a Cloudflare budget alert: Cloudflare emails your billing address if a charge appears.
 - A shared clip stays in your bucket until you delete it or its link runs out. If you edit a clip whose link still plays, Rekodr uploads the new version to the same link by itself. If that fails, it tries again later, also after a restart. A paused link plays again only once it has the new version. A link lasts forever unless you pick a time. When the free space is full, the oldest links are deleted first.
 - Rekodr reads the account's storage, request and charge counts and its Workers plan from Cloudflare, to keep your sharing inside the free tier and stop links if a charge appears.
-- Rekodr asks its service for the newest clip page code 2 minutes after start and every 4 hours. With "Clip page updates" on Automatic it asks you to sign in, and then installs it; on Only with app updates it shows a notice when there is a fix. Either way it installs only code whose Rekodr signature checks out. The request says nothing about your account, only which page format this Rekodr makes. With the service off, nothing is asked, and clip pages can't be set up, as their code comes from it.
+- Rekodr asks its service for the newest clip page code 2 minutes after start and every 4 hours. With "Clip pages" (Options > About) on Automatic it asks you to sign in, and then installs it; on Only with app updates it shows a notice when there is a fix. Either way it installs only code whose Rekodr signature checks out. The request says nothing about your account, only which page format this Rekodr makes. With the service off, nothing is asked, and clip pages can't be set up, as their code comes from it.
 - Your bucket, its keys and these counts stay between your PC, that Worker and Cloudflare. The one exception is the report about a charge or a stop under "Send usage stats" above, which has the counts but never the bucket or its keys.
 
 ## Only when you ask
