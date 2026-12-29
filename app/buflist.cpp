@@ -102,7 +102,7 @@ static char *list_text(const Path &dir, i64 from, DWORD *err)
     if (!GetFileSizeEx(f, &size) || !SetFilePointerEx(f, at, 0, FILE_BEGIN)) {
         *err = GetLastError();
     } else if (size.QuadPart < from) {
-        // written anew: nothing from there (the caller saw it longer, and reads it whole next time)
+        *err = ERROR_HANDLE_EOF; // written anew since it was looked at
     } else if (size.QuadPart - from > (64 << 20) ||
                !(buf = (char *)malloc((size_t)(size.QuadPart - from) + 1))) {
         *err = ERROR_NOT_ENOUGH_MEMORY;
@@ -119,13 +119,14 @@ static char *list_text(const Path &dir, i64 from, DWORD *err)
 
 // Every whole line of list.csv in `dir` into `lines` (grown with buf_grow), sorted by segment number. How many.
 // `unread` is set when the list is there but can't be read, and left alone otherwise. With `from`, only the lines
-// from that byte on; `used` is then the byte after the last whole line read.
+// from that byte on; `used` is then the byte after the last whole line read, or -1 when the list is shorter now.
 static i32 list_read(const Path &dir, ListLine *&lines, i32 &cap, bool *unread = 0, i64 from = 0, i64 *used = 0)
 {
     DWORD err;
     char *text = list_text(dir, from, &err);
+    if (used) *used = err == ERROR_HANDLE_EOF ? -1 : from;
+    if (err == ERROR_HANDLE_EOF) return 0;
     if (unread && err && err != ERROR_PATH_NOT_FOUND) *unread = true;
-    if (used) *used = from;
     if (!text) return 0;
     i32 n = 0;
     for (char *line = text, *nl; (nl = strchr(line, '\n')) != 0; line = nl + 1) {

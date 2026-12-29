@@ -256,7 +256,7 @@ static bool read_run_since(const Path &video_dir, BufferIdx *b, i32 i, BufferScr
     Path run_dir = sub_dir(video_dir, r->name);
     i64 used;
     s->line_count = list_read(run_dir, s->lines, s->line_cap, &b->unread, r->list_used, &used);
-    if (s->line_count > BUF_TAIL_MAX) return false;
+    if (used < 0 || s->line_count > BUF_TAIL_MAX) return false;
     u32 last = 0;
     bool any = r->seg_count > 0 && seg_number(b->segs[r->first_seg + r->seg_count - 1].name, &last);
     for (i32 l = 0; l < s->line_count; l++) {
@@ -435,7 +435,7 @@ static bool read_stream_since(const Path &dir, BufferIdx *b, BufferScratch *s, c
     AudioStreamInfo *st = &b->streams[b->stream_count];
     i64 used;
     s->line_count = list_read(dir, s->lines, s->line_cap, 0, st->list_used, &used);
-    if (s->line_count > BUF_TAIL_MAX) return false;
+    if (used < 0 || s->line_count > BUF_TAIL_MAX) return false;
     u32 next = 0;
     bool known = false; // what the next one's number is
     i64 next_start = 0; // offset from the stream start
