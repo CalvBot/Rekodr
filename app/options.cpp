@@ -7478,7 +7478,7 @@ static void opt_general_games(Config &c)
     static f32 lit_h; // the row's height, from the frame before
     if (c.game_lookup) opt_service_mark(lit_h);
     opt_wrap();
-    if (opt_row_toggle("Art from " APP_NAME "'s service", "Names and art from Discord, SteamGridDB and IGDB. Sends the exe's name, its folders' names, store ids and other install clues, such as its mods",
+    if (opt_row_toggle("Use " APP_NAME "'s service", "Game art and clip page updates",
                        "##artservice", &service)) {
         str_set(c.art_service.s, service ? ART_SERVICE_HOST : "");
         gamedb_set_service(c.art_service.s);
