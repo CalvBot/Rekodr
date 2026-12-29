@@ -167,14 +167,14 @@ static bool show_setup(char *arg)
     return true;
 }
 
-// General's Game art report, or Hotkeys, with its list of games open
+// General's Game art report, or Hotkeys with its first list of games or of an action's choices open
 static bool show_game_list(char *arg)
 {
     ui_show(SCREEN_OPTIONS);
     bool art = arg[0] == 'a';
     g_app.options.tab = art ? OPT_GENERAL : OPT_HOTKEYS;
     g_app.options.find[0] = 0;
-    g_opt_open_combo = art ? "##artgame" : "##game";
+    g_opt_open_combo = art ? "##artgame" : !strcmp(arg, "hotkey-choices") ? "##choice" : "##game";
     return true;
 }
 
@@ -399,6 +399,7 @@ static const ShowPage SHOW_PAGES[] = {
     {"setup-sharing", true, show_setup},
     {"art-games", false, show_game_list},
     {"hotkey-games", false, show_game_list},
+    {"hotkey-choices", false, show_game_list},
     // search <words>: Options with the settings search showing what matches
     {"search ", true,
      [](char *arg) {
@@ -437,7 +438,7 @@ static void show_page(char *arg)
                      "game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, "
                      "note, free-links, help, news, privacy, share-logs, crash-question, folders, cloudflare, cloudflare-demo, "
                      "cloudflare-demo-link-name, share-demo, rust, audio, apps, "
-                     "recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search "
+                     "recording, hotkeys, hotkey-games, hotkey-choices, integrations, auto-markers, general, art-games, search "
                      "<words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, "
                      "setup-folder-drives-<n>, setup-detection, setup-development, setup-sharing, "
                      "setup-sharing-address, setup-sharing-r2-off, setup-sharing-hover-<1|2>, cloudflare-r2-off)",

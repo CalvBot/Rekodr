@@ -694,11 +694,13 @@ static bool opt_combo_begin(const char *id, const char *preview, f32 width, f32 
     return open;
 }
 
+// `under`: the note is a line of its own under the label, for notes too long to share the label's row
 static bool opt_combo_item(const char *label, const char *note, bool selected, bool disabled = false,
-                           const char *game = 0, const char *none_glyph = 0)
+                           const char *game = 0, const char *none_glyph = 0, bool under = false)
 {
     ImGui::PushID(label);
-    bool clicked = ImGui::Selectable("##item", selected, disabled ? ImGuiSelectableFlags_Disabled : 0, ImVec2(0, dp(30)));
+    bool clicked = ImGui::Selectable("##item", selected, disabled ? ImGuiSelectableFlags_Disabled : 0,
+                                     ImVec2(0, dp(under ? 46 : 30)));
     ImGui::PopID();
     ImVec2 a = ImGui::GetItemRectMin(), z = ImGui::GetItemRectMax();
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -708,6 +710,7 @@ static bool opt_combo_item(const char *label, const char *note, bool selected, b
     if (hot || selected) dl->AddRectFilled(a, z, col32(hot ? 0x313131 : 0x2a2a2a), r);
     if (focused) dl->AddRect(a, z, col32(COL_TEXT), r, 0, dp(1.5f));
     f32 ty = floorf(a.y + (z.y - a.y - g_font->FontSize) / 2);
+    if (under) ty = floorf(a.y + dp(6));
     u32 ink = disabled ? COL_FAINT : COL_TEXT;
     f32 tx = a.x + dp(10);
     if (game) {
@@ -716,7 +719,11 @@ static bool opt_combo_item(const char *label, const char *note, bool selected, b
         tx += is + dp(10);
     }
     opt_text_at(dl, selected ? g_font_bold : g_font, ImVec2(tx, ty), ink, label, z.x - dp(10));
-    if (note && note[0]) opt_text_right(dl, g_font, z.x - dp(10), ty, disabled ? COL_FAINT : COL_DIM, note, a.x + dp(10));
+    if (under && note && note[0])
+        opt_text_at(dl, g_font_small, ImVec2(tx, floorf(z.y - dp(6) - g_font_small->FontSize)),
+                    disabled ? COL_FAINT : COL_DIM, note, z.x - dp(10));
+    else if (note && note[0])
+        opt_text_right(dl, g_font, z.x - dp(10), ty, disabled ? COL_FAINT : COL_DIM, note, a.x + dp(10));
     if (selected && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
     return clicked && !disabled;
 }
@@ -729,15 +736,16 @@ static void opt_combo_end()
     ImGui::EndCombo();
 }
 
-// The popup width that fits the widest label and note.
-static f32 opt_combo_popup_w(const char *const *items, const char *const *notes, i32 count)
+// The popup width that fits the widest label and note: side by side, or with `under` the note below the label (its
+// smaller font measured as the regular one, which the popup needs)
+static f32 opt_combo_popup_w(const char *const *items, const char *const *notes, i32 count, bool under = false)
 {
     f32 lw = 0, nw = 0;
     for (i32 i = 0; i < count; i++) {
         lw = fmaxf(lw, text_w(g_font_bold, items[i]));
         if (notes && notes[i]) nw = fmaxf(nw, text_w(g_font, notes[i]));
     }
-    return lw + (nw > 0 ? dp(32) + nw : 0) + dp(20 + 12);
+    return (under ? fmaxf(lw, nw) : lw + (nw > 0 ? dp(32) + nw : 0)) + dp(20 + 12);
 }
 
 // A whole drop-down. Items whose bit is set in `disabled` show greyed out and can't be picked.
@@ -747,13 +755,15 @@ static f32 opt_combo_popup_w(const char *const *items, const char *const *notes,
 static bool g_combo_wheel;
 
 // `games`: the items are games' names, each shown with its icon.
+// `under`: each note on a line under its item (opt_combo_item).
 static bool opt_combo(const char *id, const char *const *items, const char *const *notes, i32 count, i32 *index,
-                      f32 width, u32 disabled = 0, const char *preview = 0, u32 preview_col = COL_TEXT, bool games = false)
+                      f32 width, u32 disabled = 0, const char *preview = 0, u32 preview_col = COL_TEXT, bool games = false,
+                      bool under = false)
 {
     const char *shown = preview ? preview : (*index >= 0 && *index < count ? items[*index] : "");
     bool changed = false;
     const char *game = !games ? 0 : *index >= 0 && *index < count ? items[*index] : "";
-    f32 popup_w = opt_combo_popup_w(items, notes, count) + (games ? opt_combo_icon() + dp(10) : 0);
+    f32 popup_w = opt_combo_popup_w(items, notes, count, under) + (games ? opt_combo_icon() + dp(10) : 0);
     bool open = opt_combo_begin(id, shown, width, popup_w, preview_col, game);
     if (!open && g_combo_wheel && kit_wheel_step(index, count, disabled)) {
         changed = true;
@@ -761,7 +771,8 @@ static bool opt_combo(const char *id, const char *const *items, const char *cons
     }
     if (open) {
         for (i32 i = 0; i < count; i++) {
-            if (opt_combo_item(items[i], notes ? notes[i] : 0, i == *index, (disabled >> i) & 1, games ? items[i] : 0) &&
+            if (opt_combo_item(items[i], notes ? notes[i] : 0, i == *index, (disabled >> i) & 1, games ? items[i] : 0, 0,
+                               under) &&
                 i != *index) {
                 *index = i;
                 changed = true;
@@ -2658,7 +2669,7 @@ static void options_hotkeys()
                               COUNT(RECORDING_CHOICES) <= COUNT(labels), "room for each action's choices");
             for (i32 k = 0; k < cs.count; k++) labels[k] = cs.list[k].label, notes[k] = cs.list[k].note;
             ImGui::SetCursorScreenPos(ImVec2(amt_x, cy));
-            bool picked = opt_combo("##choice", labels, notes, cs.count, &choice, choice_w);
+            bool picked = opt_combo("##choice", labels, notes, cs.count, &choice, choice_w, 0, 0, COL_TEXT, false, true);
             kit_tip(cs.list[choice].note);
             if (picked) {
                 str_set(h->action.s, cs.list[choice].command);
