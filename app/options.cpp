@@ -8223,7 +8223,9 @@ static void options_about()
     }
     opt_row_end();
     // a dev build isn't updated
-    if (UPDATE_RELEASE_BUILD && opt_row_toggle("Download updates by itself", "Installs only when you press Update",
+    if (UPDATE_RELEASE_BUILD && opt_row_toggle("Download updates by itself",
+                                          c.update_when_away ? "Installs when you press Update, or while you're away"
+                                                             : "Installs only when you press Update",
                                           "##autoupdate", &c.auto_update)) {
         log_line("options: update by itself %s", c.auto_update ? "on" : "off");
         if (c.auto_update) update_start();
@@ -8235,6 +8237,16 @@ static void options_about()
         if (opt_row_toggle("Show the update chip", "In the top bar once an update is downloaded, until you press it",
                            "##updatechip", &c.update_chip)) {
             log_line("options: update chip %s", c.update_chip ? "on" : "off");
+            options_apply(0);
+        }
+        ImGui::EndDisabled();
+    }
+    if (UPDATE_RELEASE_BUILD) {
+        ImGui::BeginDisabled(!c.auto_update);
+        if (opt_row_toggle("Install updates while I'm away",
+                           "After 15 minutes with no input, no game and nothing saving or sharing", "##updateaway",
+                           &c.update_when_away)) {
+            log_line("options: update while away %s", c.update_when_away ? "on" : "off");
             options_apply(0);
         }
         ImGui::EndDisabled();

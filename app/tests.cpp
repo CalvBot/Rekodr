@@ -29928,6 +29928,15 @@ static bool test_asked_wait()
     return g_update_asked != ASKED_CHECKING;
 }
 
+// "Install updates while I'm away" is off until the player turns it on. A test of its own: config_defaults puts a
+// Config on the stack, too much beside test_update_check_now's.
+TEST(test_update_away_default)
+{
+    static Config c;
+    config_defaults(&c, g_app.paths);
+    T(!c.update_when_away);
+}
+
 TEST(test_update_check_now)
 {
     wchar_t temp[MAX_PATH], home[MAX_PATH] = {}, api[MAX_PATH] = {}, keyenv[160] = {};
@@ -30184,6 +30193,35 @@ TEST(test_update_check_now)
     T(update_chip_text(chip_c, chip, sizeof chip) && !strcmp(chip, APP_NAME " 99.1.0 updates after the save"));
     update_after_jobs_tick();
     T(update_waits_for_jobs());
+    // While away: 15 minutes without input, no game and nothing running before it installs. Off, or
+    // with the save running, the tick leaves the ready update alone whatever the PC's idle time.
+    T(update_away_due(UPDATE_AWAY_MS, false, false) && !update_away_due(UPDATE_AWAY_MS - 1, false, false));
+    T(!update_away_due(UPDATE_AWAY_MS, true, false) && !update_away_due(UPDATE_AWAY_MS, false, true));
+    // A controller used a minute ago counts as input, though Windows has had none for an hour; none seen leaves
+    // Windows' idle time
+    const u64 at = 10ull * 3600 * 1000;
+    T(update_idle_ms(3600000, at - 60000, at) == 60000 && update_idle_ms(3600000, 0, at) == 3600000);
+    T(update_idle_ms(30000, at - 60000, at) == 30000 && update_idle_ms(3600000, at, at) == 0);
+    T(!update_away_due(update_idle_ms(3600000, at - 60000, at), false, false));
+    // Two ticks away try the ready version once; another version is tried again
+    g_update_away_tried[0] = 0;
+    T(update_away_try(UPDATE_AWAY_MS, false, false) && !update_away_try(UPDATE_AWAY_MS, false, false));
+    char keep_ver[sizeof g_update.version];
+    str_set(keep_ver, g_update.version);
+    str_set(g_update.version, "99.2.0");
+    T(update_away_try(UPDATE_AWAY_MS, false, false));
+    str_set(g_update.version, keep_ver);
+    g_update_away_tried[0] = 0;
+    bool keep_away = g_app.config.update_when_away, keep_auto = g_app.config.auto_update;
+    g_app.config.auto_update = true;
+    g_app.config.update_when_away = false;
+    update_away_tick();
+    T(g_update.state == UPDATE_READY);
+    g_app.config.update_when_away = true;
+    update_away_tick();
+    T(g_update.state == UPDATE_READY && !g_update_away_tried[0]); // the save running: not tried
+    g_app.config.update_when_away = keep_away;
+    g_app.config.auto_update = keep_auto;
     g_app.saving.jobs_running = 0;
     InterlockedExchange(&g_update.state, UPDATE_IDLE);
     update_after_jobs_tick();

@@ -5,6 +5,8 @@
 // update_status() gives its version, and update_apply() swaps the setup in as rekodr.exe and restarts. A verified
 // download keeps its release's signed lines beside it (rekodr-<version>.exe.sig), so every later start finds it ready
 // at once, checked again, until it's swapped in (update_restore).
+// It swaps in when Update is pressed, or with "Install updates while I'm away" on once nobody is at the PC
+// (update_away_tick).
 //
 // The check reads the newest release from Rekodr's service (GET /v1/app/latest, GitHub's names for the fields below,
 // loaded into the service when a release is published) while "Use Rekodr's service" is on, and from GitHub's release
@@ -626,9 +628,9 @@ static LONG update_asked() { return g_update_asked; }
 static bool g_update_after_jobs;
 
 // False when the swap failed; the update stays ready while its download is still there, to be pressed again
-static bool update_apply_now()
+static bool update_apply_now(bool start_new = true)
 {
-    if (update_apply(true)) return true;
+    if (update_apply(start_new)) return true;
     GetLocalTime(&g_update_asked_at);
     InterlockedExchange(&g_update_asked, ASKED_FAILED);
     if (GetFileAttributesW(g_update.exe.s) != INVALID_FILE_ATTRIBUTES) InterlockedExchange(&g_update.state, UPDATE_READY);
@@ -667,6 +669,73 @@ static bool update_chip_text(const Config &c, char *out, i32 cap)
     if (g_update_after_jobs) snprintf(out, cap, APP_NAME " %s updates after the save", ver);
     else snprintf(out, cap, APP_NAME " %s is downloaded. Update to restart into it", ver);
     return true;
+}
+
+// "Install updates while I'm away" (with "Download updates by itself" on): a downloaded update swaps in by itself
+// once nobody has touched the keyboard, mouse or a controller for UPDATE_AWAY_MS, no game is running or in front, and
+// nothing is saving, sharing or uploading. The download is the update thread's as always; only the install waits for
+// this. Each version is tried once a run: one whose swap failed waits for Update.
+static const DWORD UPDATE_AWAY_MS = 15 * 60 * 1000;
+static const u64 UPDATE_AWAY_EVERY_MS = 10000;
+static char g_update_away_tried[32]; // the version update_away_try last let go
+
+// How long since the last input: Windows' (keyboard and mouse) or a controller's at `pad_ms` (GetTickCount64, 0 for
+// none seen), whichever is newer
+static DWORD update_idle_ms(DWORD input_idle_ms, u64 pad_ms, u64 now)
+{
+    if (!pad_ms || pad_ms > now) return pad_ms ? 0 : input_idle_ms;
+    u64 pad_idle = now - pad_ms;
+    return pad_idle < input_idle_ms ? (DWORD)pad_idle : input_idle_ms;
+}
+
+// When a controller was last seen in use, by GetTickCount64, 0 for never: XInput's packet number moves with every
+// button, trigger and stick, and a controller that comes or goes counts too. Windows' last input doesn't see them.
+// Read every UPDATE_AWAY_EVERY_MS, so a change is seen to that much; the first read takes a controller there as used.
+static u64 update_pad_seen(u64 now)
+{
+    static DWORD packet[XUSER_MAX_COUNT];
+    static bool there[XUSER_MAX_COUNT];
+    static u64 at;
+    for (i32 s = 0; s < XUSER_MAX_COUNT; s++) {
+        XINPUT_STATE st = {};
+        bool on = XInputGetState((DWORD)s, &st) == ERROR_SUCCESS;
+        if (on != there[s] || (on && st.dwPacketNumber != packet[s])) at = now;
+        there[s] = on;
+        packet[s] = on ? st.dwPacketNumber : 0;
+    }
+    return at;
+}
+
+static bool update_away_due(DWORD idle_ms, bool game, bool busy)
+{
+    return idle_ms >= UPDATE_AWAY_MS && !game && !busy;
+}
+
+// Whether the ready update goes now: away (update_away_due), and its version not tried before in this run
+static bool update_away_try(DWORD idle_ms, bool game, bool busy)
+{
+    if (!update_away_due(idle_ms, game, busy) || !strcmp(g_update_away_tried, g_update.version)) return false;
+    str_set(g_update_away_tried, g_update.version);
+    return true;
+}
+
+// From main's tick, every UPDATE_AWAY_EVERY_MS
+static void update_away_tick()
+{
+    static u64 last;
+    u64 now = GetTickCount64();
+    const Config &c = g_app.config;
+    if (!c.update_when_away || !c.auto_update || g_update.state != UPDATE_READY || now - last < UPDATE_AWAY_EVERY_MS)
+        return;
+    last = now;
+    LASTINPUTINFO li = {sizeof li};
+    if (!GetLastInputInfo(&li)) return;
+    DWORD idle = update_idle_ms(GetTickCount() - li.dwTime, update_pad_seen(now), now);
+    bool game = g_app.audio.game.s[0] || sessions_game_in_front();
+    bool busy = update_jobs_busy() || share_running() || g_update_after_jobs;
+    if (!update_away_try(idle, game, busy)) return;
+    log_line("update: installing %s, no input for %lu min", g_update.version, idle / 60000);
+    update_apply_now(!is_test_copy()); // a test copy doesn't start the new exe
 }
 
 // Whether this copy can check: a release build, or a test copy with its own feed (as update_start)

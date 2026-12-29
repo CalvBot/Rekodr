@@ -340,6 +340,7 @@ struct Config {
     bool dev_xmp_markers;  // dev, on: saves also carry their markers as XMP, which Premiere reads (xmp_append)
     bool auto_update;    // fetch and verify new versions (update.cpp); the top bar then offers the restart
     bool update_chip;    // that offer, a chip that stays until pressed (ui.cpp); on. Options > About turns it off
+    bool update_when_away; // off: a downloaded update installs by itself while nobody is at the PC (update_away_tick)
     char sgdb_key[72];   // the player's own SteamGridDB key, for art the art service doesn't hand out; settings.txt only
     Str64 art_service;   // host of the art service gamedb.cpp asks for the art Discord and Steam don't have; "" = none
     // Links (r2.cpp): the player's own Cloudflare R2 bucket. The secret key is in Windows' Credential Manager.

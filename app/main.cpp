@@ -864,6 +864,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             state_save(false);
             render_tick();
             update_after_jobs_tick();
+            update_away_tick();
             webcam_tick();
             soak_tick();
             pipe_publish();
