@@ -2903,10 +2903,7 @@ static void help_window()
             o[n++] = ']';
             o[n] = 0;
             hotkeys[hk].keys = o;
-            static char what[COUNT(g_app.config.hotkeys)][160];
-            const Hotkey &h = g_app.config.hotkeys[hk];
-            str_set(what[hk], h.action.s);
-            hotkeys[hk].what = what[hk];
+            hotkeys[hk].what = g_app.config.hotkeys[hk].action.s;
         }
 
         // Title, the search and close
