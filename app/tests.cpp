@@ -18738,7 +18738,7 @@ TEST(test_r2_join)
     g_r2.access_until_us = keep_until;
 }
 
-static bool join_sub_read; // the join sign-in's token reads the workers.dev address
+static const char *join_scope; // the scopes the join sign-in's token was given
 
 TEST(test_r2_join_signin)
 {
@@ -18749,8 +18749,9 @@ TEST(test_r2_join_signin)
                      "\"name\":\"A\"}],\"success\":true}");
             return 200;
         }
+        // As Cloudflare: Account Settings Read alone can't read where the account's Workers are
         if (!strcmp(method, "GET") && !strcmp(where, "api.cloudflare.com/client/v4/accounts/acct1/workers/subdomain")) {
-            if (!join_sub_read) return 403;
+            if (!strstr(join_scope, "workers-scripts.edit")) return 403;
             snprintf(resp, cap, "{\"result\":{\"subdomain\":\"player\"},\"success\":true}");
             return 200;
         }
@@ -18764,13 +18765,14 @@ TEST(test_r2_join_signin)
     t.kind = R2_T_SIGNIN;
     t.join = true;
     str_set(t.conf.account, "acct1");
-    // The token can't read where the Worker is: a full sign-in follows, nothing kept
-    join_sub_read = false;
+    // Account Settings Read alone can't find the Worker, so a full sign-in would follow, nothing kept
+    join_scope = "account-settings.read";
     char got[72];
     r2_key_store("");
     T(!r2_join_signin(t, "narrow-token") && !r2_key_get(got, sizeof got));
-    // It can: the PC joins, with the account, address and bucket the Worker names
-    join_sub_read = true;
+    // The join sign-in's own scopes read the workers.dev address: the PC joins there, with the account, address and
+    // bucket the Worker names
+    join_scope = CF_OAUTH_JOIN_SCOPE;
     T(r2_join_signin(t, "narrow-token") && r2_key_get(got, sizeof got) && strlen(got) == 64 && r2_has_key());
     AcquireSRWLockShared(&g_r2.lock);
     R2Conf f = g_r2.found;
