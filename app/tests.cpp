@@ -14289,8 +14289,8 @@ TEST(test_install_name_stale)
     T(!install_name_stale(L"" APP_NAME) && !install_name_stale(L""));
 }
 
-// The install page says what it does: a new install, or an update that keeps clips and settings and, when Rekodr is
-// running, closes it and opens it again
+// The install page says what it does: a new install in a folder the player may change, or an update of the installed
+// version where it is, which keeps clips and settings and, when Rekodr is running, closes it and opens it again
 TEST(test_install_ask_text)
 {
     static InstallView v;
@@ -14299,7 +14299,15 @@ TEST(test_install_ask_text)
     install_ask_text(v, false, true);
     snprintf(want, sizeof want, "Install " APP_NAME " %s", REKODR_VERSION);
     T(!strcmp(v.title, want) && !strcmp(v.text, "It gets a Start menu entry, and goes in this folder:"));
-    T(!strcmp(v.go, "Install##installgo"));
+    T(!strcmp(v.go, "Install##installgo") && !v.update);
+    v = {};
+    install_ask_text(v, true, true, "0.0.1");
+    snprintf(want, sizeof want, "Update " APP_NAME " 0.0.1 to %s", REKODR_VERSION);
+    T(!strcmp(v.title, want) && !strcmp(v.go, "Update##installgo") && v.update);
+    v = {};
+    install_ask_text(v, true, false, REKODR_VERSION); // the same version again: no "from"
+    snprintf(want, sizeof want, "Update " APP_NAME " to %s", REKODR_VERSION);
+    T(!strcmp(v.title, want) && v.update);
     snprintf(want, sizeof want, "Update " APP_NAME " to %s", REKODR_VERSION);
     v = {};
     install_ask_text(v, true, false);

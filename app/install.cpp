@@ -756,6 +756,7 @@ struct InstallView {
     i32 page;
     bool uninstall;          // the ask page is uninstall's, with the parts
     bool install;            // the ask page is install's, with the folder it goes in
+    bool update;             // that folder is the installed Rekodr's, updated where it is: shown, not chosen
     Path dir;                // that folder
     char title[96], text[512];
     const char *go;          // the ask page's button
@@ -915,7 +916,13 @@ static void install_page(InstallView &v)
                          "The last minutes ready to save, and sessions not saved yet", gone, size, &v.keep[PART_BUFFER],
                          x1 - x0, h);
     }
-    if (v.page == IPAGE_ASK && v.install) install_folder_row(v, x0, x1, y);
+    if (v.page == IPAGE_ASK && v.install && v.update) {
+        char path[MAX_PATH * 3];
+        wide_to_utf8(v.dir.s, path, sizeof path);
+        opt_text_at(dl, g_font_bold, ImVec2(x0, y), COL_TEXT, path, x1);
+    } else if (v.page == IPAGE_ASK && v.install) {
+        install_folder_row(v, x0, x1, y);
+    }
     if (v.page == IPAGE_BUSY) {
         // Uninstall's bar fills as the bytes it deletes go; one it can't measure has a stretch of the accent going
         // across it
@@ -1138,7 +1145,6 @@ struct InstallJob {
     const wchar_t *self, *msg_class;
     ULONG_PTR copydata_command;
     const char *error; // why it isn't installed
-    Path moved_from;   // an installed Rekodr's folder, when this install goes somewhere else; emptied after
 };
 
 static void install_do(void *ctx)
@@ -1178,15 +1184,6 @@ static void install_do(void *ctx)
     wchar_t had[MAX_PATH + 16]; // a new install (no Apps entry yet) starts with Windows; the setup asks
     if (!install_reg_get(p, INSTALL_APPS_KEY, L"UninstallString", had, COUNT(had)))
         ok &= install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", run);
-    if (j.moved_from.s[0]) { // the copy in the old folder: its exe, its version folders, the folder if that empties it
-        DeleteFileW(path_join(j.moved_from, L"rekodr.exe").s);
-        DeleteFileW(path_join(j.moved_from, L"rekodr.old.exe").s);
-        setup_versions_tidy(j.moved_from.s, "", false);
-        RemoveDirectoryW(j.moved_from.s);
-        wchar_t now[MAX_PATH + 8]; // Start with Windows on: it starts the moved copy now
-        if (install_reg_get(p, INSTALL_RUN_KEY, L"rekodr", now, COUNT(now)))
-            ok &= install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", run);
-    }
     ok &= install_reg_set(p, INSTALL_APPS_KEY, L"DisplayName", L"" APP_NAME);
     ok &= install_reg_set(p, INSTALL_APPS_KEY, L"DisplayVersion", L"" REKODR_VERSION);
     ok &= install_reg_set(p, INSTALL_APPS_KEY, L"Publisher", L"CalvBot");
@@ -1201,17 +1198,21 @@ static void install_do(void *ctx)
     log_line("install: done%s", ok ? "" : ", but the shortcut or a registry value failed");
 }
 
-// The install page's title, text and button: a new install, or an update of the installed Rekodr (`installed`), which
-// says it closes the copy that's running (`running`) and opens it again.
-static void install_ask_text(InstallView &v, bool installed, bool running)
+// The install page's title, text and button: a new install, in a folder the player may change, or an update of the
+// installed Rekodr (`installed`, its version `was` when the Apps entry has one) where it is, which says it closes the
+// copy that's running (`running`) and opens it again.
+static void install_ask_text(InstallView &v, bool installed, bool running, const char *was = "")
 {
+    v.update = installed;
     if (!installed) {
         snprintf(v.title, sizeof v.title, "Install " APP_NAME " %s", REKODR_VERSION);
         snprintf(v.text, sizeof v.text, "It gets a Start menu entry, and goes in this folder:");
         v.go = "Install##installgo";
         return;
     }
-    snprintf(v.title, sizeof v.title, "Update " APP_NAME " to %s", REKODR_VERSION);
+    if (was[0] && strcmp(was, REKODR_VERSION))
+        snprintf(v.title, sizeof v.title, "Update " APP_NAME " %s to %s", was, REKODR_VERSION);
+    else snprintf(v.title, sizeof v.title, "Update " APP_NAME " to %s", REKODR_VERSION);
     snprintf(v.text, sizeof v.text, "%sClips and settings stay. It updates the " APP_NAME " in:",
              running ? APP_NAME " closes, updates and opens again. " : "");
     v.go = "Update##installgo";
@@ -1231,24 +1232,26 @@ static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
         install_say(win, v, p, APP_NAME " is installed", "This is the installed " APP_NAME " already.");
         return 0;
     }
-    install_ask_text(v, p.installed, FindWindowExW(HWND_MESSAGE, 0, msg_class, 0) != 0);
+    wchar_t was_w[32] = {};
+    char was[32] = {};
+    if (p.installed && install_reg_get(p, INSTALL_APPS_KEY, L"DisplayVersion", was_w, COUNT(was_w)))
+        wide_to_utf8(was_w, was, sizeof was);
+    install_ask_text(v, p.installed, FindWindowExW(HWND_MESSAGE, 0, msg_class, 0) != 0, was);
     v.install = true;
     v.dir = p.dir;
     if (!install_confirm(win, v, p)) {
         install_ui_close();
         return 0;
     }
-    Path was = p.dir;
-    if (_wcsicmp(v.dir.s, p.dir.s)) {
+    if (!p.installed && _wcsicmp(v.dir.s, p.dir.s)) { // an update stays where it is
         p.dir = v.dir;
         p.exe = path_join(p.dir, L"rekodr.exe");
         p.old_exe = path_join(p.dir, L"rekodr.old.exe");
     }
     log_line("install: Rekodr %s from %ls to %ls%s", REKODR_VERSION, self, p.dir.s, p.test ? " (test)" : "");
     v.page = IPAGE_BUSY;
-    snprintf(v.title, sizeof v.title, "Installing " APP_NAME);
-    InstallJob j = {&p, self, msg_class, copydata_command, 0, {}};
-    if (p.installed && _wcsicmp(was.s, p.dir.s)) j.moved_from = was;
+    snprintf(v.title, sizeof v.title, p.installed ? "Updating " APP_NAME : "Installing " APP_NAME);
+    InstallJob j = {&p, self, msg_class, copydata_command, 0};
     install_ui_work(win ? &v : 0, install_do, &j);
     if (j.error) {
         install_say(win, v, p, APP_NAME " isn't installed", j.error);
