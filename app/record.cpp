@@ -986,15 +986,13 @@ static void rr_run(const char *command, const char *from, i64 at_us)
 // Windows' own, but for a test
 static decltype(&AllowSetForegroundWindow) g_front_give = AllowSetForegroundWindow;
 
-// The action of a hotkey pressed at at_us: "timeline" from a game is the quick save. Windows lets only the program that
-// got the key press come to the front, which is the recorder, so it hands that to main for an action that opens main's
-// window.
+// The action of a hotkey pressed at at_us. Windows lets only the program that got the key press come to the front,
+// which is the recorder, so it hands that to main for an action that opens main's window.
 static void rr_hotkey_run(const char *action, i64 at_us)
 {
     if (!action) return;
-    if (!strcmp(action, "timeline")) action = "quick";
     size_t n = strcspn(action, " ");
-    static const char *const OPENS[] = {"open", "quick", "options", "edit"};
+    static const char *const OPENS[] = {"open", "timeline", "quick", "options", "edit", "edit-last"};
     for (const char *opens : OPENS) {
         if (strlen(opens) != n || strncmp(action, opens, n)) continue;
         DWORD pid = (DWORD)g_rr.main_pid; // 0 when main has gone

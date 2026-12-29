@@ -1978,6 +1978,18 @@ static void library_rescan()
 // file unless the clip is rendered (render.cpp). Show in folder points at the playable one, the editor and Share's
 // Original at the original.
 static Path lib_item_path(const LibItem &it) { return lib_file_path(g_app.config.save_dir, it); }
+
+// The newest clip the Library lists that the editor can open (its tracks and length known), 0 for none
+static const LibItem *lib_newest_clip()
+{
+    const Library &lib = g_app.library;
+    const LibItem *newest = 0;
+    for (i32 i = 0; i < lib.item_count; i++) {
+        const LibItem &it = lib.items[i];
+        if (it.kind == LIB_CLIPS && it.probed && (!newest || it.when_us > newest->when_us)) newest = &it;
+    }
+    return newest;
+}
 static Path lib_playable_path(const LibItem &it) { return lib_playable_file(g_app.config.save_dir, it); }
 
 // Where an item's edit is kept: <save_dir>\Data\<name>.rkdr, or <name>.<hash>.rkdr for another app's clip,

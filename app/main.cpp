@@ -483,6 +483,13 @@ static const Command COMMANDS[] = {
          ui_show(SCREEN_EDITOR);
          editor_open_file(arg);
      }},
+    // the newest clip in the editor; the Library while there's none
+    {"edit-last", false,
+     [](const char *, char *) {
+         const LibItem *newest = lib_newest_clip();
+         ui_show(SCREEN_LIBRARY);
+         if (newest) editor_open(*newest);
+     }},
     // link [host] <path>: shares a file as a link, on the host if one is named (bucket or an uploader's name), else
     // where Share's rule sends it; the log gets the address
     {"link", true,
@@ -683,6 +690,14 @@ static const Command COMMANDS[] = {
      }},
 };
 
+// The command that runs the first word cmd with the rest of its line arg, 0 for none
+static const Command *command_find(const char *cmd, const char *arg)
+{
+    for (const Command &k : COMMANDS)
+        if (!strcmp(cmd, k.name) && (*arg || !k.needs_arg)) return &k;
+    return 0;
+}
+
 // Run on the main thread for every command, whatever it came from; `from` says what that was, for the log.
 static void run_command(const char *text, const char *from)
 {
@@ -693,12 +708,7 @@ static void run_command(const char *text, const char *from)
     else arg = cmd + strlen(cmd);
     arg = trim(arg);
     DEV_LOG("main: command \"%s\" (%s)", cmd, from); // its argument can be a path or a marker's note
-    const Command *c = 0;
-    for (const Command &k : COMMANDS)
-        if (!strcmp(cmd, k.name) && (*arg || !k.needs_arg)) {
-            c = &k;
-            break;
-        }
+    const Command *c = command_find(cmd, arg);
     if (c) c->run(cmd, arg);
     else log_line("main: unknown command \"%s\"", cmd);
     pipe_publish();
