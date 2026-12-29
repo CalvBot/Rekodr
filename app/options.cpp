@@ -8155,7 +8155,7 @@ static void options_storage()
 // About: this version and its updates, the clip pages' Worker and its updates, FFmpeg's notice, and links
 static void update_check_now();                 // update.cpp
 static bool update_status(char *ver, i32 cap);
-static void update_press();
+static bool update_press();
 static bool update_waits_for_jobs();
 static void update_asked_text(char *out, i32 cap);
 static LONG update_asked();
@@ -8212,6 +8212,15 @@ static void options_about()
         if (c.auto_update) update_start();
         else update_stop();
         options_apply(0);
+    }
+    if (UPDATE_RELEASE_BUILD) {
+        ImGui::BeginDisabled(!c.auto_update);
+        if (opt_row_toggle("Show the update chip", "In the top bar once an update is downloaded, until you press it",
+                           "##updatechip", &c.update_chip)) {
+            log_line("options: update chip %s", c.update_chip ? "on" : "off");
+            options_apply(0);
+        }
+        ImGui::EndDisabled();
     }
     // The clip pages' Worker on the player's Cloudflare, and how it's updated (workerupd.cpp); that needs the service
     static char worker[32];

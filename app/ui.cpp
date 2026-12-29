@@ -3021,7 +3021,10 @@ static void open_url(const char *url); // setup.cpp
 static const char UI_DISCORD_URL[] = "https://discord.gg/Z2DsddRTGb";
 // Where Support goes (a donation page). Its button is hidden while it's empty.
 static const char UI_SUPPORT_URL[] = "https://ko-fi.com/calvbot";
-static const char *update_error();              // update.cpp
+static bool update_chip_text(const Config &c, char *out, i32 cap); // update.cpp
+static bool update_press();                     // update.cpp
+static bool update_waits_for_jobs();            // update.cpp
+static const char *update_last_error();         // update.cpp
 static bool workerupd_note(char *out, i32 cap);  // workerupd.cpp
 static void workerupd_note_seen();               // workerupd.cpp
 static bool workerupd_fix_waiting();             // workerupd.cpp
@@ -3037,20 +3040,6 @@ static bool update_jobs_busy()
         if (g_r2.jobs[i].id && g_r2.jobs[i].state != R2_DONE && g_r2.jobs[i].state != R2_FAILED) sharing = true;
     ReleaseSRWLockShared(&g_r2.lock);
     return sharing;
-}
-
-// A save or share running, or a game in front: no time to offer a restart. The game check runs once a second.
-static bool update_busy()
-{
-    if (update_jobs_busy()) return true;
-    static f64 checked = -10;
-    static bool game = false;
-    f64 now = ImGui::GetTime();
-    if (now - checked >= 1) {
-        checked = now;
-        game = sessions_game_in_front();
-    }
-    return game;
 }
 
 // Discord, GitHub and Ko-fi as round buttons with their marks, from x to the right, each in its own slot whether it
@@ -3184,38 +3173,35 @@ static void top_bar(f32 h)
         dl->AddText(ImVec2(cx + kit_px(10), floorf(cy + (ch - ls.y) / 2)), col32(COL_WARN), label);
     }
 
-    // A verified update waiting: a quiet chip whose click restarts into it. Restarting stops recording for a few
-    // seconds, so it isn't offered while a save or share runs or a game is in front.
+    // A verified update waiting: a quiet chip, there until pressed (Options > About can hide it), through a game or a
+    // save. A press restarts into it, after the saves and shares running (update_press); a game doesn't stop it.
     // After a failed restart (this copy carries on), the reason in its place until clicked away.
-    static bool apply_failed = false;
-    const char *why = apply_failed ? update_error() : 0;
-    if (why) {
+    static char apply_failed[160];
+    if (apply_failed[0]) {
         char label[200];
-        snprintf(label, sizeof label, ICON_WARNING "  Couldn't update: %s", why);
+        snprintf(label, sizeof label, ICON_WARNING "  Couldn't update: %s", apply_failed);
         ImVec2 ls = ImGui::CalcTextSize(label);
         f32 cw = ls.x + kit_px(24), cx = chip_r - cw;
         chip_r = cx - kit_px(8);
         ImGui::SetCursorScreenPos(ImVec2(cx, cy));
-        if (ImGui::InvisibleButton("##updatefail", ImVec2(cw, ch))) apply_failed = false;
+        if (ImGui::InvisibleButton("##updatefail", ImVec2(cw, ch))) apply_failed[0] = 0;
         bool hot = ImGui::IsItemHovered();
         dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + cw, cy + ch), col32(COL_WARN, hot ? 0.32f : 0.2f), ch / 2);
         dl->AddText(ImVec2(cx + kit_px(12), floorf(cy + (ch - ls.y) / 2)), col32(COL_WARN), label);
     }
-    char ver[32];
-    if (!why && update_status(ver, sizeof ver) && !update_busy()) {
-        char label[96];
-        snprintf(label, sizeof label, APP_NAME " %s is downloaded. Update to restart into it", ver);
-        ImVec2 ls = ImGui::CalcTextSize(label);
+    char upd[96];
+    if (!apply_failed[0] && update_chip_text(g_app.config, upd, sizeof upd)) {
+        ImVec2 ls = ImGui::CalcTextSize(upd);
         f32 cw = ls.x + kit_px(24), cx = chip_r - cw;
         chip_r = cx - kit_px(8);
         ImGui::SetCursorScreenPos(ImVec2(cx, cy));
-        if (ImGui::InvisibleButton("##update", ImVec2(cw, ch))) {
+        if (ImGui::InvisibleButton("##update", ImVec2(cw, ch)) && !update_waits_for_jobs()) {
             dev_click("top bar", "update chip");
-            apply_failed = !update_apply(true);
+            if (!update_press()) snprintf(apply_failed, sizeof apply_failed, "%s", update_last_error());
         }
         bool hot = ImGui::IsItemHovered();
         dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + cw, cy + ch), col32(COL_WHITE, hot ? 0.14f : 0.08f), ch / 2);
-        dl->AddText(ImVec2(cx + kit_px(12), floorf(cy + (ch - ls.y) / 2)), col32(hot ? COL_TEXT : COL_DIM), label);
+        dl->AddText(ImVec2(cx + kit_px(12), floorf(cy + (ch - ls.y) / 2)), col32(hot ? COL_TEXT : COL_DIM), upd);
     }
 
     // The clip pages: changes to their Worker waiting for a sign-in (r2_wjob_ask), a release from the feed by its

@@ -29999,8 +29999,47 @@ TEST(test_update_check_now)
     T(update_next_wait() == UPDATE_GAME_MS);
     g_app.audio.game = {};
     T(update_check_once(false) && !g_update.held && g_update.state == UPDATE_READY && w.setups == 1);
-    DeleteFileW(g_update.exe.s);
+
+    // The next start finds that download ready at once, by its record, without asking the feed or downloading;
+    // Clear cache keeps both
+    Path ready_exe = g_update.exe, record = update_record_path(ready_exe);
+    T(GetFileAttributesW(record.s) != INVALID_FILE_ATTRIBUTES);
+    i32 left = 0;
+    cache_empty(cache.dir, &left, ready_exe);
+    T(GetFileAttributesW(ready_exe.s) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(record.s) != INVALID_FILE_ATTRIBUTES);
     InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    g_update.exe = {};
+    g_update.version[0] = 0;
+    T(clear_unpacked());
+    w.release = "{}";
+    T(update_restore() && g_update.state == UPDATE_READY && !strcmp(g_update.version, "99.1.0") && w.setups == 1);
+    T(GetFileAttributesW(path_join(unpacked, L"streamdeck\\dev.calvbot.rekodr.sdPlugin\\manifest.json").s) != INVALID_FILE_ATTRIBUTES);
+    // A check that finds that version takes the kept download too
+    feed("99.1.0");
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    T(update_check_once(false) && g_update.state == UPDATE_READY && w.setups == 1);
+
+    // The chip: there through a game, gone only when the player hides it or turns off Download updates by itself
+    Config chip_c = g_app.config;
+    chip_c.auto_update = chip_c.update_chip = true;
+    char chip[96];
+    str_set(g_app.audio.game.s, "game.exe");
+    T(update_chip_text(chip_c, chip, sizeof chip) && !strcmp(chip, APP_NAME " 99.1.0 is downloaded. Update to restart into it"));
+    g_app.audio.game = {};
+    chip_c.update_chip = false;
+    T(!update_chip_text(chip_c, chip, sizeof chip));
+    chip_c.update_chip = true, chip_c.auto_update = false;
+    T(!update_chip_text(chip_c, chip, sizeof chip));
+    chip_c.auto_update = true;
+
+    // A record that no longer checks out goes, with its download, and the next check downloads it again
+    if (FILE *rf = _wfopen(record.s, L"ab")) {
+        fputs("size 12\n", rf); // read last, so the size is no longer the one signed
+        fclose(rf);
+    }
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    T(!update_restore() && g_update.state == UPDATE_IDLE);
+    T(GetFileAttributesW(ready_exe.s) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(record.s) == INVALID_FILE_ATTRIBUTES);
     T(clear_unpacked());
 
     // Check for updates downloads while a game is played
@@ -30025,8 +30064,9 @@ TEST(test_update_check_now)
     memset(g_r2.jobs, 0, sizeof g_r2.jobs);
     ReleaseSRWLockExclusive(&g_r2.lock);
     g_app.saving.jobs_running = 1;
-    update_press();
+    T(update_press());
     T(update_waits_for_jobs() && g_update.state == UPDATE_READY);
+    T(update_chip_text(chip_c, chip, sizeof chip) && !strcmp(chip, APP_NAME " 99.1.0 updates after the save"));
     update_after_jobs_tick();
     T(update_waits_for_jobs());
     g_app.saving.jobs_running = 0;

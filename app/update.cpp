@@ -2,7 +2,9 @@
 // minute after the setup is finished or skipped) and then once a day.
 // When it is a newer version, the thread downloads that setup into the cache's Updates, checking its size and SHA-256,
 // and unpacks its payload into its version folder beside this exe (install.cpp). The update is then ready:
-// update_status() gives its version, and update_apply() swaps the setup in as rekodr.exe and restarts.
+// update_status() gives its version, and update_apply() swaps the setup in as rekodr.exe and restarts. A verified
+// download keeps its release's signed lines beside it (rekodr-<version>.exe.sig), so every later start finds it ready
+// at once, checked again, until it's swapped in (update_restore).
 //
 // The check reads the newest release from Rekodr's service (GET /v1/app/latest, GitHub's names for the fields below,
 // loaded into the service when a release is published) while "Use Rekodr's service" is on, and from GitHub's release
@@ -78,6 +80,7 @@ struct UpdateManifest {
     char url[512];
     i64 size;
     char sha256[65];
+    char sig[130]; // the signature over the lines above, 128 hex digits
 };
 
 static bool update_fail(const char *fmt, ...)
@@ -212,6 +215,15 @@ static bool update_signed(const char *text, const char *sig_hex, const u8 key[64
     return p256_verify(text, sig, key) ? true : update_fail("the release's signature doesn't match the release key");
 }
 
+// Whether `m`'s signature covers its version, url, size and sha256, against `key`. False after update_fail.
+static bool update_manifest_signed(const UpdateManifest &m, const u8 key[64])
+{
+    char text[700];
+    snprintf(text, sizeof text, "version %s\nurl %s\nsize %lld\nsha256 %s\n", m.version, m.url, (long long)m.size,
+             m.sha256);
+    return update_signed(text, m.sig, key);
+}
+
 // The newest release, from the API's JSON (`len` bytes), its signature checked against `key`. False after
 // update_fail.
 static bool update_parse(const char *json, i64 len, const u8 key[64], UpdateManifest *m)
@@ -248,10 +260,8 @@ static bool update_parse(const char *json, i64 len, const u8 key[64], UpdateMani
     char sig[130] = {};
     if (!at || sscanf_s(at + strlen(mark), "%129[0-9a-fA-F]", sig, (unsigned)sizeof sig) != 1)
         return update_fail("the release isn't signed");
-    char text[700];
-    snprintf(text, sizeof text, "version %s\nurl %s\nsize %lld\nsha256 %s\n", m->version, m->url, (long long)m->size,
-             m->sha256);
-    return update_signed(text, sig, key);
+    str_set(m->sig, sig);
+    return update_manifest_signed(*m, key);
 }
 
 // A file next to this exe
@@ -266,6 +276,132 @@ static Path update_beside(const wchar_t *name)
 // The version that crashed here after an update, which isn't fetched again: <local>\update-skip.txt, outside the
 // cache so clearing it doesn't bring that version back
 static Path update_skip_file() { return path_join(g_app.paths.local_dir, L"update-skip.txt"); }
+
+// Whether `version` crashed here after an update (update_skip_file)
+static bool update_skipped(const char *version)
+{
+    char skip[32] = {};
+    if (FILE *f = _wfopen(update_skip_file().s, L"r")) {
+        if (!fgets(skip, sizeof skip, f)) skip[0] = 0;
+        fclose(f);
+    }
+    skip[strcspn(skip, "\r\n")] = 0;
+    return skip[0] && !strcmp(skip, version);
+}
+
+// A verified download's record beside it in the cache's Updates, rekodr-<version>.exe.sig: the lines its release's
+// signature covers, then "sig <128 hex>". With it a later start makes the download ready again without asking the
+// feed (update_restore), and Clear cache keeps it with the download.
+static Path update_record_path(const Path &exe)
+{
+    Path p = exe;
+    wcscat_s(p.s, L".sig");
+    return p;
+}
+
+static void update_record_write(const Path &exe, const UpdateManifest &m)
+{
+    FILE *f = _wfopen(update_record_path(exe).s, L"wb");
+    bool ok = f && fprintf(f, "version %s\nurl %s\nsize %lld\nsha256 %s\nsig %s\n", m.version, m.url, (long long)m.size,
+                           m.sha256, m.sig) > 0;
+    if (f && fclose(f)) ok = false;
+    if (!ok) log_line("update: couldn't write %ls", update_record_path(exe).s);
+}
+
+static bool update_record_read(const Path &file, UpdateManifest *m)
+{
+    *m = {};
+    i64 n = 0;
+    char *text = read_file(file.s, &n);
+    if (!text) return false;
+    bool ok = n < 2048;
+    for (char *line = text, *nl; ok && (nl = strchr(line, '\n')) != 0; line = nl + 1) {
+        *nl = 0;
+        if (starts_with(line, "version ")) str_set(m->version, line + 8);
+        else if (starts_with(line, "url ")) str_set(m->url, line + 4);
+        else if (starts_with(line, "size ")) m->size = _strtoi64(line + 5, 0, 10);
+        else if (starts_with(line, "sha256 ")) str_set(m->sha256, line + 7);
+        else if (starts_with(line, "sig ")) str_set(m->sig, line + 4);
+    }
+    free(text);
+    return ok && m->version[0] && m->url[0] && m->size > 0 && m->sha256[0] && m->sig[0];
+}
+
+// The SHA-256 of a file as 64 hex digits; false when it can't be read
+static bool update_file_sha256(const Path &file, char hex[65])
+{
+    FILE *f = _wfopen(file.s, L"rb");
+    if (!f) return false;
+    BCRYPT_ALG_HANDLE alg = 0;
+    BCRYPT_HASH_HANDLE hash = 0;
+    const size_t CHUNK = 1 << 20;
+    u8 *buf = (u8 *)malloc(CHUNK);
+    bool ok = buf && BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, 0, 0)) &&
+              BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash, 0, 0, 0, 0, 0));
+    for (size_t n; ok && (n = fread(buf, 1, CHUNK, f)) > 0;) ok = BCRYPT_SUCCESS(BCryptHashData(hash, buf, (ULONG)n, 0));
+    if (ok && ferror(f)) ok = false;
+    u8 h[32];
+    if (ok) ok = BCRYPT_SUCCESS(BCryptFinishHash(hash, h, 32, 0));
+    if (ok) hex_of(h, 32, hex);
+    if (hash) BCryptDestroyHash(hash);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    free(buf);
+    fclose(f);
+    return ok;
+}
+
+// Makes a download an earlier run verified ready again, without asking the feed: the newest record in the cache's
+// Updates (only `want`'s with it) of a version newer than this one that didn't crash here, whose signature still checks
+// out against the release key and whose download still has the size and SHA-256 it signs, unpacked beside this exe as
+// a fresh download is. A record that doesn't check out goes, with its download. True when an update is ready.
+static bool update_restore(const char *want = 0)
+{
+    Path dir = cache_path(CACHE_UPDATES);
+    if (!dir.s[0]) return false;
+    UpdateManifest m = {}, got;
+    Path record = {};
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(dir, L"rekodr-*.exe.sig").s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        Path p = path_join(dir, fd.cFileName);
+        if (!update_record_read(p, &got) || update_compare(got.version, REKODR_VERSION) <= 0) continue;
+        if (want ? strcmp(got.version, want) : m.version[0] && update_compare(got.version, m.version) <= 0) continue;
+        m = got;
+        record = p;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (!record.s[0] || update_skipped(m.version)) return false;
+    Path exe = {};
+    swprintf(exe.s, MAX_PATH, L"%s\\rekodr-%hs.exe", dir.s, m.version);
+    u8 key[64];
+    char hex[65] = {};
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    bool ok = !_wcsicmp(update_record_path(exe).s, record.s); // its name is its version's
+    if (ok) ok = update_key(key) && update_manifest_signed(m, key);
+    if (ok && (!GetFileAttributesExW(exe.s, GetFileExInfoStandard, &a) ||
+               (((i64)a.nFileSizeHigh << 32) | a.nFileSizeLow) != m.size))
+        ok = update_fail("the kept download of %s isn't the size its release signs", m.version);
+    if (ok && (!update_file_sha256(exe, hex) || _stricmp(hex, m.sha256)))
+        ok = update_fail("the kept download of %s isn't the one its release signs", m.version);
+    if (!ok) {
+        DeleteFileW(exe.s);
+        DeleteFileW(record.s);
+        InterlockedExchange(&g_update.state, UPDATE_IDLE); // quiet: the next check downloads it again
+        return false;
+    }
+    Path here = update_beside(L"");
+    here.s[wcslen(here.s) - 1] = 0; // no trailing backslash
+    char why[512];
+    if (!setup_unpack(exe.s, here.s, m.version, why, sizeof why)) return update_fail("%s", why);
+    g_update.exe = exe;
+    str_set(g_update.version, m.version);
+    InterlockedExchange(&g_update.state, UPDATE_READY);
+    log_line("update: %s is ready, downloaded before (%ls)", m.version, exe.s);
+    ui_wake();
+    return true;
+}
 
 // One check, and the download when there's a newer version. True when an update is ready. A check the player didn't
 // ask for leaves the download while a game is played (`held`).
@@ -324,18 +460,13 @@ static bool update_check_once(bool asked)
         return false;
     }
     Path dir = cache_path(CACHE_UPDATES), part = {}, exe = {};
-    char skip[32] = {};
-    if (FILE *f = _wfopen(update_skip_file().s, L"r")) {
-        if (!fgets(skip, sizeof skip, f)) skip[0] = 0;
-        fclose(f);
-    }
-    skip[strcspn(skip, "\r\n")] = 0;
-    if (!strcmp(skip, m.version)) {
+    if (update_skipped(m.version)) {
         log_line("update: %s crashed here after an update, so it isn't fetched again", m.version);
         g_update.newest = true;
         InterlockedExchange(&g_update.state, UPDATE_IDLE);
         return false;
     }
+    if (update_restore(m.version)) return true; // downloaded and verified before
     if (!asked && g_app.audio.game.s[0]) {
         log_line("update: %s is out; its download waits until no game is played", m.version);
         g_update.held = true;
@@ -371,6 +502,7 @@ static bool update_check_once(bool asked)
         DeleteFileW(part.s);
         return false;
     }
+    update_record_write(exe, m);
     // Its FFmpeg and streamdeck\ go in their version folder beside this exe now; the exe swaps in on apply.
     Path here = update_beside(L"");
     here.s[wcslen(here.s) - 1] = 0; // no trailing backslash
@@ -400,6 +532,12 @@ static DWORD update_next_wait()
 
 static DWORD WINAPI update_thread(void *)
 {
+    // A download an earlier run verified is ready at once, with no wait and no download
+    if (!InterlockedCompareExchange(&g_update_running, 1, 0)) {
+        bool ready = update_restore();
+        InterlockedExchange(&g_update_running, 0);
+        if (ready) return 0;
+    }
     DWORD wait = 60 * 1000;
     while (!g_update.stop) {
         WaitForSingleObject(g_update.wake, wait);
@@ -454,18 +592,28 @@ static LONG update_asked() { return g_update_asked; }
 // (update_after_jobs_tick); a game in front doesn't stop it. A swap that fails says why on the row.
 static bool g_update_after_jobs;
 
-static void update_apply_now()
+// False when the swap failed; the update stays ready while its download is still there, to be pressed again
+static bool update_apply_now()
 {
-    if (update_apply(true)) return;
+    if (update_apply(true)) return true;
     GetLocalTime(&g_update_asked_at);
     InterlockedExchange(&g_update_asked, ASKED_FAILED);
+    if (GetFileAttributesW(g_update.exe.s) != INVALID_FILE_ATTRIBUTES) InterlockedExchange(&g_update.state, UPDATE_READY);
+    return false;
 }
 
-static void update_press()
+// Update, on the top bar's chip or the About row. False when it was tried at once and failed: update_last_error says why.
+static bool update_press()
 {
-    if (update_jobs_busy()) g_update_after_jobs = true;
-    else update_apply_now();
+    if (update_jobs_busy()) {
+        g_update_after_jobs = true;
+        return true;
+    }
+    return update_apply_now();
 }
+
+// Why the last check, download or swap failed, whatever the state now; "" before any did
+static const char *update_last_error() { return g_update.error; }
 
 static bool update_waits_for_jobs() { return g_update_after_jobs; }
 
@@ -475,6 +623,17 @@ static void update_after_jobs_tick()
     if (!g_update_after_jobs || update_jobs_busy()) return;
     g_update_after_jobs = false;
     if (g_update.state == UPDATE_READY) update_apply_now();
+}
+
+// The top bar's update chip: its words while a verified update is ready and the player shows the chip (Options >
+// About), else false. A game or a save doesn't hide it; pressed during a save, it says it waits for it.
+static bool update_chip_text(const Config &c, char *out, i32 cap)
+{
+    char ver[32];
+    if (!c.auto_update || !c.update_chip || !update_status(ver, sizeof ver)) return false;
+    if (g_update_after_jobs) snprintf(out, cap, APP_NAME " %s updates after the save", ver);
+    else snprintf(out, cap, APP_NAME " %s is downloaded. Update to restart into it", ver);
+    return true;
 }
 
 // Whether this copy can check: a release build, or a test copy with its own feed (as update_start)
@@ -532,12 +691,6 @@ static void update_stop()
     g_update.thread = g_update.wake = 0;
 }
 
-// Why the last check, download or apply failed, or 0
-static const char *update_error()
-{
-    return g_update.state == UPDATE_FAILED ? g_update.error : 0;
-}
-
 // True once a verified update is ready to swap in, with its version in `ver`
 static bool update_status(char *ver, i32 cap)
 {
@@ -587,7 +740,8 @@ static DWORD update_old_pid()
 }
 
 // The downloads in `dir` (the cache's Updates) that are done with: a setup of this version or an older one
-// (rekodr-<version>.exe), and a .part an interrupted download left. A newer setup and other files stay.
+// (rekodr-<version>.exe) with its record (.exe.sig), and a .part an interrupted download left. A newer setup and other
+// files stay.
 static void update_downloads_tidy(const Path &dir, const char *version)
 {
     WIN32_FIND_DATAW fd;
@@ -599,6 +753,7 @@ static void update_downloads_tidy(const Path &dir, const char *version)
         wide_to_utf8(fd.cFileName, name, sizeof name);
         size_t n = strlen(name);
         bool part = n > 5 && !_stricmp(name + n - 5, ".part");
+        if (n > 15 && !_stricmp(name + n - 8, ".exe.sig")) name[n -= 4] = 0; // a download's record goes with it
         bool exe = n > 11 && !_stricmp(name + n - 4, ".exe");
         if (exe) name[n - 4] = 0;
         if (!part && !(exe && update_compare(name + 7, version) <= 0)) continue;

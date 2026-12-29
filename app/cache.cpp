@@ -120,7 +120,7 @@ static u64 cache_bytes(const Path &cache)
     return bytes;
 }
 
-// Empties every kind's folder in `cache` but `keep` and, with `share_young`, Share copies younger than
+// Empties every kind's folder in `cache` but `keep` (and its record, `keep`.sig) and, with `share_young`, Share copies younger than
 // CACHE_SHARE_KEEP_FT. Returns the bytes freed; *left: the files that couldn't go. Callers check cache_is_ours.
 static u64 cache_empty(const Path &cache, i32 *left, const Path &keep = {}, bool share_young = false)
 {
@@ -131,7 +131,8 @@ static u64 cache_empty(const Path &cache, i32 *left, const Path &keep = {}, bool
         if (!dir.s[0]) continue;
         bool shares = share_young && k == CACHE_SHARES;
         cache_walk(dir, [&](const Path &p, const WIN32_FIND_DATAW &fd) {
-            if (keep.s[0] && !_wcsicmp(p.s, keep.s)) return;
+            size_t kl = wcslen(keep.s);
+            if (kl && !_wcsnicmp(p.s, keep.s, kl) && (!p.s[kl] || !_wcsicmp(p.s + kl, L".sig"))) return; // and its record
             if (shares && cache_ft(fd.ftLastWriteTime) > young) return;
             SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
             if (DeleteFileW(p.s)) freed += cache_fd_bytes(fd);

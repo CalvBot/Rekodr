@@ -502,6 +502,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->wave_ms = 1;
     c->game_lookup = true;
     c->auto_update = true;
+    c->update_chip = true;
     c->tooltips = true;
     c->send_stats = true; // on, the setup asks
     c->send_crashes = false; // off until the player turns it on (the setup's Development page, or Options)
@@ -1367,6 +1368,7 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "dev_scrub_light")) boolean(&c->dev_scrub_light);
     else if (!strcmp(key, "dev_xmp_markers")) boolean(&c->dev_xmp_markers);
     else if (!strcmp(key, "auto_update")) boolean(&c->auto_update);
+    else if (!strcmp(key, "update_chip")) boolean(&c->update_chip);
     else if (!strcmp(key, "tooltips")) boolean(&c->tooltips);
     else if (!strcmp(key, "seen_version")) str_set(c->seen_version, value);
     else if (!strcmp(key, "flat_look")) boolean(&c->flat_look);
@@ -1873,6 +1875,7 @@ static void config_write(const Config &c, FILE *f)
     if (c.dev_scrub_light) boolean("dev_scrub_light", c.dev_scrub_light);
     if (!c.dev_xmp_markers) boolean("dev_xmp_markers", c.dev_xmp_markers);
     boolean("auto_update", c.auto_update);
+    boolean("update_chip", c.update_chip);
     boolean("tooltips", c.tooltips);
     fprintf(f, "seen_version = %s\n", c.seen_version);
     boolean("flat_look", c.flat_look);
