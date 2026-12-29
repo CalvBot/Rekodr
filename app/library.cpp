@@ -105,7 +105,7 @@ static u64 lib_size_time_key(u64 size, i64 mtime_us)
     return fnv64(&mtime_us, sizeof mtime_us, fnv64(&size, sizeof size));
 }
 
-// The key of the file at `path` from its size and time (lib_file_key); 0 when it can't be read
+// The key of the file at `path` from its size and time; 0 when it can't be read
 static u64 lib_file_key_w(const wchar_t *path)
 {
     WIN32_FILE_ATTRIBUTE_DATA fa = {};
@@ -3405,8 +3405,6 @@ static f32 badge(ImDrawList *dl, ImVec2 corner, bool right, bool bottom, const c
     return w;
 }
 
-static void fmt_count(i64 n, char *out, i32 cap); // options.cpp
-
 // ---------------------------------------------------------------------------------------------------------------
 // Controls the library, the player and the editor share. Generic enough to move to the kit in ui.cpp.
 
@@ -6402,17 +6400,8 @@ static i32 lib_find_file(const char *path)
     return -1;
 }
 
-// The card the library gives the file at `path` (UTF-8) once it lists it, from its size and time as the scan makes
-// it (a clash with another clip's adds its name; not looked for here). 0 when it can't be read.
-static u64 lib_file_key(const char *path)
-{
-    wchar_t w[MAX_PATH * 2];
-    utf8_to_wide(path, w, COUNT(w));
-    return lib_file_key_w(w);
-}
-
 // The card of the file at `file`: the listed item's, else for a file in the save folder (a clip just saved, not listed
-// yet) the one it will get (lib_file_key). 0 for any other file.
+// yet) the one it will get (lib_file_key_w). 0 for any other file.
 static u64 lib_card_key(const wchar_t *file)
 {
     char path[MAX_PATH * 3];

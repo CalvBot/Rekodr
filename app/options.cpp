@@ -3603,18 +3603,6 @@ static void opt_gb(f64 gb, char *out, i32 cap)
     else snprintf(out, cap, "%.1f %s", gb, unit);
 }
 
-// A count with thousands commas: 1,204
-static void fmt_count(i64 n, char *out, i32 cap)
-{
-    char d[32];
-    i32 len = snprintf(d, sizeof d, "%lld", n < 0 ? 0 : n), o = 0;
-    for (i32 i = 0; i < len && o < cap - 1; i++) {
-        if (i && (len - i) % 3 == 0 && o < cap - 2) out[o++] = ',';
-        out[o++] = d[i];
-    }
-    out[o] = 0;
-}
-
 // A row's name and line drawn by hand, for rows whose name is bold or whose line has its own colour and a dot.
 static void opt_row_lines(const char *name, ImFont *nf, const char *sub, u32 sub_col, bool dot, f32 max_x)
 {
