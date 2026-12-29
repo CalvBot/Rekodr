@@ -25,7 +25,7 @@
 
 import PLAYER from './player.txt';
 
-const WORKER_VERSION = '1.3.0';     // this code's version (x.y.z, as the update feed's), for /_check
+const WORKER_VERSION = '1.3.1';     // this code's version (x.y.z, as the update feed's), for /_check
 const FORMAT = 1;                   // page.json's format: this one and the one before are read in full, others as
                                     // a plain page with the video and its title
 const DATA_HOLD = 120;              // seconds a page's data is kept, so a renamed or paused clip's page shows it soon
@@ -873,20 +873,9 @@ async function s3(request, env, url) {
 // The links the Gate deleted to make room, for the app: "" when none.
 const removedXml = g => (g.removed?.length ? `<RekodrRemoved>${g.removed.join(',')}</RekodrRemoved>` : '');
 
-// A body that must be exactly `n` bytes: more or fewer fails the stream, so the part isn't stored.
-function counted(body, n) {
-  let seen = 0;
-  return body.pipeThrough(new TransformStream({
-    transform(chunk, c) {
-      seen += chunk.byteLength;
-      if (seen > n) c.error(new Error('too long'));
-      else c.enqueue(chunk);
-    },
-    flush(c) {
-      if (seen !== n) c.error(new Error('too short'));
-    },
-  }));
-}
+// A body that must be exactly `n` bytes, as a stream of known length, which R2 needs: more or fewer bytes fail it, so
+// the file or part isn't stored.
+const counted = (body, n) => body.pipeThrough(new FixedLengthStream(n));
 
 // A whole file at `key`, with its Content-Length; If-None-Match: * and If-Match: <etag> as S3 takes them (the
 // upload lock).

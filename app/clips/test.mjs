@@ -10,6 +10,28 @@ const src = readFileSync(join(here, 'worker.js'), 'utf8');
 const dir = mkdtempSync(join(tmpdir(), 'rekodr-worker-'));
 writeFileSync(join(dir, 'worker.mjs'), src.replace("import PLAYER from './player.txt';", "const PLAYER = 'player';"));
 const FORMAT = +/const FORMAT = (\d+);/.exec(src)[1];
+// R2 takes a stream only when its length is known: here, the readable half of a FixedLengthStream, which fails a body
+// of more or fewer bytes than it was made for, as the Workers runtime's does
+const sized = new WeakSet();
+globalThis.FixedLengthStream = class extends TransformStream {
+  constructor(n) {
+    let seen = 0;
+    super({
+      transform(chunk, c) {
+        seen += chunk.byteLength;
+        if (seen > n) c.error(new TypeError('too long'));
+        else c.enqueue(chunk);
+      },
+      flush(c) {
+        if (seen !== n) c.error(new TypeError('too short'));
+      },
+    });
+    sized.add(this.readable);
+  }
+};
+function knownLength(v) {
+  if (v instanceof ReadableStream && !sized.has(v)) throw new TypeError('Provided readable stream must have a known length');
+}
 const { default: worker, DayCount, Gate, dayAllowed, usageOf, chargesOf, watch } =
   await import(pathToFileURL(join(dir, 'worker.mjs')).href);
 rmSync(dir, { recursive: true, force: true });
@@ -48,6 +70,7 @@ function bucket(files) {
       return bytes ? { key, size: bytes.length, uploaded: new Date(files.uploaded?.[key] ?? Date.now()) } : null;
     },
     async put(key, text, opts) {
+      knownLength(text);
       files[key] = enc(text);
       (files.puts ??= []).push({ key, storageClass: opts?.storageClass });
     },
@@ -289,6 +312,7 @@ const wbucket = {
     const h = o?.onlyIf instanceof Headers ? o.onlyIf : new Headers();
     if (h.get('If-None-Match') === '*' && wfiles.has(k)) return null;
     if (h.has('If-Match') && (!wfiles.has(k) || `"e${wfiles.get(k).length}"` !== h.get('If-Match'))) return null;
+    knownLength(v);
     const b = await wbytes(v);
     wfiles.set(k, b);
     wtimes.set(k, wclock += 1000);
@@ -305,6 +329,7 @@ const wbucket = {
   resumeMultipartUpload(k, id) {
     return {
       async uploadPart(p, body) {
+        knownLength(body);
         wparts.get(id).parts[p] = await wbytes(body);
         return { partNumber: p, etag: `p${p}` };
       },
