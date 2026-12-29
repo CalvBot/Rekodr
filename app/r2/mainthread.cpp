@@ -1195,8 +1195,8 @@ static void r2_sign_in_cancel()
 // the budget alert once signed in. With `wjobs` (R2_WJ_*) the sign-in is for the Worker's changes waiting
 // (r2_run_wjobs) and leaves the setup's status as it is. With `reinstall` it sets up again and puts the Worker up
 // again (Reinstall Worker); the bucket, its clips and the links stay. Any other asks for Account Settings Read
-// and Workers Scripts Edit alone (CF_OAUTH_JOIN_SCOPE) and joins Rekodr's Worker when the account has one (r2_join_signin); `full`, the one after that found
-// none, asks for all the scopes and sets up.
+// and Workers Scripts Edit alone (CF_OAUTH_JOIN_SCOPE) and joins Rekodr's Worker when the account has one
+// (r2_join_signin); `full`, the one after that found none, asks for all the scopes and sets up.
 static void r2_sign_in(bool alert, u8 wjobs, bool reinstall, bool full)
 {
     r2_sign_in_cancel();
