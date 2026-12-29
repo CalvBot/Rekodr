@@ -441,7 +441,7 @@ static const char R2_UPDATE[] = "Update " APP_NAME " to keep sharing";
 // When the Worker feed has no release that reads this app's pages (workerupd.cpp), and when it can't be read at setup
 static const char R2_TOO_OLD[] = "This " APP_NAME " is too old for the clip pages. Update " APP_NAME ".";
 static const char R2_NO_SERVICE[] = "Can't reach " APP_NAME "'s service, try again later";
-static const char R2_NEEDS_SERVICE[] = "Clip pages need " APP_NAME "'s service: turn it on under Games";
+static const char R2_NEEDS_SERVICE[] = "Clip pages need " APP_NAME "'s service: turn it on in Options";
 static const char R2_DAY_SHARE[] =
     "Sharing paused until 00:00 UTC to stay inside Cloudflare's free monthly allowance";
 static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged, bool lost = false,

@@ -5809,7 +5809,8 @@ static bool g_opt_show_activity;
 static f64  g_opt_activity_lit; // ImGui time it was asked for
 static const f64 OPT_LIT_S = 1.5;
 
-// Options at the service's switch: General scrolled to it, its row lit for a moment (clip pages that need it)
+// Options at the service's switch, or at game lookup while that is off and keeps the switch off: General scrolled to
+// it, its row lit for a moment (clip pages that need the service)
 static bool g_opt_show_service;
 static f64  g_opt_service_lit;
 
@@ -7414,16 +7415,35 @@ static void opt_storage_names(Config &c)
     opt_card_end();
 }
 
+// Where options_show_service goes, at the cursor: scrolled to once, and lit for a moment; `h` is the row's height from
+// the frame before
+static void opt_service_mark(f32 h)
+{
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    if (g_opt_show_service) {
+        ImGui::SetScrollHereY(0.3f);
+        g_opt_show_service = false;
+    }
+    f64 lit = ImGui::GetTime() - g_opt_service_lit;
+    if (g_opt_service_lit > 0 && lit < OPT_LIT_S && h > 0)
+        ImGui::GetWindowDrawList()->AddRectFilled(a, ImVec2(a.x + ImGui::GetContentRegionAvail().x, a.y + h),
+                                                  col32(COL_ACCENT, 0.25f * (f32)(1 - lit / OPT_LIT_S)), kit_px(6));
+}
+
 static void opt_general_privacy(Config &c)
 {
     if (opt_section("PRIVACY", "Privacy policy")) g_app.ui.privacy_open = true;
     opt_card_begin();
+    ImVec2 lookup0 = ImGui::GetCursorScreenPos();
+    static f32 lookup_h; // the row's height, from the frame before
+    if (!c.game_lookup) opt_service_mark(lookup_h); // the service's switch is off while games aren't looked up
     opt_wrap();
     if (opt_row_toggle("Look up games online", "Names, icons and art for your games. Sends each game's exe and folder names, store id and other install clues, such as which mods it uses, plus what you search for and pick; counted per game to name games better. Never a path. Applies from the next start",
                        "##lookup", &c.game_lookup)) {
         log_line("options: look up games %s", c.game_lookup ? "on" : "off");
         options_apply(0);
     }
+    lookup_h = ImGui::GetCursorScreenPos().y - lookup0.y;
     ImGui::BeginDisabled(!c.game_lookup);
     opt_wrap();
     if (opt_row_toggle("Send usage stats", "Once a day: version, Windows build, encoder, fps and height, counts of clips, saves, shares, links and slow-PC warnings, and per game the play time and clips. How it runs: your CPU, graphics card, RAM and monitors (models and sizes), load and lost frames while recording, start, save, share and upload times, crashes, and which features you use. Your settings when they change, at most weekly: values only, for folders, keys, hotkeys and anything you typed only whether you changed it. With sharing set up, if Cloudflare charges you or a limit stops sharing: one report with your clip pages' counters and a few scrubbed sharing log lines. No names, paths or files",
@@ -7456,14 +7476,7 @@ static void opt_general_games(Config &c)
     bool service = c.art_service.s[0] != 0;
     ImVec2 lit0 = ImGui::GetCursorScreenPos();
     static f32 lit_h; // the row's height, from the frame before
-    if (g_opt_show_service) { // asked for from the clip pages' setup: scrolled to, once
-        ImGui::SetScrollHereY(0.3f);
-        g_opt_show_service = false;
-    }
-    f64 lit = ImGui::GetTime() - g_opt_service_lit;
-    if (g_opt_service_lit > 0 && lit < OPT_LIT_S && lit_h > 0)
-        ImGui::GetWindowDrawList()->AddRectFilled(lit0, ImVec2(lit0.x + ImGui::GetContentRegionAvail().x, lit0.y + lit_h),
-                                                  col32(COL_ACCENT, 0.25f * (f32)(1 - lit / OPT_LIT_S)), kit_px(6));
+    if (c.game_lookup) opt_service_mark(lit_h);
     opt_wrap();
     if (opt_row_toggle("Art from " APP_NAME "'s service", "Names and art from Discord, SteamGridDB and IGDB. Sends the exe's name, its folders' names, store ids and other install clues, such as its mods",
                        "##artservice", &service)) {
