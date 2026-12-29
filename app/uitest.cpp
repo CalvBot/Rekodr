@@ -3572,11 +3572,107 @@ static const UitStep UIT_SOUNDS[] = {
     {UIT_END},
 };
 
+// small-set, then small-kept after a restart (prove.py small): the playback volume is one for the Timeline, the
+// Library's player and the editor, and M mutes and Space plays and pauses in each; a theme picked in Options and the
+// volume are kept over the restart. Each logs "uitest: small volume <v> theme <t>".
+static i32 row_theme_of(const Config &c); // config.cpp
+static f32 g_uit_small_volume;
+static void uit_show_timeline() { g_app.ui.screen = SCREEN_TIMELINE; }
+static bool uit_tl_volume_shown() { return g_app.ui.screen == SCREEN_TIMELINE && uit_find("Volume"); }
+static void uit_small_note() { g_uit_small_volume = g_app.config.play_volume; }
+static bool uit_small_same()
+{
+    return !g_app.config.play_muted && fabsf(g_app.config.play_volume - g_uit_small_volume) < 0.0005f;
+}
+static bool uit_tl_unmuted_same() { return uit_small_same(); }
+static bool uit_tl_playing() { return g_app.timeline.playing; }
+static bool uit_lp_playing() { return g_app.library.player.open && !g_app.library.player.paused; }
+static bool uit_ed_playing() { return !g_app.editor.player.paused; }
+static bool uit_ed_paused() { return g_app.editor.player.paused; }
+static bool uit_theme_ocean() { return row_theme_of(g_app.config) == 2; } // ROW_THEMES: Softened, Pastel, Ocean, Neon
+static void uit_small_log()
+{
+    log_line("uitest: small volume %.4f theme %d", g_app.config.play_volume, row_theme_of(g_app.config));
+}
+static const UitStep UIT_SMALL_SET[] = {
+    uit_do(uit_show_timeline),
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 30000),
+    uit_do(uit_view_close),
+    uit_wait(uit_tl_volume_shown, "the Timeline shows its volume", 10000),
+    uit_settle(1000),
+    uit_wheel("Volume", -1, 3, 0),
+    uit_wait(uit_tl_quieter, "Timeline: the wheel over the slider turns it down", 3000),
+    uit_settle(1500), // the wheel's change is saved once it rests
+    uit_do(uit_small_note),
+    uit_key(ImGuiKey_M),
+    uit_wait(uit_tl_muted, "Timeline: M mutes", 3000),
+    uit_key(ImGuiKey_M),
+    uit_wait(uit_tl_unmuted_same, "Timeline: M unmutes, at the same volume", 3000),
+    uit_key(ImGuiKey_Space),
+    uit_wait(uit_tl_playing, "Timeline: Space plays", 5000),
+    uit_key(ImGuiKey_Space),
+    uit_wait(uit_tl_paused, "Timeline: Space pauses", 3000),
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_click("card 0"),
+    uit_wait(uit_lp_open, "a click on a card plays it", 20000),
+    uit_wait(uit_small_same, "Library's player: the Timeline's volume", 1000),
+    uit_key(ImGuiKey_M),
+    uit_wait(uit_tl_muted, "Library's player: M mutes", 3000),
+    uit_key(ImGuiKey_M),
+    uit_wait(uit_small_same, "Library's player: M unmutes, at the same volume", 3000),
+    uit_wait(uit_lp_playing, "Library's player: playing", 3000),
+    uit_key(ImGuiKey_Space),
+    uit_wait(uit_lp_paused, "Library's player: Space pauses", 3000),
+    uit_key(ImGuiKey_Space),
+    uit_wait(uit_lp_playing, "Library's player: Space plays", 3000),
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards again", 20000),
+    uit_rclick("card 0"), uit_settle(),
+    uit_click("Edit"),
+    uit_wait(uit_editor_ready, "the editor shows the clip", 15000),
+    uit_wait(uit_small_same, "editor: the Timeline's volume", 1000),
+    uit_key(ImGuiKey_M),
+    uit_wait(uit_tl_muted, "editor: M mutes", 3000),
+    uit_key(ImGuiKey_M),
+    uit_wait(uit_small_same, "editor: M unmutes, at the same volume", 3000),
+    uit_wait(uit_ed_paused, "editor: paused at the start", 3000),
+    uit_key(ImGuiKey_Space),
+    uit_wait(uit_ed_playing, "editor: Space plays", 3000),
+    uit_key(ImGuiKey_Space),
+    uit_wait(uit_ed_paused, "editor: Space pauses", 3000),
+    uit_click("Options"), uit_settle(),
+    uit_click("General"), uit_settle(),
+    uit_click("Ocean"),
+    uit_wait(uit_theme_ocean, "Options: the Ocean theme is picked", 3000),
+    uit_settle(1000),
+    uit_do(uit_small_log),
+    {UIT_END},
+};
+static const UitStep UIT_SMALL_KEPT[] = {
+    uit_do(uit_show_timeline),
+    uit_wait(uit_tl_volume_shown, "the Timeline shows its volume", 30000),
+    uit_wait(uit_theme_ocean, "the Ocean theme is kept", 1000),
+    uit_do(uit_small_log),
+    {UIT_END},
+};
+
+// enter and quick-done, for prove.py enter: Enter as the Timeline's key (a save of what's picked), and the quick
+// save's end, back to the game
+static void tl_quick_done(); // timeline.cpp
+static const UitStep UIT_ENTER[] = {uit_key(ImGuiKey_Enter), {UIT_END}};
+static const UitStep UIT_QUICK_DONE[] = {uit_do(tl_quick_done), {UIT_END}};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
 } UIT_SCRIPTS[] = {
     {"card-play", UIT_CARD_PLAY},
+    {"small-set", UIT_SMALL_SET},
+    {"small-kept", UIT_SMALL_KEPT},
+    {"enter", UIT_ENTER},
+    {"quick-done", UIT_QUICK_DONE},
     {"game-pick", UIT_GAME_PICK},
     {"video-style", UIT_VIDEO_STYLE},
     {"video-style-kept", UIT_VIDEO_STYLE_KEPT},
