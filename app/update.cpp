@@ -43,6 +43,7 @@ struct Update {
     char error[160];
     bool newest;      // the last check found this version is the newest
     bool held;        // the last check found a newer one and left its download until no game is played
+    bool refused;     // the last check's feed or download got no answer, or one other than 200 (403, 429)
     HANDLE thread, wake;
     volatile LONG stop;
 };
@@ -271,7 +272,7 @@ static bool update_check_once(bool asked)
     }
     if (!url[0]) return false;
     g_update.error[0] = 0;
-    g_update.newest = g_update.held = false;
+    g_update.newest = g_update.held = g_update.refused = false;
     InterlockedExchange(&g_update.state, UPDATE_CHECKING);
     static char json[1 << 16];
     u8 key[64];
@@ -279,6 +280,7 @@ static bool update_check_once(bool asked)
     char url8[600];
     wide_to_utf8(url, url8, sizeof url8);
     i64 n = update_get(url8, L"Accept: application/vnd.github+json", sizeof json, json, 0, 0);
+    g_update.refused = n < 0;
     if (n < 0 || !update_key(key) || !update_parse(json, n, key, &m)) {
         InterlockedExchange(&g_update.state, UPDATE_IDLE); // quiet: the next check tries again
         return false;
@@ -322,6 +324,7 @@ static bool update_check_once(bool asked)
     }
     FILE *f = _wfopen(part.s, L"wb");
     i64 got = f ? update_get(m.url, 0, m.size, 0, f, hash) : (update_fail("couldn't write %ls", part.s), -1);
+    g_update.refused = f && got < 0;
     if (f) fclose(f);
     u8 h[32];
     char hex[65] = {};
@@ -355,6 +358,15 @@ static Path update_ready_file() { return g_update.state == UPDATE_READY ? g_upda
 // One check at a time, the thread's or Check for updates'
 static volatile LONG g_update_running;
 
+// How long the thread waits after a check: 15 s while a download waits for the game to end, an hour after the feed
+// or download was refused or unreachable, else a day
+static const DWORD UPDATE_DAY_MS = 24 * 3600 * 1000, UPDATE_RETRY_MS = 3600 * 1000, UPDATE_GAME_MS = 15 * 1000;
+static DWORD update_next_wait()
+{
+    if (g_update.held) return UPDATE_GAME_MS;
+    return g_update.refused ? UPDATE_RETRY_MS : UPDATE_DAY_MS;
+}
+
 static DWORD WINAPI update_thread(void *)
 {
     DWORD wait = 60 * 1000;
@@ -362,16 +374,12 @@ static DWORD WINAPI update_thread(void *)
         WaitForSingleObject(g_update.wake, wait);
         if (g_update.stop) break;
         if (g_update.state == UPDATE_READY) break; // Check for updates found one
-        wait = 24 * 3600 * 1000;
-        if (g_update.held && g_app.audio.game.s[0]) { // the held download goes once the game ends
-            wait = 15 * 1000;
-            continue;
-        }
+        if (g_update.held && g_app.audio.game.s[0]) continue; // the held download goes once the game ends
         if (InterlockedCompareExchange(&g_update_running, 1, 0)) continue; // Check for updates is checking
         bool ready = update_check_once(false);
         InterlockedExchange(&g_update_running, 0);
         if (ready) break;
-        if (g_update.held) wait = 15 * 1000;
+        wait = update_next_wait();
     }
     return 0;
 }

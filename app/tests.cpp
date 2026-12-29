@@ -29731,6 +29731,7 @@ struct TestWeb {
     const char     *release;                // the answer to /release, a stand-in update feed
     const char     *setup; i32 setup_len;   // and to /setup
     volatile LONG   setups;                 // how often /setup was fetched
+    const char     *refuse;                 // when set, the status line /release answers with ("429 Too Many Requests")
 };
 
 static DWORD WINAPI test_web_run(void *arg)
@@ -29770,9 +29771,11 @@ static DWORD WINAPI test_web_run(void *arg)
         else if (w.release && strstr(req, " /release ")) out = w.release, out_len = (i32)strlen(out);
         else if (w.setup && strstr(req, " /setup ")) out = w.setup, out_len = w.setup_len, InterlockedIncrement(&w.setups);
         bool found = out_len || strstr(req, " /echo ");
+        const char *line = found ? "200 OK" : "404 Not Found";
+        if (w.refuse && strstr(req, " /release ")) line = w.refuse, found = false;
         if (!found) out = "nope", out_len = 4;
         i32 n = snprintf(head, sizeof head, "HTTP/1.1 %s\r\nETag: \"abc\"\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
-                         found ? "200 OK" : "404 Not Found", out_len);
+                         line, out_len);
         send(s, head, n, 0);
         for (i32 at = 0; at < out_len;) {
             int sent = send(s, out + at, out_len - at, 0);
@@ -29886,12 +29889,26 @@ TEST(test_update_check_now)
     T(test_asked_wait() && g_update_asked == ASKED_FAILED);
     update_asked_text(text, sizeof text);
     T(strstr(text, "no v<version> tag") != 0);
+    T(!g_update.refused && update_next_wait() == UPDATE_DAY_MS); // an answer, if not a release: the next check is a day on
+
+    // A feed that refuses (GitHub's 403 or 429) or can't be reached is asked again in an hour
+    w.refuse = "429 Too Many Requests";
+    T(!update_check_once(false) && g_update.refused && update_next_wait() == UPDATE_RETRY_MS);
+    w.refuse = "403 Forbidden";
+    T(!update_check_once(false) && g_update.refused && update_next_wait() == UPDATE_RETRY_MS);
+    w.refuse = 0;
+    wchar_t gone[96];
+    swprintf(gone, COUNT(gone), L"http://127.0.0.1:1/release"); // nothing listens on port 1
+    SetEnvironmentVariableW(L"REKODR_UPDATE_API", gone);
+    T(!update_check_once(false) && g_update.refused && update_next_wait() == UPDATE_RETRY_MS);
+    SetEnvironmentVariableW(L"REKODR_UPDATE_API", wapi);
 
     feed("0.0.1");
     update_check_now();
     T(test_asked_wait() && g_update_asked == ASKED_NEWEST);
     update_asked_text(text, sizeof text);
     T(!strncmp(text, "Up to date. Checked at ", 23));
+    T(!g_update.refused && update_next_wait() == UPDATE_DAY_MS); // a good check: a day on
 
     // The version folder a download unpacks into, beside tests.exe. A test copy's own deletes leave it when that is
     // outside its home (as on a build server), so the test clears it itself.
@@ -29910,6 +29927,7 @@ TEST(test_update_check_now)
     Str64 keep_game = g_app.audio.game;
     str_set(g_app.audio.game.s, "game.exe");
     T(!update_check_once(false) && g_update.held && g_update.state == UPDATE_IDLE && w.setups == 0);
+    T(update_next_wait() == UPDATE_GAME_MS);
     g_app.audio.game = {};
     T(update_check_once(false) && !g_update.held && g_update.state == UPDATE_READY && w.setups == 1);
     DeleteFileW(g_update.exe.s);
