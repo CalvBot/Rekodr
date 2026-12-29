@@ -580,6 +580,9 @@ TEST(test_r2)
                                       "fill=\\\"none\\\" cx=\\\"7\\\" cy=\\\"7\\\" r=\\\"4\\\" stroke-width=\\\"2\\\"/>");
         T(kill && !strstr(kill + 20, "id=\\\"ei-kill\\\"") && strstr(js, "<symbol id=\\\"ei-dot\\\""));
         T(strstr(js, "$('ei-'+m[2])?m[2]:'dot'") && strstr(js, "done()})()\n"));
+        // REKODR_PLAYER_OUT names a file: the player is written there as it is, a Worker release's player.txt
+        wchar_t pout[MAX_PATH];
+        if (GetEnvironmentVariableW(L"REKODR_PLAYER_OUT", pout, COUNT(pout))) T(write_whole_file(pout, js));
         T(r2_player_js(js, 1024) == 0);
     }
     // A page marker: its icon from the detail (a kill by its weapon's class, a headshot), the weapon after the note
