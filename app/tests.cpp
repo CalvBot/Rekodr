@@ -29482,8 +29482,13 @@ TEST(test_update_check_now)
     T(test_asked_wait() && g_update_asked == ASKED_FOUND);
 
     // Update pressed while a save runs waits for it, and the tick lets it go once the save is done (no update
-    // ready by then here, so nothing swaps)
+    // ready by then here, so nothing swaps). Shares other tests left are set aside.
     i32 keep_jobs = g_app.saving.jobs_running;
+    static R2Job keep_r2[COUNT(g_r2.jobs)];
+    AcquireSRWLockExclusive(&g_r2.lock);
+    memcpy(keep_r2, g_r2.jobs, sizeof keep_r2);
+    memset(g_r2.jobs, 0, sizeof g_r2.jobs);
+    ReleaseSRWLockExclusive(&g_r2.lock);
     g_app.saving.jobs_running = 1;
     update_press();
     T(update_waits_for_jobs() && g_update.state == UPDATE_READY);
@@ -29494,6 +29499,9 @@ TEST(test_update_check_now)
     update_after_jobs_tick();
     T(!update_waits_for_jobs() && g_update.state == UPDATE_IDLE);
     g_app.saving.jobs_running = keep_jobs;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    memcpy(g_r2.jobs, keep_r2, sizeof keep_r2);
+    ReleaseSRWLockExclusive(&g_r2.lock);
 
     install_delete_now(unpacked.s);
     DeleteFileW(g_update.exe.s);
