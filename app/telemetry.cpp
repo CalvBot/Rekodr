@@ -498,7 +498,7 @@ static void tel_settings_json(const Config &c, const Config &d, char *out, i32 c
     bool hotkey = c.hotkey_count != d.hotkey_count;
     for (i32 i = 0; i < c.hotkey_count && !hotkey; i++) {
         const Hotkey &a = c.hotkeys[i], &b = d.hotkeys[i];
-        hotkey = strcmp(a.keys.s, b.keys.s) || strcmp(a.action.s, b.action.s) || strcmp(a.hold.s, b.hold.s) ||
+        hotkey = strcmp(a.keys.s, b.keys.s) || strcmp(a.action.s, b.action.s) ||
                  strcmp(a.game.s, b.game.s);
     }
     bool sounds = c.custom_sounds != d.custom_sounds || c.sound_volume != d.sound_volume;

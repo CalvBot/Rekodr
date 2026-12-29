@@ -123,23 +123,6 @@ static u32 hotkey_pads_now()
     return b;
 }
 
-// Whether a hotkey's keys are held right now: its key or mouse button (modifiers aside), or all its controller
-// buttons.
-static bool hotkey_down(const HotkeyKeys &k)
-{
-    if (k.pad) return (hotkey_pads_now() & k.pad) == k.pad;
-    return (GetAsyncKeyState((int)k.vk) & 0x8000) != 0;
-}
-
-// Tap or hold: a hotkey with a hold action waits after its press. Let go first and it's a tap; still held after
-// HOTKEY_HOLD_MS and it's a hold, which acts then without waiting for the release.
-static const u64 HOTKEY_HOLD_MS = 400;
-enum HoldVerdict { HOLD_WAIT, HOLD_TAP, HOLD_HELD };
-static HoldVerdict hotkey_hold_verdict(bool down, u64 held_ms)
-{
-    return !down ? HOLD_TAP : held_ms >= HOTKEY_HOLD_MS ? HOLD_HELD : HOLD_WAIT;
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The input thread: the mouse hook and the controller reads.
 
@@ -441,38 +424,8 @@ static void hotkeys_refused_told(const char *list, char *title, i32 cap)
     else snprintf(title, cap, "%d hotkeys don't work", fresh);
 }
 
-#define TIMER_HOLD 2 // while a hotkey with a hold action is down: tap or hold
-
-// The hotkey whose keys are down, while it's not yet known whether it's a tap or a hold.
-// at_us: when it was pressed, kept until the next one.
-static struct { i32 index = -1; u64 since; i64 at_us; HotkeyKeys keys; } g_hotkey_hold;
-
-// Hotkey i was pressed at at_us (its WM_HOTKEY): the action to run now, or 0. One with a hold action waits to be told
-// apart from a tap: hotkey_hold_tick, on hwnd's TIMER_HOLD, gives its action then.
-static const char *hotkey_pressed(HWND hwnd, const Config &c, i32 i, i64 at_us)
+// Hotkey i was pressed (its WM_HOTKEY): its action, or 0 for none. A tap and a hold do the same.
+static const char *hotkey_pressed(const Config &c, i32 i)
 {
-    if (i < 0 || i >= c.hotkey_count || g_hotkey_hold.index >= 0) return 0; // still telling the last press apart
-    const Hotkey &h = c.hotkeys[i];
-    if (!h.hold.s[0] || !hotkey_parse(h.keys.s, &g_hotkey_hold.keys)) return h.action.s;
-    g_hotkey_hold.index = i;
-    g_hotkey_hold.since = GetTickCount64();
-    g_hotkey_hold.at_us = at_us;
-    SetTimer(hwnd, TIMER_HOLD, 15, 0);
-    return 0;
-}
-
-// TIMER_HOLD: the held hotkey's action once it is known to be a tap or a hold, else 0.
-static const char *hotkey_hold_tick(HWND hwnd, const Config &c)
-{
-    i32 i = g_hotkey_hold.index;
-    HoldVerdict v = i < 0 || i >= c.hotkey_count
-                        ? HOLD_TAP
-                        : hotkey_hold_verdict(hotkey_down(g_hotkey_hold.keys), GetTickCount64() - g_hotkey_hold.since);
-    if (v == HOLD_WAIT) return 0;
-    KillTimer(hwnd, TIMER_HOLD);
-    g_hotkey_hold.index = -1;
-    if (i < 0 || i >= c.hotkey_count) return 0;
-    const Hotkey &h = c.hotkeys[i];
-    log_line("hotkey %s %s", h.keys.s, v == HOLD_HELD ? "held" : "tapped");
-    return v == HOLD_HELD ? h.hold.s : h.action.s;
+    return i >= 0 && i < c.hotkey_count ? c.hotkeys[i].action.s : 0;
 }

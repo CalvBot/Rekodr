@@ -158,7 +158,6 @@ static const ClipAudio CLIP_AUDIO_DEFAULT = {MIX_GAMES | MIX_CHAT | MIX_APPS | M
 struct Hotkey {
     Str64 keys;   // "Alt+F7"
     Str64 action; // "save 30s" | "timeline" | "open" | "pause"
-    Str64 hold;   // what holding the keys does instead, "save 3m"; "" = holding is the same as a tap
     Str64 game;   // "" = every game and the desktop; a game's exe = only while it's played, where it wins over an
                   // every-game hotkey on the same keys
 };

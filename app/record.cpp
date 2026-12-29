@@ -1038,12 +1038,9 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_EVENT: return 0; // drained by the loop
     case WM_HOTKEY: {
         i64 at = posted_us(now_us(), GetTickCount(), (u32)GetMessageTime());
-        rr_hotkey_run(hotkey_pressed(hwnd, g_app.config, hotkey_of(wp), at), at);
+        rr_hotkey_run(hotkey_pressed(g_app.config, hotkey_of(wp)), at);
         return 0;
     }
-    case WM_TIMER:
-        if (wp == TIMER_HOLD) rr_hotkey_run(hotkey_hold_tick(hwnd, g_app.config), g_hotkey_hold.at_us);
-        return 0;
     case WM_APP_CONFIG:
         rr_reread();
         if (g_rr.reread) rr_follow_settings(); // a changed step-down all the same

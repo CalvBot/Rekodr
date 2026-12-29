@@ -2296,11 +2296,11 @@ static void options_apps()
 static const char *ACTION_LABELS[] = {"Save the last", "Add a marker", "Recording", "Open Rekodr"};
 enum { ACT_SAVE, ACT_MARK, ACT_RECORDING, ACT_OPEN };
 enum { MARK_DEFAULT, MARK_ADVANCED, MARK_CUSTOM };
-struct ActionChoice { const char *label, *command, *tip; };
+struct ActionChoice { const char *label, *command, *note; }; // note: under its name in the list, and its tooltip
 static const ActionChoice MARK_CHOICES[] = {
-    {"Default", "mark", "Just a marker. No pop-up, you keep playing"},
-    {"Advanced", "mark ask", "The pop-up opens: type a note, pick a colour"},
-    {"Custom", "mark red", "This colour and note every time. No pop-up"},
+    {"Default", "mark", "Adds a marker. Nothing pops up, you keep playing"},
+    {"Advanced", "mark ask", "A pop-up on each press: choose the colour and type a note"},
+    {"Custom", "mark red", "Always the colour and note you set here"},
 };
 static const ActionChoice RECORDING_CHOICES[] = {
     {"On / off", "toggle", "One key turns recording off, and on again"},
@@ -2382,9 +2382,6 @@ static void set_save_action(Str64 *action, f64 amount, i32 unit)
 {
     snprintf(action->s, sizeof action->s, "save %g%c", amount, "smh"[unit]);
 }
-
-// The hold length's units, and "Off" to make holding the same as a tap.
-static const char *HOLD_UNITS[] = {"sec", "min", "hr", "Off"};
 
 // The name hotkey_parse knows for an ImGui key, or 0.
 static const char *key_name(ImGuiKey k)
@@ -2563,15 +2560,15 @@ static void options_hotkeys()
     // The columns at their full widths, all narrower together on a narrow window, so a warning still has room
     // before the remove button
     f32 del_x = x1 - fh + dp(6), keys_x = x0 - dp(6);
-    f32 widths = dp(210 + 140 + 160 + 56 + 76 + 56 + 76), gaps = dp(12 + 12 + 10 + 6 + 14 + 6 + 14);
+    f32 widths = dp(210 + 140 + 160 + 208), gaps = dp(12 + 12 + 10 + 14);
     f32 s = fminf(1, fmaxf(0.7f, (del_x - dp(12) - keys_x - gaps - dp(160)) / widths));
     f32 keys_w = floorf(dp(210) * s);
     f32 game_x = keys_x + keys_w + dp(12), game_w = floorf(dp(140) * s);
     f32 act_x = game_x + game_w + dp(12), act_w = floorf(dp(160) * s);
     f32 amt_x = act_x + act_w + dp(10), amt_w = floorf(dp(56) * s);
     f32 unit_x = amt_x + amt_w + dp(6), unit_w = floorf(dp(76) * s);
-    f32 hold_x = unit_x + unit_w + dp(14), hold_unit_x = hold_x + amt_w + dp(6);
-    f32 warn_x = hold_unit_x + unit_w + dp(14);
+    f32 set_w = floorf(dp(208) * s); // the SETTING column: a save's length, or another action's choice
+    f32 warn_x = amt_x + set_w + dp(14);
     f32 pad = ImGui::GetStyle().FramePadding.x;
 
     opt_find_force(any);
@@ -2579,8 +2576,7 @@ static void options_hotkeys()
     opt_caption(x0, "KEYS");
     opt_caption(game_x + pad, "GAME");
     opt_caption(act_x + pad, "ACTION");
-    opt_caption(amt_x + pad, "CHOICE");
-    opt_caption(hold_x + pad, "HOLD");
+    opt_caption(amt_x + pad, "SETTING");
     opt_row_end();
     for (i32 r = 0; r < rows; r++) {
         i32 i = page * rows + r;
@@ -2649,22 +2645,21 @@ static void options_hotkeys()
         if (opt_combo("##action", ACTION_LABELS, 0, COUNT(ACTION_LABELS), &act, act_w, 0, act < 0 ? h->action.s : 0)) {
             str_set(h->action.s, act == ACT_SAVE ? "save 30s" : ACTION_CHOICES[act].list[0].command);
             choice = 0;
-            h->hold = {}; // only a save has a hold length
             log_line("options: hotkey %s does %s", h->keys.s, h->action.s);
             options_apply(APPLY_HOTKEYS);
         }
 
         // Any other action's choice, where a save's length is; a Custom marker's colour and note after it
-        f32 choice_w = hold_x + amt_w - amt_x, row_warn_x = warn_x;
+        f32 choice_w = set_w, row_warn_x = warn_x;
         if (act > ACT_SAVE) {
             const ActionChoices &cs = ACTION_CHOICES[act];
-            const char *labels[8];
+            const char *labels[8], *notes[8];
             static_assert(COUNT(OPEN_CHOICES) <= COUNT(labels) && COUNT(MARK_CHOICES) <= COUNT(labels) &&
                               COUNT(RECORDING_CHOICES) <= COUNT(labels), "room for each action's choices");
-            for (i32 k = 0; k < cs.count; k++) labels[k] = cs.list[k].label;
+            for (i32 k = 0; k < cs.count; k++) labels[k] = cs.list[k].label, notes[k] = cs.list[k].note;
             ImGui::SetCursorScreenPos(ImVec2(amt_x, cy));
-            bool picked = opt_combo("##choice", labels, 0, cs.count, &choice, choice_w);
-            kit_tip(cs.list[choice].tip);
+            bool picked = opt_combo("##choice", labels, notes, cs.count, &choice, choice_w);
+            kit_tip(cs.list[choice].note);
             if (picked) {
                 str_set(h->action.s, cs.list[choice].command);
                 log_line("options: hotkey %s does %s", h->keys.s, act == ACT_MARK ? "a marker" : h->action.s);
@@ -2697,7 +2692,7 @@ static void options_hotkeys()
         i32 unit = 0;
         bool save = act == ACT_SAVE;
         if (save) save_length(h->action.s, &amount, &unit);
-        // Only a save has a length; the other actions leave the column empty (it keeps its place).
+        // A save's length, in the SETTING column where the other actions have their choice
         if (save) {
             ImGui::SetCursorScreenPos(ImVec2(amt_x, cy));
             if (opt_number("##amount", &amount, 0.1, 100000, amt_w)) {
@@ -2710,29 +2705,6 @@ static void options_hotkeys()
                 set_save_action(&h->action, amount, unit);
                 log_line("options: hotkey %s does %s", h->keys.s, h->action.s);
                 options_apply(APPLY_HOTKEYS);
-            }
-
-            // Holding the keys: a second length, or a quiet button in the same place to add one
-            ImGui::SetCursorScreenPos(ImVec2(hold_x, cy));
-            if (!h->hold.s[0]) {
-                if (kit_button(ICON_ADD "  Hold", hot ? KIT_SECONDARY : KIT_GHOST, ImVec2(hold_unit_x + unit_w - hold_x, 0))) {
-                    str_set(h->hold.s, "save 3m");
-                    log_line("options: hotkey %s held does %s", h->keys.s, h->hold.s);
-                    options_apply(APPLY_HOTKEYS);
-                }
-            } else {
-                f64 hold_amount;
-                i32 hold_unit;
-                save_length(h->hold.s, &hold_amount, &hold_unit);
-                bool changed = opt_number("##holdamount", &hold_amount, 0.1, 100000, amt_w);
-                ImGui::SetCursorScreenPos(ImVec2(hold_unit_x, cy));
-                changed |= opt_combo("##holdunit", HOLD_UNITS, 0, COUNT(HOLD_UNITS), &hold_unit, unit_w);
-                if (changed) {
-                    if (hold_unit == COUNT(HOLD_UNITS) - 1) h->hold = {};
-                    else set_save_action(&h->hold, hold_amount, hold_unit);
-                    log_line("options: hotkey %s held does %s", h->keys.s, h->hold.s[0] ? h->hold.s : "the same");
-                    options_apply(APPLY_HOTKEYS);
-                }
             }
         }
 

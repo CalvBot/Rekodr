@@ -1475,15 +1475,14 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "timeline_mic")) str_set(c->timeline_mic, value);
     else if (!strcmp(key, "dev_log")) boolean(&c->dev_log);
     else if (!strcmp(key, "hotkey")) {
-        // hotkey = Alt+F7 | save 30s | save 3m (held) | game.exe (only in it)
-        char *f[4] = {};
-        if (split_fields(value, f, 4) >= 2 && c->hotkey_count < COUNT(c->hotkeys)) {
+        // hotkey = Alt+F7 | save 30s | game.exe (only in it)
+        char *f[3] = {};
+        if (split_fields(value, f, 3) >= 2 && c->hotkey_count < COUNT(c->hotkeys)) {
             Hotkey *h = &c->hotkeys[c->hotkey_count++];
             *h = {};
             str_set(h->keys.s, f[0]);
             str_set(h->action.s, f[1]);
-            if (f[2]) str_set(h->hold.s, f[2]);
-            if (f[3]) str_set(h->game.s, f[3]);
+            if (f[2]) str_set(h->game.s, f[2]);
         }
     } else if (!strcmp(key, "app")) {
         // app = overwatch.exe | Overwatch | game | ask | bitrate | fps | rate control | quality | preset | height |
@@ -1987,12 +1986,11 @@ static void config_write(const Config &c, FILE *f)
     fprintf(f, "auto_marks_open = %s\n", c.am_open);
     fprintf(f, "editor_top = %g\neditor_side = %g\neditor_lane = %d\neditor_zoom_view = %d\n", c.editor_top, c.editor_side,
             c.editor_lane, c.editor_zoom_view);
-    fprintf(f, "\n# hotkey = keys | action | action when held | the one game it's for\n");
+    fprintf(f, "\n# hotkey = keys | action | the one game it's for\n");
     if (!c.hotkey_count) fprintf(f, "hotkeys = none\n");
     for (i32 i = 0; i < c.hotkey_count; i++) {
         const Hotkey &h = c.hotkeys[i];
         fprintf(f, "hotkey = %s | %s", h.keys.s, h.action.s);
-        if (h.hold.s[0] || h.game.s[0]) fprintf(f, " | %s", h.hold.s);
         if (h.game.s[0]) fprintf(f, " | %s", h.game.s);
         fprintf(f, "\n");
     }

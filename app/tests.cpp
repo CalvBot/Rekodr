@@ -15494,10 +15494,12 @@ TEST(test_hotkey_commands)
 
 TEST(test_hotkey_choices)
 {
-    // Each action and choice Options lists writes a command main knows, and that command picks the same again
+    // Each action and choice Options lists writes a command main knows, and that command picks the same again. Each
+    // choice has a note for under its name and its tooltip
     for (i32 a = 1; a < COUNT(ACTION_CHOICES); a++)
         for (i32 k = 0; k < ACTION_CHOICES[a].count; k++) {
             const char *command = ACTION_CHOICES[a].list[k].command;
+            T(ACTION_CHOICES[a].list[k].note && ACTION_CHOICES[a].list[k].note[0]);
             i32 choice = -1;
             T(action_index(command, &choice) == a && choice == k);
             char cmd[64];
@@ -15581,13 +15583,6 @@ TEST(test_hotkeys)
     T(!hotkey_pad_fired(lb | a, lb | a, mask));               // held: once
     T(!hotkey_pad_fired(lb | a, lb, mask));
     T(!hotkey_pad_fired(0, a, 0));
-
-    // Tap or hold: let go first and it's a tap; still down at HOTKEY_HOLD_MS and it's a hold
-    T(hotkey_hold_verdict(true, 0) == HOLD_WAIT);
-    T(hotkey_hold_verdict(true, HOTKEY_HOLD_MS - 1) == HOLD_WAIT);
-    T(hotkey_hold_verdict(false, 100) == HOLD_TAP);
-    T(hotkey_hold_verdict(true, HOTKEY_HOLD_MS) == HOLD_HELD);
-    T(hotkey_hold_verdict(false, HOTKEY_HOLD_MS + 500) == HOLD_TAP); // released before the check saw it held
 
     // The tray's Save clip: the first save hotkey's length, else 30 s
     static Config c;
@@ -16681,21 +16676,13 @@ TEST(test_settings_round_trip)
         none.hotkey_count = 0;
         T(config_save(none, paths) && config_load(&back, paths) && back.hotkey_count == 0);
         T(config_save(a, paths) && config_load(&back, paths) && back.hotkey_count == 1); // and one comes back as one
-        T(!back.hotkeys[0].hold.s[0]);
-        // A hold action comes back with its hotkey
+        // A hotkey for one game comes back for it, and so does a game's Mic
         none = a;
-        str_set(none.hotkeys[0].hold.s, "save 3m");
-        T(config_save(none, paths) && config_load(&back, paths) && back.hotkey_count == 1 &&
-          !strcmp(back.hotkeys[0].action.s, "save 30s") && !strcmp(back.hotkeys[0].hold.s, "save 3m"));
-        // A hotkey for one game comes back for it, with or without a hold action, and so does a game's Mic
         str_set(none.hotkeys[0].game.s, "game.exe");
-        T(config_save(none, paths) && config_load(&back, paths) && !strcmp(back.hotkeys[0].game.s, "game.exe") &&
-          !strcmp(back.hotkeys[0].hold.s, "save 3m"));
-        none.hotkeys[0].hold = {};
         none.apps[0].mic = -1;
         none.apps[1].mic = 1;
         T(config_save(none, paths) && config_load(&back, paths) && !strcmp(back.hotkeys[0].game.s, "game.exe") &&
-          !back.hotkeys[0].hold.s[0] && !strcmp(back.hotkeys[0].action.s, "save 30s"));
+          !strcmp(back.hotkeys[0].action.s, "save 30s"));
         T(back.app_count == 2 && back.apps[0].mic == -1 && back.apps[1].mic == 1);
         // Other apps' folders: the ones saved come back in place of those found on the PC, and none stays none
         none = a;
@@ -27677,7 +27664,6 @@ TEST(test_recorder_commands)
     g_app.config.hotkeys[1] = {};
     str_set(g_app.config.hotkeys[1].keys.s, "Ctrl+Alt+Shift+F23");
     str_set(g_app.config.hotkeys[1].action.s, "save 30s");
-    str_set(g_app.config.hotkeys[1].hold.s, "mark");
     g_app.config.hotkeys[2] = {};
     str_set(g_app.config.hotkeys[2].keys.s, "Alt+F9");
     str_set(g_app.config.hotkeys[2].action.s, "timeline");
@@ -27731,14 +27717,9 @@ TEST(test_recorder_commands)
     rr_command_event(from_line);
     T(!strcmp(told(), " command-line\topen\n"));
     T(given_count == 0);
-    // A key with a hold action waits for its timer; let go (its keys aren't down), it is a tap, of when it was pressed
+    // Each press runs its action at once, a second key's too
     rr_wndproc_body(hwnd, WM_HOTKEY, 2, 0);
-    T(!heard(far_end[0], text, sizeof text)[0]);
-    g_hotkey_hold.at_us = 1700000000000001;
-    rr_wndproc_body(hwnd, WM_HOTKEY, 1, 0); // another press while that one is told apart: dropped
-    rr_wndproc_body(hwnd, WM_TIMER, TIMER_HOLD, 0);
-    T(!strcmp(told(), " hotkey\tsave 30s\n") && at == 1700000000000001);
-    T(g_hotkey_hold.index < 0);
+    T(!strcmp(told(), " hotkey\tsave 30s\n"));
 
     // Main down: nothing goes to main; anything but a save is dropped (a save that isn't one is only logged)
     g_rr.main_up = false;
