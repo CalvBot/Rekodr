@@ -772,9 +772,24 @@ TEST(test_share_link_update)
     for (const ShareJob &j : g_share.jobs)
         if (j.v.id == nid) started = j.update && j.lib_key == 9;
     T(started);
-    // With no link that plays, an edit updates nothing and a Share makes its own link
+    // With no link that plays, an edit updates nothing and a Share makes its own link; its press is logged with the
+    // clip's tag, never its name (logs can be shared)
     T(!share_start(SHARE_LINK, clip.s, m, &cut, "clip", "", 77, 0, true));
-    nid = share_start(SHARE_LINK, clip.s, m, &cut, "clip", "", 77, 0);
+    wchar_t log_path[MAX_PATH];
+    GetTempPathW(MAX_PATH, log_path);
+    size_t at = wcslen(log_path);
+    swprintf(log_path + at, MAX_PATH - at, L"rekodr-tests-share-name-%lu.log", GetCurrentProcessId());
+    DeleteFileW(log_path);
+    wcscpy_s(g_log_path, log_path);
+    nid = share_start(SHARE_LINK, clip.s, m, &cut, "Zebra, the violet clip", "", 77, 0);
+    log_flush();
+    g_log_path[0] = 0;
+    char *log = read_file(log_path, 0);
+    DeleteFileW(log_path);
+    char tagged[48];
+    snprintf(tagged, sizeof tagged, ": %s (edited), ", log_tag("Zebra, the violet clip").s);
+    T(log && strstr(log, "pressed in") && strstr(log, tagged) && !strstr(log, "iolet"));
+    free(log);
     for (const ShareJob &j : g_share.jobs)
         if (j.v.id == nid) {
             T(!j.update);

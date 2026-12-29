@@ -1055,8 +1055,8 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
         WIN32_FILE_ATTRIBUTE_DATA fa = {};
         i64 bytes = GetFileAttributesExW(path, GetFileExInfoStandard, &fa)
                         ? (i64)(((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow) : 0;
-        char what[MAX_PATH * 3 + 32];
-        snprintf(what, sizeof what, "%s%s", j.name, edit ? " (edited)" : "");
+        char what[32];
+        snprintf(what, sizeof what, "%s%s", log_tag(j.name).s, edit ? " (edited)" : "");
         share_log_press(j, from, what, m, bytes, edit, host ? share_decide_host(m, edit, host) : share_decide(m, edit),
                         kind == SHARE_LINK, as_is, host, hours);
     }
