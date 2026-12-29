@@ -1,8 +1,9 @@
 // How a mic sounds in saves: its MicSound (Options' Sound panel, kept per device) as an ffmpeg filter chain, run on
 // that mic's track when a clip saves, and the same chain's EQ curve for the panel to draw.
 //
-// The chain: Clean (rumble cut, then DeepFilterNet), the EQ (a low shelf, three peaks, a high shelf), Steady's
-// levelling, the gain, a gentle compressor, then Steady's limiter. The EQ is RBJ biquads, as ffmpeg's lowshelf,
+// The chain: Clean's rumble cut, Steady's levelling, Clean's DeepFilterNet, the EQ (a low shelf, three peaks, a high
+// shelf), the gain, a gentle compressor, then Steady's limiter. DeepFilterNet takes a quiet voice for noise, so the
+// voice is levelled before it. The EQ is RBJ biquads, as ffmpeg's lowshelf,
 // equalizer and highshelf are, so mic_curve_db() is what the filters do.
 //
 // DeepFilterNet isn't an ffmpeg filter. Clean's chain ends the graph at [dfin<k>] and starts it again at [dfout<k>];
@@ -13,9 +14,11 @@ static const f32 MIC_BAND_HZ[MIC_BANDS] = {100, 300, 1000, 3000, 8000};
 static const f32 MIC_BAND_Q[MIC_BANDS] = {0.707f, 1, 1, 1, 0.707f};
 static const f32 MIC_DB_MAX = 12; // each band and the gain go from -12 to +12 dB
 
-// The Mic's cleaning: rumble below a voice cut, then the voice taken out of everything else by DeepFilterNet, on one
-// channel (both averaged) at 48 kHz, put back on both after. %d is the step's number, unique in its graph.
-static const char MIC_CLEAN[] = "highpass=f=80,aformat=sample_fmts=flt:sample_rates=48000:channel_layouts=stereo,"
+// The Mic's cleaning: rumble below a voice cut (MIC_CUT), then the voice taken out of everything else by DeepFilterNet
+// (MIC_CLEAN), on one channel (both averaged) at 48 kHz, put back on both after. %d is the step's number, unique in
+// its graph.
+static const char MIC_CUT[] = "highpass=f=80";
+static const char MIC_CLEAN[] = "aformat=sample_fmts=flt:sample_rates=48000:channel_layouts=stereo,"
                                 "pan=mono|c0=0.5*c0+0.5*c1[dfin%d];[dfout%d]pan=stereo|c0=c0|c1=c0";
 // Steady: the voice brought to about -18 dBFS RMS while talking (near -20 LUFS) and held there, its gain following
 // the voice over about 5 s (250 ms frames, a 21-frame window) so it never pumps on a word. At most about +20 dB (its
@@ -93,13 +96,14 @@ static i32 mic_chain(const MicSound &s, char *out, i32 cap, i32 df = 0)
         if (n < cap) n += snprintf(out + n, cap - n, fmt, args...);
         if (n > cap - 1) n = cap - 1;
     };
+    if (s.clean) add("%s", MIC_CUT);
+    if (s.steady) add("%s", MIC_LEVEL);
     if (s.clean) add(MIC_CLEAN, df, df);
     for (i32 b = 0; b < MIC_BANDS; b++) {
         if (fabsf(s.bands[b]) < 0.05f) continue;
         const char *kind = b == 0 ? "lowshelf" : b == MIC_BANDS - 1 ? "highshelf" : "equalizer";
         add("%s=f=%g:t=q:w=%g:g=%.1f", kind, MIC_BAND_HZ[b], MIC_BAND_Q[b], s.bands[b]);
     }
-    if (s.steady) add("%s", MIC_LEVEL);
     if (fabsf(s.gain_db) >= 0.05f) add("volume=%.1fdB", s.gain_db);
     if (s.comp) add("%s", MIC_COMPRESS);
     if (s.steady) add("%s", MIC_LIMIT);

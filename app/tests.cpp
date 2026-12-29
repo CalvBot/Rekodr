@@ -15627,6 +15627,58 @@ TEST(test_mic_df_step)
     }
 }
 
+// A quiet speaker through a mic's default sound (Clean and Steady, the real DeepFilterNet) comes out evened with a
+// loud one: the same speech 20 dB quieter ends within 6 dB of it, once Steady has settled
+TEST(test_mic_quiet_speech)
+{
+    Path ffmpeg;
+    char speech[MAX_PATH];
+    if (!GetEnvironmentVariableA("REKODR_TEST_SPEECH", speech, sizeof speech) || !test_ffmpeg(&ffmpeg)) {
+        test_skip_env("test_mic_quiet_speech", "local", "no REKODR_TEST_SPEECH (a speech recording) or no ffmpeg.exe");
+        return;
+    }
+    static const i32 N = 48000 * 16, FROM = 48000 * 8;
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path raw = {};
+    swprintf(raw.s, MAX_PATH, L"%srekodr-test-quiet-%u.f32", temp, GetCurrentProcessId());
+    wchar_t args[2048] = {};
+    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-stream_loop", "-1", "-i"};
+    static const char *const tail[] = {"-t", "16", "-ac", "2", "-ar", "48000", "-f", "f32le"};
+    arg_list(args, COUNT(args), head, COUNT(head));
+    cmd_arg8(args, COUNT(args), speech);
+    arg_list(args, COUNT(args), tail, COUNT(tail));
+    cmd_arg(args, COUNT(args), raw.s);
+    i64 len = 0;
+    f32 *pcm = proc_run(ffmpeg.s, args, 60000, 0, 0) == 0 ? (f32 *)read_file(raw.s, &len) : 0;
+    DeleteFileW(raw.s);
+    T(pcm && len >= (i64)sizeof(f32) * 2 * N);
+    T(rdf_ready());
+    if (!pcm || len < (i64)sizeof(f32) * 2 * N || !rdf_ready()) {
+        free(pcm);
+        return;
+    }
+    char chain[1024];
+    // what test_df_graph copies out is packed float
+    i32 c = mic_chain(mic_sound_default("x"), chain, sizeof chain);
+    snprintf(chain + c, sizeof chain - c, ",aformat=sample_fmts=flt:channel_layouts=stereo");
+    static f32 in[N * 2], out[(N + 48000) * 2];
+    f64 db[2];
+    for (i32 k = 0; k < 2; k++) {
+        f32 v = k ? 0.1f : 1; // 0.1 = 20 dB quieter
+        for (i32 i = 0; i < N * 2; i++) in[i] = pcm[i] * v;
+        i64 first;
+        i32 got = test_df_graph(chain, in, N, out, N + 48000, &first);
+        T(got >= N - 4800);
+        f64 e = 0;
+        for (i32 i = FROM * 2; i < got * 2; i++) e += (f64)out[i] * out[i];
+        db[k] = 10 * log10(e / ((got - FROM) * 2) + 1e-12);
+    }
+    printf("mic, the default sound: speech comes out at %.1f dBFS RMS, 20 dB quieter at %.1f\n", db[0], db[1]);
+    T(db[1] > db[0] - 6);
+    free(pcm);
+}
+
 TEST(test_mic_chain)
 {
     char chain[1024];
@@ -15634,7 +15686,7 @@ TEST(test_mic_chain)
     mic_chain(s, chain, sizeof chain, 3);
     char want[1024], clean[512];
     snprintf(clean, sizeof clean, MIC_CLEAN, 3, 3);
-    snprintf(want, sizeof want, "%s,%s,%s", clean, MIC_LEVEL, MIC_LIMIT);
+    snprintf(want, sizeof want, "%s,%s,%s,%s", MIC_CUT, MIC_LEVEL, clean, MIC_LIMIT); // levelled before DeepFilterNet
     T(!strcmp(chain, want));
     T(strstr(chain, "[dfin3];[dfout3]") != 0);
     T(mic_preset_of(s) == 0 && !mic_sound_plain(s));
