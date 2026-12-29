@@ -1161,11 +1161,30 @@ static bool toast_clip_chips(const char *id, i32 first, ToastClip *v)
     return true;
 }
 
-// Sounds: the Custom sound effects tick, then a row per event, right to left: its switch, with the tick on its
-// uploaded sound (Remove, Upload and the file's name, or "Rekodr's sound" when it has none), and play. Off, every
-// event plays Rekodr's sound and the uploads are kept for next time. An upload plays as it's picked. A row that is
-// off keeps its controls where they are, dimmed. A file that can't be an own sound is refused, its reason beside
-// the event's name until another is picked.
+// A volume slider at (x, y), `w` wide with its percent at the right end. True when the drag ends with the value
+// changed, for the caller to save it then.
+static bool opt_sound_volume(const char *id, i32 *v, f32 x, f32 y, f32 w)
+{
+    f32 vw = dp(56), sh = dp(24);
+    f32 s = (f32)*v;
+    static i32 was = -1; // the value when this drag began
+    ImGui::SetCursorScreenPos(ImVec2(x, y));
+    bool moved = kit_slider(id, &s, 0, 100, w - vw, sh, 100);
+    if (ImGui::IsItemActivated()) was = *v;
+    if (moved) *v = (i32)(s + 0.5f);
+    char pct[8];
+    snprintf(pct, sizeof pct, "%d%%", *v);
+    opt_text_right(ImGui::GetWindowDrawList(), g_font, x + w, floorf(y + (sh - g_font->FontSize) / 2), COL_DIM, pct,
+                   x + w - vw);
+    return ImGui::IsItemDeactivated() && *v != was;
+}
+
+// Sounds: the Custom sound effects tick, All sounds (the volume every sound plays at, times its own), then a row per
+// event on two lines. On top, right to left: its switch, with the tick on its uploaded sound (Remove, Upload and the
+// file's name, or "Rekodr's sound" when it has none), and play; under them its volume. Off, every event plays
+// Rekodr's sound and the uploads are kept for next time. An upload plays as it's picked, a volume when its drag
+// ends. A row that is off keeps its controls where they are, dimmed. A file that can't be an own sound is refused,
+// its reason beside the event's name until another is picked.
 static bool pick_file(const Path &start, Path *out, const wchar_t *kind, const wchar_t *spec); // below
 static void opt_sounds_card(Config &c)
 {
@@ -1180,24 +1199,35 @@ static void opt_sounds_card(Config &c)
         options_apply(0);
     }
     opt_row_end();
+    f32 cw = opt_wide_w();
+    opt_find("volume loudness");
+    opt_row_begin("All sounds", 0, cw);
+    if (opt_sound_volume("##allvolume", &c.sound_volume, g_row.x1 - cw, floorf(g_row.y + (g_row.h - dp(24)) / 2), cw)) {
+        log_line("options: all sounds volume %d%%", c.sound_volume);
+        options_apply(0);
+    }
+    opt_row_end();
     f32 h = ImGui::GetFrameHeight(), gap = dp(8), name_w = dp(180), toggle_w = dp(36);
     f32 control_w = h + gap + toggle_w;
     if (c.custom_sounds) control_w += name_w + gap + h + gap + h + gap;
+    f32 pad_y = dp(12), line_gap = dp(8), row_h = pad_y + h + line_gap + dp(24) + pad_y;
+    if (control_w > cw) cw = control_w;
     static char refused[SOUND_EVENT_COUNT][96];
     for (i32 ei = 0; ei < SOUND_EVENT_COUNT; ei++) {
         SoundEvent e = (SoundEvent)ei;
         SoundPick &p = c.sounds[e];
         bool changed = false, play = false;
         ImGui::PushID(SOUND_EVENTS[e].key); // a name, not e: the page's other rows push numbers
-        opt_row_begin(SOUND_EVENTS[e].label, 0, control_w);
+        opt_row_begin(SOUND_EVENTS[e].label, 0, cw, row_h);
         if (refused[e][0]) {
             char line[128];
             snprintf(line, sizeof line, ICON_WARNING "  %s", refused[e]);
             opt_text_at(ImGui::GetWindowDrawList(), g_font_small,
                         ImVec2(g_row.x0 + text_w(g_font, SOUND_EVENTS[e].label) + dp(12), opt_row_text_y(g_font_small)),
-                        COL_WARN, line, g_row.x1 - control_w - dp(20));
+                        COL_WARN, line, g_row.x1 - cw - dp(20));
         }
-        f32 x = ImGui::GetCursorScreenPos().x, y = ImGui::GetCursorScreenPos().y;
+        f32 x = g_row.x1 - control_w, y = g_row.y + pad_y;
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
         if (!p.on) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.45f);
         if (kit_icon_button(ICON_PLAY, "##play")) play = true;
         if (c.custom_sounds) {
@@ -1207,7 +1237,7 @@ static void opt_sounds_card(Config &c)
                 const wchar_t *slash = wcsrchr(p.own.s, L'\\');
                 wide_to_utf8(slash ? slash + 1 : p.own.s, own_name, sizeof own_name);
             }
-            opt_text_at(ImGui::GetWindowDrawList(), g_font, ImVec2(nx, opt_row_text_y(g_font)),
+            opt_text_at(ImGui::GetWindowDrawList(), g_font, ImVec2(nx, floorf(y + (h - g_font->FontSize) / 2)),
                         own_name[0] ? COL_TEXT : COL_DIM, own_name[0] ? own_name : "Rekodr's sound", nx + name_w);
             ImGui::SetCursorScreenPos(ImVec2(nx + name_w + gap, y));
             if (kit_icon_button(ICON_UPLOAD, "##upload")) {
@@ -1233,6 +1263,10 @@ static void opt_sounds_card(Config &c)
                 refused[e][0] = 0;
             }
         }
+        if (opt_sound_volume("##volume", &p.volume, g_row.x1 - cw, y + h + line_gap, cw)) {
+            changed = true;
+            play = p.on;
+        }
         if (!p.on) ImGui::PopStyleVar();
         ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - toggle_w, y));
         if (kit_toggle("##on", &p.on)) {
@@ -1244,7 +1278,7 @@ static void opt_sounds_card(Config &c)
 
         if (play) sound_play(e, sound_own_for(c, e), false, true);
         if (changed) {
-            log_line("options: %s sound %s, %s", SOUND_EVENTS[e].key, p.on ? "on" : "off",
+            log_line("options: %s sound %s, %d%%, %s", SOUND_EVENTS[e].key, p.on ? "on" : "off", p.volume,
                      p.own.s[0] ? "uploaded" : "Rekodr's");
             options_apply(0);
         }

@@ -8,6 +8,7 @@ The Timeline opens much faster
 An update check that fails is tried again after an hour, and goes through Rekodr's service while it's on
 A downloaded update stays ready from one start to the next, and its chip stays until you press it
 The setup updates an installed Rekodr where it is
+Volume for each sound, and one for all sounds
 
 # 0.4.1
 Hotkeys for markers; recording and opening each one hotkey with a choice

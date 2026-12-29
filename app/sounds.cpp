@@ -2,7 +2,8 @@
 // own sound, an .mp3 in the exe (rekodr.rc, named <EVENT>). With Custom sound effects on (Config.custom_sounds), an
 // event with an uploaded sound plays that instead: a .wav, .mp3 or .ogg of at most SOUND_OWN_MAX_BYTES and
 // SOUND_OWN_MAX_S seconds, copied into <local_dir>\sounds\<event key>. FFmpeg decodes each into a .wav in memory,
-// which PlaySound plays on its own thread, so a new sound cuts off the one before.
+// its samples scaled to the event's volume times All sounds (Windows' own volume is never touched), which PlaySound
+// plays on its own thread, so a new sound cuts off the one before.
 
 static const i64 SOUND_OWN_MAX_BYTES = 2 * 1024 * 1024;
 static const i32 SOUND_OWN_MAX_S = 5;
@@ -10,6 +11,21 @@ static const i32 SOUND_RATE = 48000; // the decoded .wav: 16-bit stereo at this 
 
 // The uploaded sound event e plays: "" when it plays Rekodr's (Custom sound effects off, or none uploaded)
 static Path sound_own_for(const Config &c, SoundEvent e) { return c.custom_sounds ? c.sounds[e].own : Path{}; }
+
+// What event e's sound is played at: its volume times All sounds, 0-1
+static f32 sound_gain(const Config &c, SoundEvent e)
+{
+    auto part = [](i32 v) { return (v < 0 ? 0 : v > 100 ? 100 : v) / 100.f; };
+    return part(c.sounds[e].volume) * part(c.sound_volume);
+}
+
+// A .wav from sound_decode (16-bit samples after its 44-byte head) played at `gain` (0-1)
+static void sound_scale(u8 *wav, u32 len, f32 gain)
+{
+    if (gain >= 1 || len <= 44) return;
+    i16 *s = (i16 *)(wav + 44);
+    for (u32 i = 0, n = (len - 44) / 2; i < n; i++) s[i] = (i16)lrintf(s[i] * gain);
+}
 
 // Rekodr's .mp3 for event e, in the exe (resource "CLIP_SAVED"); 0 when it isn't there
 static const u8 *sound_res(SoundEvent e, u32 *len)
@@ -305,6 +321,7 @@ static bool sound_play(SoundEvent e, const Path &own, bool wait = false, bool us
         if (!wav) log_line("sounds: %s not played: it doesn't decode", what);
     }
     if (!wav) return false;
+    sound_scale(wav, len, sound_gain(g_app.config, e));
     AcquireSRWLockExclusive(&g_sound_lock);
     PlaySoundW(0, 0, 0); // stops the one playing before its memory goes
     free(g_sound_playing);

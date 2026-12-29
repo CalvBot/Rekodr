@@ -6744,6 +6744,56 @@ TEST(test_sounds)
     T(sound_setting(&c, "sound_failed_file", "C:\\x\\a.ogg") && !wcscmp(c.sounds[SOUND_FAILED].own.s, L"C:\\x\\a.ogg"));
     T(!sound_setting(&c, "sound_nothing", "on") && !sound_setting(&c, "sounds", "on"));
 
+    // Volumes: each event's times All sounds, 100% each at first, read and saved as whole percents
+    static Config v;
+    config_defaults(&v, g_app.paths);
+    T(v.sound_volume == 100);
+    for (i32 e = 0; e < SOUND_EVENT_COUNT; e++) T(v.sounds[e].volume == 100 && sound_gain(v, (SoundEvent)e) == 1);
+    T(sound_setting(&v, "sound_volume", "50") && v.sound_volume == 50);
+    T(sound_setting(&v, "sound_marker_volume", "40") && v.sounds[SOUND_MARKER].volume == 40 && v.sounds[SOUND_MARKER].on);
+    T(sound_setting(&v, "sound_failed_volume", "250") && v.sounds[SOUND_FAILED].volume == 100);
+    T(sound_setting(&v, "sound_clip_saved_volume", "-3") && v.sounds[SOUND_CLIP_SAVED].volume == 0);
+    T(fabsf(sound_gain(v, SOUND_MARKER) - 0.2f) < 1e-6f && sound_gain(v, SOUND_FAILED) == 0.5f);
+    T(sound_gain(v, SOUND_CLIP_SAVED) == 0 && sound_gain(v, SOUND_SHARE_READY) == 0.5f);
+    v.sound_volume = 0;
+    T(sound_gain(v, SOUND_FAILED) == 0 && sound_gain(v, SOUND_SHARE_READY) == 0);
+    {
+        u8 wav[44 + 8] = {};
+        i16 in[4] = {1000, -1000, 32767, -32768}, *s = (i16 *)(wav + 44);
+        memcpy(s, in, sizeof in);
+        sound_scale(wav, sizeof wav, 1);
+        T(!memcmp(s, in, sizeof in)); // 100%: as it is
+        sound_scale(wav, sizeof wav, 0.2f);
+        T(s[0] == 200 && s[1] == -200 && s[2] == 6553 && s[3] == -6554);
+        memcpy(s, in, sizeof in);
+        sound_scale(wav, sizeof wav, 0);
+        T(!s[0] && !s[1] && !s[2] && !s[3]);
+    }
+    v.sound_volume = 70;
+    v.sounds[SOUND_MARKER].volume = 35;
+    { // saved and read back
+        FILE *f = tmpfile();
+        T(f != 0);
+        if (f) {
+            config_write(v, f);
+            rewind(f);
+            static Config back;
+            config_defaults(&back, g_app.paths);
+            char line[2048];
+            while (fgets(line, sizeof line, f)) {
+                char *eq = strstr(line, " = ");
+                if (!eq) continue;
+                *eq = 0;
+                char *val = eq + 3;
+                val[strcspn(val, "\r\n")] = 0;
+                config_set(&back, line, val);
+            }
+            fclose(f);
+            T(back.sound_volume == 70 && back.sounds[SOUND_MARKER].volume == 35 &&
+              back.sounds[SOUND_FAILED].volume == 100 && back.sounds[SOUND_CLIP_SAVED].volume == 0);
+        }
+    }
+
     // Own sounds: a .wav, .mp3 or .ogg of up to 2 MB and 5 s
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);

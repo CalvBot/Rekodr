@@ -53,6 +53,7 @@ static const SoundInfo SOUND_EVENTS[SOUND_EVENT_COUNT] = {
 
 struct SoundPick {
     bool on;
+    i32  volume; // 0-100, times Config.sound_volume
     Path own; // the player's uploaded sound, a copy in <local_dir>\sounds\<event>; "" = Rekodr's
 };
 
@@ -289,7 +290,8 @@ struct Config {
     PopupCorner popup_corner_game; // unless popup_monitor_game is POPUP_AS_NORMAL
     ToastClip toast_clip; // Clip saved over a game, unless the game has its own (FULL, SMALL or OFF)
     bool      custom_sounds; // uploaded sounds play in place of Rekodr's; off keeps them for next time
-    SoundPick sounds[SOUND_EVENT_COUNT]; // each event's switch and uploaded sound
+    i32       sound_volume; // All sounds, 0-100: every event's sound is played at its own volume times this
+    SoundPick sounds[SOUND_EVENT_COUNT]; // each event's switch, volume and uploaded sound
     RecordMode record_mode;
     i32   fps;        // never above the monitor's refresh rate
     i32   height;     // output height (1080...); 0 = the monitor's own. Never above the monitor's

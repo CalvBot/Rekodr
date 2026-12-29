@@ -452,7 +452,8 @@ static void config_defaults(Config *c, const Paths &paths)
     c->popup_monitor = POPUP_RECORDED;
     c->popup_monitor_game = POPUP_AS_NORMAL;
     c->toast_clip = TOAST_CLIP_FULL;
-    for (i32 i = 0; i < SOUND_EVENT_COUNT; i++) c->sounds[i] = {true};
+    c->sound_volume = 100;
+    for (i32 i = 0; i < SOUND_EVENT_COUNT; i++) c->sounds[i] = {true, 100};
     c->buffer_gb = 100;
     c->min_free_gb = 50;
     c->fps = 60;
@@ -610,17 +611,33 @@ static ToastClip toast_clip_parse(const char *s)
                                  : TOAST_CLIP_DEFAULT;
 }
 
-// "sound_<event> = on|off" and "sound_<event>_file = <path>". False when `key` isn't one of them.
+// A volume setting's value: a whole percent, 0-100
+static i32 sound_volume_parse(const char *value)
+{
+    i32 v = atoi(value);
+    return v < 0 ? 0 : v > 100 ? 100 : v;
+}
+
+// "sound_volume = <0-100>" (All sounds), "sound_<event> = on|off", "sound_<event>_volume = <0-100>" and
+// "sound_<event>_file = <path>". False when `key` isn't one of them.
 static bool sound_setting(Config *c, const char *key, const char *value)
 {
     if (strncmp(key, "sound_", 6)) return false;
     key += 6;
+    if (!strcmp(key, "volume")) {
+        c->sound_volume = sound_volume_parse(value);
+        return true;
+    }
     for (i32 e = 0; e < SOUND_EVENT_COUNT; e++) {
         size_t n = strlen(SOUND_EVENTS[e].key);
         if (strncmp(key, SOUND_EVENTS[e].key, n)) continue;
         SoundPick &p = c->sounds[e];
         if (!strcmp(key + n, "_file")) {
             utf8_to_wide(value, p.own.s, MAX_PATH);
+            return true;
+        }
+        if (!strcmp(key + n, "_volume")) {
+            p.volume = sound_volume_parse(value);
             return true;
         }
         if (key[n]) continue;
@@ -1931,9 +1948,11 @@ static void config_write(const Config &c, FILE *f)
             corner_name(c.popup_corner_game));
     fprintf(f, "toast_clip = %s\n", toast_clip_name(c.toast_clip));
     boolean("custom_sounds", c.custom_sounds);
+    fprintf(f, "sound_volume = %d\n", c.sound_volume);
     for (i32 e = 0; e < SOUND_EVENT_COUNT; e++) {
         const SoundPick &p = c.sounds[e];
         fprintf(f, "sound_%s = %s\n", SOUND_EVENTS[e].key, p.on ? "on" : "off");
+        fprintf(f, "sound_%s_volume = %d\n", SOUND_EVENTS[e].key, p.volume);
         if (p.own.s[0]) {
             char k[64];
             snprintf(k, sizeof k, "sound_%s_file", SOUND_EVENTS[e].key);
