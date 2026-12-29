@@ -582,12 +582,13 @@ static i64 clock_qpc()
     return q.QuadPart;
 }
 
-// Writes the anchor not in use, moved by `shift_us` from now (0 but in the tests), and switches to it: QPC on either
-// side of the system clock read, so the pair is within a microsecond or two. Returns the new anchor's time.
-static i64 clock_set(ClockAnchor *a, i64 shift_us = 0)
+// Writes the anchor not in use, moved by `shift_us` from now (0 but in the tests), and switches to it, in the setters'
+// turn under `mutex` (0: none): QPC on either side of the system clock read, so the pair is within a microsecond or
+// two. Returns the new anchor's time.
+static i64 clock_set(ClockAnchor *a, i64 shift_us = 0, HANDLE mutex = g_clock_mutex)
 {
     // WAIT_ABANDONED: its holder died, the turn is ours
-    if (g_clock_mutex) WaitForSingleObject(g_clock_mutex, INFINITE);
+    if (mutex) WaitForSingleObject(mutex, INFINITE);
     LONG next = a->in_use ^ 1;
     ClockSlot &s = a->slot[next];
     LONG64 seq = s.seq | 1; // odd from here (a setter that died here left it odd already)
@@ -597,8 +598,46 @@ static i64 clock_set(ClockAnchor *a, i64 shift_us = 0)
     s.wall_us = wall;
     InterlockedExchange64(&s.seq, seq + 1);
     InterlockedExchange(&a->in_use, next);
-    if (g_clock_mutex) ReleaseMutex(g_clock_mutex);
+    if (mutex) ReleaseMutex(mutex);
     return wall;
+}
+
+// ClockAnchor's layout, in the mapping's and the lock's names: a process of a build with another layout (the copy an
+// update replaces, still running) keeps an anchor of its own and never reads this one's fields as its own. A change
+// to ClockAnchor or ClockSlot changes it.
+static const u32 CLOCK_LAYOUT = 2;
+
+// The anchor of the home whose hash is `home` (0: the player's own) and its setters' lock, made and set when it's
+// new; 0 when the mapping can't be made. `map` gets the mapping, which keeps the anchor while it's open.
+static ClockAnchor *clock_open(u32 home, HANDLE *map, HANDLE *mutex)
+{
+    wchar_t name[64], lock[64];
+    if (home) {
+        swprintf(name, 64, L"Local\\rekodr.clock.%u.%08x", CLOCK_LAYOUT, home);
+        swprintf(lock, 64, L"Local\\rekodr.clock.%u.lock.%08x", CLOCK_LAYOUT, home);
+    } else {
+        swprintf(name, 64, L"Local\\rekodr.clock.%u", CLOCK_LAYOUT);
+        swprintf(lock, 64, L"Local\\rekodr.clock.%u.lock", CLOCK_LAYOUT);
+    }
+    *map = *mutex = 0;
+    HANDLE m = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof(ClockAnchor), name);
+    bool made = m && GetLastError() != ERROR_ALREADY_EXISTS;
+    ClockAnchor *a = m ? (ClockAnchor *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ClockAnchor)) : 0;
+    if (!a) {
+        if (m) CloseHandle(m);
+        return 0;
+    }
+    *map = m;
+    *mutex = CreateMutexW(0, FALSE, lock);
+    if (made) {
+        clock_set(a, 0, *mutex);
+    } else {
+        // Another process is making it: wait for its first anchor, and set one if none comes
+        auto set = [a] { return a->slot[0].seq | a->slot[1].seq; };
+        for (i32 i = 0; i < 1000 && !set(); i++) Sleep(1);
+        if (!set()) clock_set(a, 0, *mutex);
+    }
+    return a;
 }
 
 static BOOL CALLBACK clock_start(INIT_ONCE *, void *, void **)
@@ -606,27 +645,12 @@ static BOOL CALLBACK clock_start(INIT_ONCE *, void *, void **)
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_clock_freq = f.QuadPart;
-    wchar_t name[64] = L"Local\\rekodr.clock", lock[64] = L"Local\\rekodr.clock.lock";
-    if (u32 h = test_home_hash()) {
-        swprintf(name, 64, L"Local\\rekodr.clock.%08x", h);
-        swprintf(lock, 64, L"Local\\rekodr.clock.lock.%08x", h);
-    }
     // Kept open for the process's life: the anchor lasts while any process of the home runs
-    HANDLE m = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof(ClockAnchor), name);
-    bool made = m && GetLastError() != ERROR_ALREADY_EXISTS;
-    g_clock = m ? (ClockAnchor *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ClockAnchor)) : 0;
-    if (g_clock) g_clock_mutex = CreateMutexW(0, FALSE, lock);
+    HANDLE map;
+    g_clock = clock_open(test_home_hash(), &map, &g_clock_mutex);
     if (!g_clock) {
         g_clock = &g_clock_local;
-        made = true;
-    }
-    if (made) {
-        clock_set(g_clock);
-    } else {
-        // Another process is making it: wait for its first anchor, and set one if none comes
-        auto set = [] { return g_clock->slot[0].seq | g_clock->slot[1].seq; };
-        for (i32 i = 0; i < 1000 && !set(); i++) Sleep(1);
-        if (!set()) clock_set(g_clock);
+        clock_set(g_clock, 0, 0);
     }
     return TRUE;
 }

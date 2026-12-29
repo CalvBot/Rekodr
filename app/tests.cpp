@@ -1890,7 +1890,7 @@ TEST(test_clock)
 
     T(test_home_hash() != 0); // never the running Rekodr's anchor
     wchar_t name[64];
-    swprintf(name, 64, L"Local\\rekodr.clock.%08x", test_home_hash());
+    swprintf(name, 64, L"Local\\rekodr.clock.%u.%08x", CLOCK_LAYOUT, test_home_hash());
     HANDLE m = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
     T(m != 0);
     if (!m) return;
@@ -1919,6 +1919,37 @@ TEST(test_clock)
     T(q1 == q0 && wall1 == wall0);
     T(llabs(clock_anchor() - system_us()) < 20000 && g_clock->in_use == (used ^ 1));
     T(!(g_clock->slot[g_clock->in_use].seq & 1));
+}
+
+// A build whose anchor has another layout, still running under the name it used (an update's old copy, quitting):
+// this build makes an anchor of its own and reads the system clock's time from it, not the other layout's fields.
+TEST(test_clock_other_layout)
+{
+    struct OldAnchor {
+        volatile LONG64 seq;
+        i64 qpc, wall_us;
+    };
+    u32 home = test_home_hash() ^ 0x5a5a5a5a;
+    wchar_t old_name[64];
+    swprintf(old_name, 64, L"Local\\rekodr.clock.%08x", home);
+    HANDLE om = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof(OldAnchor), old_name);
+    OldAnchor *o = om ? (OldAnchor *)MapViewOfFile(om, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(OldAnchor)) : 0;
+    T(o != 0);
+    if (o) {
+        o->qpc = clock_qpc(), o->wall_us = system_us(), o->seq = 2;
+        HANDLE map = 0, mutex = 0;
+        ClockAnchor *a = clock_open(home, &map, &mutex);
+        T(a && a->in_use <= 1);
+        if (a && a->in_use <= 1) {
+            const ClockSlot &s = a->slot[a->in_use];
+            T(s.seq > 0 && !(s.seq & 1) && llabs(s.wall_us - system_us()) < 20000);
+        }
+        if (a) UnmapViewOfFile(a);
+        if (map) CloseHandle(map);
+        if (mutex) CloseHandle(mutex);
+        UnmapViewOfFile(o);
+    }
+    if (om) CloseHandle(om);
 }
 
 // A pause leaves the clock behind the system clock by its length at once: clock_catch_up puts it right, and a run
