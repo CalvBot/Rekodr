@@ -969,7 +969,8 @@ static void r2_run_upload(const R2Task &t)
     ReleaseSRWLockShared(&g_r2.lock);
     static R2Lock l;
     l = {};
-    if (const char *no = r2_lock_take(t.conf, &l, job)) {
+    char no[256];
+    if (!r2_lock_take(t.conf, &l, job, no, sizeof no)) {
         DeleteFileW(t.file.s);
         if (t.social.s[0]) DeleteFileW(t.social.s);
         r2_job_end(job, false, "", no);

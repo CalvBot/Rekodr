@@ -314,6 +314,8 @@ TEST(test_share_cancel)
         u32 fail_status = g_net.fail_status;
         const char *lock = g_net.lock;
         bool lost = g_net.lock_lost;
+        u32 refuse = g_net.lock_refuse;
+        const char *refuse_body = g_net.lock_refuse_body;
         id = job(&slot);
         t = {};
         t.kind = R2_T_UPLOAD;
@@ -327,6 +329,8 @@ TEST(test_share_cancel)
         g_net.fail_status = fail_status;
         g_net.lock = lock;
         g_net.lock_lost = lost;
+        g_net.lock_refuse = refuse;
+        g_net.lock_refuse_body = refuse_body;
         g_net.job = id;
         r2_run_upload(t);
         return r2_job(id);
@@ -390,6 +394,16 @@ TEST(test_share_cancel)
     r = upload(1000);
     T(r.state == R2_DONE && net_count("PUT rekodr/") == 1 && g_net.lock_puts == 2 && g_net.lock_deletes == 1);
     T(!g_net.lock && !g_net.lock_mine);
+    // A bucket that refuses the lock's write isn't another uploader: the Share fails at once with the bucket's answer
+    g_net.lock_refuse = 503;
+    r = upload(1000);
+    T(r.state == R2_FAILED && !strcmp(r.error, "The bucket answered 503") && g_net.lock_puts == 1 && g_net.n == 0);
+    g_net = {};
+    g_net.lock_refuse = 403;
+    g_net.lock_refuse_body = "<Error><Code>RekodrWritesFull</Code></Error>";
+    r = upload(1000);
+    T(r.state == R2_FAILED && !strcmp(r.error, "This month's free writes are used up") && g_net.lock_puts == 1);
+    g_net = {};
     // Only just past its lease: PC clocks differ, so it still counts as held
     snprintf(lock_body, sizeof lock_body, "rekodr other %lld\n", now_s - 10);
     g_net.lock = lock_body;
