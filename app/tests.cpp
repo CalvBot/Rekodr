@@ -1777,6 +1777,128 @@ TEST(test_buffer_many)
     T(!left && remove_tree(root));
 }
 
+// A buffer of a run of thousands of segments and a sound stream being recorded, in a test folder
+struct TailBuffer {
+    Path root, run, old_run, stream;
+    i64  t0;
+};
+static void tail_put(const Path &p, const char *text, bool append = false)
+{
+    FILE *f = _wfopen(p.s, append ? L"ab" : L"wb");
+    if (f) fputs(text, f), fclose(f);
+}
+static void tail_buffer_make(TailBuffer *t, const wchar_t *name, i32 segs, i32 sounds)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(t->root.s, MAX_PATH, L"%srekodr-test-%ls-%u", temp, name, GetCurrentProcessId());
+    Path video = path_join(t->root, L"video"), audio = path_join(t->root, L"audio");
+    t->old_run = path_join(video, L"20261229_090000_000");
+    t->run = path_join(video, L"20261229_100000_000");
+    t->stream = path_join(audio, L"20261229_100000_app_1");
+    t->t0 = now_us() - 3 * 3600 * 1000000LL;
+    Path dirs[] = {t->old_run, t->run, t->stream};
+    for (Path &d : dirs) SHCreateDirectoryExW(0, d.s, 0);
+    char text[128];
+    snprintf(text, sizeof text, "%lld 60", t->t0 - 3600 * 1000000LL);
+    tail_put(path_join(t->old_run, L"anchor.txt"), text);
+    snprintf(text, sizeof text, "%lld 60", t->t0);
+    tail_put(path_join(t->run, L"anchor.txt"), text);
+    snprintf(text, sizeof text, "{\"kind\":\"app\",\"exe\":\"app.exe\",\"pid\":1,\"start_us\":%lld}", t->t0);
+    tail_put(path_join(t->stream, L"meta.json"), text);
+    struct Dir { Path dir; const wchar_t *pat; const char *fmt; i32 n, step; bool open; } all[] = {
+        {t->old_run, L"v_%05d.mkv", "v_%05d.mkv,%d.000000,%d.000000\n", 10, 2, false},
+        {t->run, L"v_%05d.mkv", "v_%05d.mkv,%d.000000,%d.000000\n", segs, 2, false},
+        {t->stream, L"a_%05d.mka", "a_%05d.mka,%d.000000,%d.000000\n", sounds, 10, true}, // the last being written
+    };
+    for (Dir &d : all) {
+        char *list = (char *)malloc((size_t)d.n * 40 + 1);
+        size_t at = 0;
+        list[0] = 0;
+        for (i32 k = 0; k < d.n; k++) {
+            wchar_t f[32];
+            swprintf(f, 32, d.pat, k);
+            tail_put(path_join(d.dir, f), "x");
+            if (!d.open || k < d.n - 1) at += sprintf(list + at, d.fmt, k, k * d.step, k * d.step + d.step);
+        }
+        tail_put(path_join(d.dir, L"list.csv"), list);
+        free(list);
+    }
+}
+
+// The recorder 2 s on: the run lists segment `seg` (its file "xy"), and the stream lists `sound` and starts the next
+static void tail_buffer_step(const TailBuffer &t, i32 seg, i32 sound)
+{
+    wchar_t f[32];
+    char line[64];
+    swprintf(f, 32, L"v_%05d.mkv", seg);
+    tail_put(path_join(t.run, f), "xy");
+    snprintf(line, sizeof line, "v_%05d.mkv,%d.000000,%d.000000\n", seg, seg * 2, seg * 2 + 2);
+    tail_put(path_join(t.run, L"list.csv"), line, true);
+    snprintf(line, sizeof line, "a_%05d.mka,%d.000000,%d.000000\n", sound, sound * 10, sound * 10 + 10);
+    tail_put(path_join(t.stream, L"list.csv"), line, true);
+    swprintf(f, 32, L"a_%05d.mka", sound + 1);
+    tail_put(path_join(t.stream, f), "x");
+}
+
+// Whether two indexes hold the same segments
+static bool tail_same(const BufferIdx &a, const BufferIdx &b)
+{
+    if (a.seg_count != b.seg_count || a.audio_seg_count != b.audio_seg_count || a.run_count != b.run_count ||
+        a.stream_count != b.stream_count || a.oldest_us != b.oldest_us || a.newest_us != b.newest_us)
+        return false;
+    for (i32 i = 0; i < a.seg_count; i++) {
+        const VideoSeg &x = a.segs[i], &y = b.segs[i];
+        if (x.start_us != y.start_us || x.end_us != y.end_us || x.size != y.size || x.run != y.run ||
+            x.inpoint != y.inpoint || strcmp(x.name, y.name))
+            return false;
+    }
+    for (i32 i = 0; i < a.audio_seg_count; i++) {
+        const AudioSeg &x = a.audio_segs[i], &y = b.audio_segs[i];
+        if (x.start_us != y.start_us || x.end_us != y.end_us || x.size != y.size || x.open != y.open ||
+            strcmp(x.name, y.name))
+            return false;
+    }
+    for (i32 i = 0; i < a.stream_count; i++)
+        if (a.streams[i].first_seg != b.streams[i].first_seg || a.streams[i].seg_count != b.streams[i].seg_count)
+            return false;
+    return true;
+}
+
+// The recorder adds a segment to a run of thousands and finishes a sound segment: a read since the last one takes
+// only the lines the lists gained, without listing any folder's files, and gives what a whole read gives. A list
+// written anew is read whole.
+TEST(test_buffer_read_tail)
+{
+    static TailBuffer t;
+    const i32 segs = 3000, sounds = 2000;
+    tail_buffer_make(&t, L"tail", segs, sounds);
+    static BufferIdx a, b, whole;
+    bool full = false;
+    T(buffer_read(t.root, &a, 0, &full) && full && a.seg_count == segs + 10 && a.audio_seg_count == sounds);
+    T(a.audio_segs[sounds - 1].open && !strcmp(a.audio_segs[sounds - 1].name, "a_01999.mka"));
+    tail_buffer_step(t, segs, sounds - 1);
+    LONG listed = g_buf_listed;
+    T(buffer_read(t.root, &b, &a, &full) && !full);
+    T(g_buf_listed == listed); // no folder's files listed
+    T(b.seg_count == segs + 11 && !strcmp(b.segs[segs + 10].name, "v_03000.mkv") && b.segs[segs + 10].size == 2);
+    T(b.segs[segs + 10].end_us == t.t0 + (segs * 2 + 2) * 1000000LL && b.newest_us == b.segs[segs + 10].end_us);
+    const AudioSeg *last = &b.audio_segs[b.audio_seg_count - 1];
+    T(b.audio_seg_count == sounds + 1 && last->open && !strcmp(last->name, "a_02000.mka"));
+    T(last->start_us == t.t0 + sounds * 10 * 1000000LL && !last[-1].open && last[-1].end_us == last->start_us);
+    T(buffer_read(t.root, &whole, 0, &full) && full && tail_same(b, whole));
+    // Nothing more: the same again, still without a listing
+    listed = g_buf_listed;
+    T(buffer_read(t.root, &a, &b, &full) && !full && g_buf_listed == listed && tail_same(a, whole));
+    // The run's list written anew, shorter: read whole
+    tail_put(path_join(t.run, L"list.csv"), "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,4.000000\n");
+    T(buffer_read(t.root, &b, &a, &full) && !full && b.seg_count == 12 && g_buf_listed > listed);
+    T(buffer_read(t.root, &whole, 0, &full) && tail_same(b, whole));
+    BufferIdx *all[] = {&a, &b, &whole};
+    for (BufferIdx *x : all) buffer_idx_free(x);
+    T(remove_tree(t.root));
+}
+
 // The preview page's picture (r2.cpp): a short clip gives a JPEG of its size.
 // A renamed clip: its links and a share of it on its way take the new file and name; the pages stamp follows the
 // accent
@@ -5615,6 +5737,40 @@ static void tl_index_test_set(BufferIdx *b, VideoRun *run, VideoSeg *seg, i64 fr
     b->runs = run, b->run_count = 1;
     b->segs = seg, b->seg_count = 1;
     b->oldest_us = from, b->newest_us = to;
+}
+
+// The Timeline opens on the index the keeper holds: the buffer's footage is there on its first frame, before a read
+// of its own lands
+TEST(test_timeline_opens_on_kept_index)
+{
+    Timeline &tl = g_app.timeline;
+    static TlIndexTest t;
+    tl_index_test_begin(&t);
+    static TailBuffer b;
+    tail_buffer_make(&b, L"kept", 300, 20);
+    BufferIdx *kept = (BufferIdx *)calloc(1, sizeof(BufferIdx));
+    T(buffer_read_cached(b.root, kept));
+    tl.idx = 0, tl.loaded = false;
+    tl.folder = b.root;
+    tl_ask_index();
+    T(tl.idx && tl.idx->seg_count == 310 && tl.idx->audio_seg_count == 20 && tl.loaded);
+    T(!_wcsicmp(tl.idx_dir.s, b.root.s) && tl_index_current());
+    AcquireSRWLockExclusive(&g_tl.lock);
+    BufferIdx *spare = g_tl.spare;
+    g_tl.spare = 0;
+    T(g_tl.index_want); // a read of what changed since is asked for too
+    ReleaseSRWLockExclusive(&g_tl.lock);
+    BufferIdx *blocks[] = {tl.idx, spare};
+    for (BufferIdx *x : blocks)
+        if (x) buffer_idx_free(x), VirtualFree(x, 0, MEM_RELEASE);
+    buffer_idx_free(kept);
+    free(kept);
+    AcquireSRWLockExclusive(&g_buf_cache.lock);
+    buffer_idx_free(&g_buf_cache.idx);
+    g_buf_cache.have = false;
+    ReleaseSRWLockExclusive(&g_buf_cache.lock);
+    tl_index_test_end(t);
+    T(remove_tree(b.root));
 }
 
 // Review of a session whose footage is in another folder than the one the index is of: what it selects and shows stays

@@ -607,6 +607,8 @@ struct VideoRun {
     i32  fps;       // its frame rate (anchor.txt); 0 when it doesn't say
     i32  first_seg, seg_count;
     i64  list_written_us, list_bytes; // list.csv as it was read: unchanged means the run is too
+    i64  list_used;  // the byte after its last whole line read: a read since takes the lines from there
+    i64  changed_us; // this PC's clock when a read since the last found list.csv changed; 0 after a whole read
 };
 
 struct VideoSeg {
@@ -627,6 +629,7 @@ struct AudioStreamInfo {
     i64  start_us; // wall clock of the first sample (meta.json)
     i32  first_seg, seg_count;
     i64  list_written_us, list_bytes; // list.csv as it was read
+    i64  list_used, changed_us;       // as a VideoRun's
 };
 
 struct AudioSeg {
@@ -656,6 +659,7 @@ struct BufferIdx {
     i32             activity_count;
     i64             oldest_us, newest_us; // video footage span; with no video the sound's (0 if none)
     i64             video_written_us;     // last write of the newest run's list.csv: recent = recording now
+    i64             swept_us;             // this PC's clock at the last read that looked at every folder's list.csv
     bool            unread;               // a run read anew has an anchor.txt or a list.csv that can't be read
 };
 

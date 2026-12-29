@@ -315,9 +315,14 @@ static DWORD WINAPI tl_batch_thread(void *arg)
 // ---------------------------------------------------------------------------------------------------------------
 // Main thread: the index
 
+static void tl_index_in(BufferIdx *fresh, const Path &dir, u64 since, i64 ms);
+
+// The Timeline opens on the index the keeper holds (buffer_cache_peek), drawn at once; a read of what changed since
+// is asked for alongside.
 static void tl_ask_index()
 {
     Timeline &tl = g_app.timeline;
+    const Path &dir = tl.folder.s[0] ? tl.folder : g_app.config.buffer_dir;
     if (!tl.idx) {
         BufferIdx *a = tl_alloc_idx(), *b = tl_alloc_idx();
         if (!a || !b) {
@@ -326,15 +331,17 @@ static void tl_ask_index()
             if (b) VirtualFree(b, 0, MEM_RELEASE);
             return;
         }
-        tl.idx = a; // zeroed: an empty index until the first read lands
         tl.loaded = false;
         AcquireSRWLockExclusive(&g_tl.lock);
         g_tl.spare = b;
         ReleaseSRWLockExclusive(&g_tl.lock);
+        u64 at;
+        if (buffer_cache_peek(dir, a, &at)) tl_index_in(a, dir, at, 0);
+        else tl.idx = a; // empty until the first read lands
     }
     AcquireSRWLockExclusive(&g_tl.lock);
     g_tl.index_want = true;
-    g_tl.buffer_dir = tl.folder.s[0] ? tl.folder : g_app.config.buffer_dir;
+    g_tl.buffer_dir = dir;
     WakeConditionVariable(&g_tl.index_wake);
     ReleaseSRWLockExclusive(&g_tl.lock);
     if (!g_tl.index_thread) g_tl.index_thread = thread_start(tl_index_thread, 0);
@@ -410,12 +417,20 @@ static void tl_take_index(i64 ms)
         if (g_tl.index_want) WakeConditionVariable(&g_tl.index_wake); // asked for while that one was read
     }
     ReleaseSRWLockExclusive(&g_tl.lock);
-    if (!fresh) return;
+    if (fresh) tl_index_in(fresh, dir, since, ms);
+}
+
+// `fresh`, read of `dir` from tick `since` on in `ms` (0: the keeper's), is the index drawn from now on
+static void tl_index_in(BufferIdx *fresh, const Path &dir, u64 since, i64 ms)
+{
+    Timeline &tl = g_app.timeline;
     tl.idx_dir = dir;
     if (!tl.loaded) {
         tl.failed_key = 0; // a frame that failed may have been asked of the folder shown before
-        log_line("timeline: buffer read in %lld ms: %d video segments in %d runs, %d audio streams, %d activity lines",
-                 ms, fresh->seg_count, fresh->run_count, fresh->stream_count, fresh->activity_count);
+        char took[48] = "opened on the kept index";
+        if (ms) snprintf(took, sizeof took, "buffer read in %lld ms", ms);
+        log_line("timeline: %s: %d video segments in %d runs, %d audio streams, %d activity lines", took,
+                 fresh->seg_count, fresh->run_count, fresh->stream_count, fresh->activity_count);
     }
     tl_runs_take(*fresh);
     tl_colours_take(*fresh);
@@ -1581,7 +1596,7 @@ static void timeline_tick()
     play_volume_flush(false);
     Timeline &tl = g_app.timeline;
     tl_check_job();
-    buffer_cache_trim();
+    buffer_keep(g_app.config.buffer_dir);
     // Play's files left over (from a crash, or a build cut short) are deleted at the start and whenever it opens,
     // so names aren't taken when save ids start again from 1. At the start, so are saves' work folders, once no
     // save is running.
@@ -7096,7 +7111,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         g_uit_seen.want_key = want_key;
         char msg[200] = "";
         if (pl.error[0]) str_set(msg, "This stretch couldn't be played");
-        else if (!b.seg_count) str_set(msg, "No footage");
+        else if (!b.seg_count) str_set(msg, tl.loaded ? "No footage" : "Loading...");
         else if (busy_play || !want_key) msg[0] = 0; // nothing recorded at the playhead: plain black
         else if (want_key == tl.failed_key) str_set(msg, "No frame here");
         else if (!frame) str_set(msg, "Loading...");

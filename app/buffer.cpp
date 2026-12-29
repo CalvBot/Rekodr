@@ -55,6 +55,8 @@ static void list_dirs(const Path &dir, BufferScratch *s)
     qsort(s->dirs, s->dir_count, sizeof s->dirs[0], cmp_dir);
 }
 
+static volatile LONG g_buf_listed; // files list_media has listed, for the tests
+
 // The numbered media files (`ext` like L"*.mkv") in `dir`, sorted by number.
 static void list_media(const Path &dir, const wchar_t *ext, BufferScratch *s)
 {
@@ -73,6 +75,7 @@ static void list_media(const Path &dir, const wchar_t *ext, BufferScratch *s)
         i64 t = ((i64)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
         f->written_us = (t - 116444736000000000LL) / 10;
         s->file_count++;
+        InterlockedIncrement(&g_buf_listed);
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     qsort(s->files, s->file_count, sizeof s->files[0], cmp_file);
@@ -172,7 +175,7 @@ static void read_run(const Path &video_dir, BufferIdx *b, i32 i, BufferScratch *
     Path run_dir = sub_dir(video_dir, r->name);
     list_stamp(run_dir, &r->list_written_us, &r->list_bytes);
     list_media(run_dir, L"v_*.mkv", s); // the masters, not p_ files
-    s->line_count = list_read(run_dir, s->lines, s->line_cap, &b->unread);
+    s->line_count = list_read(run_dir, s->lines, s->line_cap, &b->unread, 0, &r->list_used);
     if (r->list_written_us > b->video_written_us) b->video_written_us = r->list_written_us;
     r->first_seg = b->seg_count;
     for (i32 l = 0; l < s->line_count; l++) {
@@ -237,10 +240,52 @@ static void read_video(const Path &video_dir, BufferIdx *b, BufferScratch *s)
     video_span(b);
 }
 
+// A read since the last one looks at the list.csv of every folder only each BUF_SWEEP_US; between those, only at the
+// folders being recorded into: the newest video run, a sound stream with a segment being written, and any whose list
+// changed in the last BUF_HOT_US. Of a list that grew, only the lines it gained are read, each file looked up by
+// name, unless there are more than BUF_TAIL_MAX. On a network drive every look is a round trip, and a folder holds
+// thousands of files.
+static const i64 BUF_SWEEP_US = 60 * 1000000LL, BUF_HOT_US = 120 * 1000000LL;
+enum { BUF_TAIL_MAX = 256 };
+
+// Run i's segments its list.csv gained since list_used, onto the end of b->segs after the run's segments from the last
+// read. False when there are too many to look up one by one: the caller reads the run whole.
+static bool read_run_since(const Path &video_dir, BufferIdx *b, i32 i, BufferScratch *s)
+{
+    VideoRun *r = &b->runs[i];
+    Path run_dir = sub_dir(video_dir, r->name);
+    i64 used;
+    s->line_count = list_read(run_dir, s->lines, s->line_cap, &b->unread, r->list_used, &used);
+    if (s->line_count > BUF_TAIL_MAX) return false;
+    u32 last = 0;
+    bool any = r->seg_count > 0 && seg_number(b->segs[r->first_seg + r->seg_count - 1].name, &last);
+    for (i32 l = 0; l < s->line_count; l++) {
+        const ListLine *line = &s->lines[l];
+        if (any && line->num <= last) continue;
+        wchar_t w[32];
+        utf8_to_wide(line->name, w, COUNT(w));
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        if (!GetFileAttributesExW(path_join(run_dir, w).s, GetFileExInfoStandard, &a)) continue; // pruned already
+        if (!buf_grow(b->segs, b->seg_cap, b->seg_count + 1)) return false;
+        VideoSeg *v = &b->segs[b->seg_count++];
+        v->start_us = r->anchor_us + secs_to_us(line->start);
+        v->end_us = r->anchor_us + secs_to_us(line->end);
+        v->inpoint = line->start;
+        v->outpoint = line->end;
+        v->size = ((u64)a.nFileSizeHigh << 32) | a.nFileSizeLow;
+        v->run = i;
+        str_set(v->name, line->name);
+        r->seg_count++;
+        last = line->num, any = true;
+    }
+    r->list_used = used;
+    return true;
+}
+
 // Fills the index from `prev`, re-reading only the runs whose list.csv changed and the new ones. Pruned segments and
 // run folders that are gone are left out. False when it couldn't (no memory, or more pruned than is worth checking
 // one by one), and a full read is needed.
-static bool read_video_since(const Path &video_dir, const BufferIdx &prev, BufferIdx *b, BufferScratch *s)
+static bool read_video_since(const Path &video_dir, const BufferIdx &prev, BufferIdx *b, BufferScratch *s, bool sweep)
 {
     // The pruner deletes the oldest footage first, and its lines stay in list.csv: prev's segments before the first
     // whose file is still there are gone.
@@ -268,12 +313,19 @@ static bool read_video_since(const Path &video_dir, const BufferIdx &prev, Buffe
         b->run_count++;
     }
     qsort(b->runs, b->run_count, sizeof b->runs[0], cmp_run);
+    i64 now = now_us();
     for (i32 i = 0; i < b->run_count; i++) {
         VideoRun *r = &b->runs[i];
-        i64 written, bytes;
-        list_stamp(sub_dir(video_dir, r->name), &written, &bytes);
-        if (r->first_seg < 0 || written != r->list_written_us || bytes != r->list_bytes) {
+        // Only the run being recorded grows: the newest, or one whose list changed lately. The others lose only their
+        // oldest segments, to the pruner, which `gone` has.
+        i64 written = r->list_written_us, bytes = r->list_bytes;
+        if (r->first_seg < 0 || sweep || i == b->run_count - 1 || now - r->changed_us < BUF_HOT_US)
+            list_stamp(sub_dir(video_dir, r->name), &written, &bytes);
+        bool grew = written != r->list_written_us || bytes != r->list_bytes;
+        if (r->first_seg < 0 || (grew && bytes <= r->list_bytes)) { // new, or its list written anew
             read_run(video_dir, b, i, s);
+            r->changed_us = now;
+            if (r->list_written_us > b->video_written_us) b->video_written_us = r->list_written_us;
             continue;
         }
         if (r->first_seg < gone) {
@@ -286,7 +338,14 @@ static bool read_video_since(const Path &video_dir, const BufferIdx &prev, Buffe
         for (i32 k = 0; k < r->seg_count; k++) b->segs[b->seg_count + k].run = i;
         r->first_seg = b->seg_count;
         b->seg_count += r->seg_count;
-        if (written > b->video_written_us) b->video_written_us = written;
+        if (grew) {
+            r->list_written_us = written, r->list_bytes = bytes, r->changed_us = now;
+            if (!read_run_since(video_dir, b, i, s)) {
+                b->seg_count = r->first_seg;
+                read_run(video_dir, b, i, s);
+            }
+        }
+        if (r->list_written_us > b->video_written_us) b->video_written_us = r->list_written_us;
     }
     video_span(b);
     return true;
@@ -298,7 +357,7 @@ static void read_stream(const Path &dir, BufferIdx *b, BufferScratch *s)
     AudioStreamInfo *st = &b->streams[b->stream_count];
     list_stamp(dir, &st->list_written_us, &st->list_bytes);
     list_media(dir, L"*.mka", s);
-    s->line_count = list_read(dir, s->lines, s->line_cap);
+    s->line_count = list_read(dir, s->lines, s->line_cap, 0, 0, &st->list_used);
     st->first_seg = b->audio_seg_count;
     i64 next_start = 0; // offset from the stream start
     for (i32 f = 0; f < s->file_count; f++) {
@@ -366,17 +425,87 @@ static void read_audio(const Path &audio_dir, BufferIdx *b, BufferScratch *s)
         if (!read_stream_new(audio_dir, s->dirs[d].name, b, s)) break;
 }
 
-// Fills the index from `prev`, re-reading only the streams whose list.csv changed or that were being written, and
-// the new ones. Pruned segments and stream folders that are gone are left out. False only without memory.
-static bool read_audio_since(const Path &audio_dir, const BufferIdx &prev, BufferIdx *b, BufferScratch *s)
+// The segments the stream at b->streams[b->stream_count] gained since list_used, its list.csv now `written` and
+// `bytes`, onto the end of b->audio_segs after its segments from the last read; then the one being written, the next
+// file, which `open` was before if it's given. False when that isn't the way to read it (more lines than are worth
+// looking up one by one, or files that don't follow on): the caller reads the stream whole.
+static bool read_stream_since(const Path &dir, BufferIdx *b, BufferScratch *s, const AudioSeg *open, i64 written,
+                              i64 bytes)
 {
+    AudioStreamInfo *st = &b->streams[b->stream_count];
+    i64 used;
+    s->line_count = list_read(dir, s->lines, s->line_cap, 0, st->list_used, &used);
+    if (s->line_count > BUF_TAIL_MAX) return false;
+    u32 next = 0;
+    bool known = false; // what the next one's number is
+    i64 next_start = 0; // offset from the stream start
+    if (st->seg_count) {
+        const AudioSeg &last = b->audio_segs[st->first_seg + st->seg_count - 1];
+        known = seg_number(last.name, &next);
+        next++;
+        next_start = last.end_us - st->start_us;
+    }
+    if (open) known = seg_number(open->name, &next);
+    i64 now = now_us();
+    for (i32 l = 0; l < s->line_count; l++) {
+        const ListLine *line = &s->lines[l];
+        if (known && line->num != next) return false;
+        wchar_t w[32];
+        utf8_to_wide(line->name, w, COUNT(w));
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        if (!GetFileAttributesExW(path_join(dir, w).s, GetFileExInfoStandard, &a)) return false;
+        if (!buf_grow(b->audio_segs, b->audio_seg_cap, b->audio_seg_count + 1)) return false;
+        AudioSeg *seg = &b->audio_segs[b->audio_seg_count++];
+        *seg = {};
+        str_set(seg->name, line->name);
+        seg->size = ((u64)a.nFileSizeHigh << 32) | a.nFileSizeLow;
+        seg->start_us = st->start_us + secs_to_us(line->start);
+        seg->end_us = st->start_us + secs_to_us(line->end);
+        next = line->num + 1, known = true;
+        next_start = secs_to_us(line->end);
+    }
+    // The one being written, as read_stream takes it: unlisted, and written in the last minute
+    if (known) {
+        wchar_t w[32];
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        swprintf(w, COUNT(w), L"a_%05u.mka", next);
+        if (GetFileAttributesExW(path_join(dir, w).s, GetFileExInfoStandard, &a)) {
+            swprintf(w, COUNT(w), L"a_%05u.mka", next + 1);
+            if (path_exists(path_join(dir, w).s)) return false; // an unlisted one before the last
+            if (now - filetime_to_us(a.ftLastWriteTime) <= 60 * 1000000LL) {
+                if (!buf_grow(b->audio_segs, b->audio_seg_cap, b->audio_seg_count + 1)) return false;
+                AudioSeg *seg = &b->audio_segs[b->audio_seg_count++];
+                *seg = {};
+                snprintf(seg->name, sizeof seg->name, "a_%05u.mka", next);
+                seg->size = ((u64)a.nFileSizeHigh << 32) | a.nFileSizeLow;
+                seg->start_us = st->start_us + next_start;
+                seg->open = true;
+            }
+        }
+    }
+    st->list_used = used;
+    st->list_written_us = written, st->list_bytes = bytes, st->changed_us = now;
+    st->seg_count = b->audio_seg_count - st->first_seg;
+    return true;
+}
+
+// Fills the index from `prev`, re-reading only the streams whose list.csv changed or that were being written, and
+// the new ones. Pruned segments and stream folders that are gone are left out. False only without memory. b's video
+// is read.
+static bool read_audio_since(const Path &audio_dir, const BufferIdx &prev, BufferIdx *b, BufferScratch *s, bool sweep)
+{
+    // The pruner deletes the oldest files first, video and sound alike: no segment that ends after the oldest video
+    // still there is gone. With no video, every stream's are looked at.
+    i64 kept_after = b->seg_count ? b->segs[0].end_us : INT64_MAX, now = now_us();
     list_dirs(audio_dir, s);
     i32 j = 0; // prev's streams are in folder order too
     for (i32 d = 0; d < s->dir_count; d++) {
         const char *name = s->dirs[d].name;
         while (j < prev.stream_count && strcmp(prev.streams[j].dir, name) < 0) j++; // its folder is gone
         if (j == prev.stream_count || strcmp(prev.streams[j].dir, name)) {
+            i32 had = b->stream_count;
             if (!read_stream_new(audio_dir, name, b, s)) break;
+            if (b->stream_count > had) b->streams[had].changed_us = now;
             continue;
         }
         const AudioStreamInfo &ps = prev.streams[j++];
@@ -384,21 +513,45 @@ static bool read_audio_since(const Path &audio_dir, const BufferIdx &prev, Buffe
         Path dir = sub_dir(audio_dir, name);
         AudioStreamInfo *st = &b->streams[b->stream_count];
         *st = ps;
-        i64 written, bytes;
-        list_stamp(dir, &written, &bytes);
-        bool open = ps.seg_count && prev.audio_segs[ps.first_seg + ps.seg_count - 1].open;
-        if (open || written != ps.list_written_us || bytes != ps.list_bytes) {
+        const AudioSeg *old = &prev.audio_segs[ps.first_seg];
+        const AudioSeg *open = ps.seg_count && old[ps.seg_count - 1].open ? &old[ps.seg_count - 1] : 0;
+        i64 written = ps.list_written_us, bytes = ps.list_bytes;
+        if (open || sweep || now - ps.changed_us < BUF_HOT_US) list_stamp(dir, &written, &bytes);
+        bool grew = written != ps.list_written_us || bytes != ps.list_bytes;
+        if (grew && bytes <= ps.list_bytes) { // written anew
             read_stream(dir, b, s);
-        } else {
-            // Pruned oldest first, its lines staying in list.csv
-            i32 gone = 0;
-            while (gone < ps.seg_count && !file_exists(dir, prev.audio_segs[ps.first_seg + gone].name)) gone++;
-            i32 n = ps.seg_count - gone;
-            if (!buf_grow(b->audio_segs, b->audio_seg_cap, b->audio_seg_count + n)) return false;
-            memcpy(&b->audio_segs[b->audio_seg_count], &prev.audio_segs[ps.first_seg + gone], n * sizeof(AudioSeg));
-            st->first_seg = b->audio_seg_count;
-            st->seg_count = n;
-            b->audio_seg_count += n;
+            st->changed_us = now;
+            b->stream_count++;
+            continue;
+        }
+        // Pruned oldest first, its lines staying in list.csv
+        i32 gone = 0;
+        if (sweep || (ps.seg_count && old[0].end_us <= kept_after))
+            while (gone < ps.seg_count && !file_exists(dir, old[gone].name)) gone++;
+        // The one being written: taken again from the list once it's in it; else kept while it's still written
+        i32 n = ps.seg_count - gone - (open && gone < ps.seg_count ? 1 : 0);
+        if (!buf_grow(b->audio_segs, b->audio_seg_cap, b->audio_seg_count + n + 1)) return false;
+        memcpy(&b->audio_segs[b->audio_seg_count], &old[gone], n * sizeof(AudioSeg));
+        st->first_seg = b->audio_seg_count;
+        st->seg_count = n;
+        b->audio_seg_count += n;
+        if (grew) {
+            if (!read_stream_since(dir, b, s, open, written, bytes)) {
+                b->audio_seg_count = st->first_seg;
+                read_stream(dir, b, s);
+                st->changed_us = now;
+            }
+        } else if (open && gone < ps.seg_count) {
+            wchar_t w[32];
+            utf8_to_wide(open->name, w, COUNT(w));
+            WIN32_FILE_ATTRIBUTE_DATA a;
+            if (GetFileAttributesExW(path_join(dir, w).s, GetFileExInfoStandard, &a) &&
+                now - filetime_to_us(a.ftLastWriteTime) <= 60 * 1000000LL) {
+                AudioSeg *seg = &b->audio_segs[b->audio_seg_count++];
+                *seg = *open;
+                seg->size = ((u64)a.nFileSizeHigh << 32) | a.nFileSizeLow;
+                st->seg_count++;
+            }
         }
         b->stream_count++;
     }
@@ -446,9 +599,13 @@ static bool buffer_read(const Path &buffer_dir, BufferIdx *b, const BufferIdx *p
     idx_clear(b);
     BufferScratch scratch = {}, *s = &scratch;
     Path video = path_join(buffer_dir, L"video"), audio = path_join(buffer_dir, L"audio");
-    bool whole = !prev || !read_video_since(video, *prev, b, s) || !read_audio_since(audio, *prev, b, s);
+    i64 now = now_us();
+    bool sweep = prev && (now - prev->swept_us >= BUF_SWEEP_US || now < prev->swept_us);
+    bool whole = !prev || !read_video_since(video, *prev, b, s, sweep) || !read_audio_since(audio, *prev, b, s, sweep);
+    if (!whole) b->swept_us = sweep ? now : prev->swept_us;
     if (whole) {
         idx_clear(b);
+        b->swept_us = now;
         read_video(video, b, s);
         read_audio(audio, b, s);
     }
@@ -509,6 +666,7 @@ static void buffer_idx_copy(BufferIdx *dst, const BufferIdx *src)
     dst->oldest_us = src->oldest_us;
     dst->newest_us = src->newest_us;
     dst->video_written_us = src->video_written_us;
+    dst->swept_us = src->swept_us;
 }
 
 // One source's streams never sound at once: an app or an input is recorded by one worker. Two that cover the same
@@ -559,48 +717,94 @@ static i32 sound_parts(const BufferIdx &b, i32 s, SoundPart *out, i32 cap)
     return n;
 }
 
-// The last index buffer_read_cached read, shared by the Timeline, saves and kill lists so each read takes only what
-// changed since. `forget` makes the next read a whole one (footage deleted mid-run, erase.cpp); `used` is the tick of
-// the last read, for buffer_cache_trim.
+// The last index buffer_read_cached read, shared by the Timeline, saves, kill lists and the keeper so each read takes
+// only what changed since, and the Timeline opens on it at once (buffer_cache_peek). `forget` makes the next read a
+// whole one (footage deleted mid-run, erase.cpp). A read holds `reading` throughout, so there's one at a time, and
+// `lock` only while it copies its index in: a peek waits on that copy, not on the read. `at` is the tick the read
+// that made the index began.
 static struct {
-    SRWLOCK       lock;
+    SRWLOCK       reading, lock;
     BufferIdx     idx;
     Path          dir;
     bool          have;
     volatile LONG forget;
-    u64           used;
+    u64           at;
 } g_buf_cache;
-
-enum { BUF_CACHE_KEEP_MS = 10 * 60 * 1000 };
 
 // buffer_read from the last read of the same folder, which `b` then replaces. One at a time: a second caller waits.
 static bool buffer_read_cached(const Path &buffer_dir, BufferIdx *b, bool *full = 0)
 {
-    AcquireSRWLockExclusive(&g_buf_cache.lock);
+    AcquireSRWLockExclusive(&g_buf_cache.reading);
+    u64 began = GetTickCount64();
     bool forget = InterlockedExchange(&g_buf_cache.forget, 0) != 0;
+    // Only the reader changes the cache, so it reads the last index without `lock`
     bool same = g_buf_cache.have && !forget && !_wcsicmp(buffer_dir.s, g_buf_cache.dir.s);
     bool ok = buffer_read(buffer_dir, b, same ? &g_buf_cache.idx : 0, full);
     if (ok) {
+        AcquireSRWLockExclusive(&g_buf_cache.lock);
         buffer_idx_copy(&g_buf_cache.idx, b);
         g_buf_cache.dir = buffer_dir;
         g_buf_cache.have = g_buf_cache.idx.seg_count == b->seg_count && g_buf_cache.idx.audio_seg_count == b->audio_seg_count;
+        g_buf_cache.at = began;
+        ReleaseSRWLockExclusive(&g_buf_cache.lock);
     }
-    g_buf_cache.used = GetTickCount64();
-    ReleaseSRWLockExclusive(&g_buf_cache.lock);
+    ReleaseSRWLockExclusive(&g_buf_cache.reading);
     return ok;
 }
 
 static void buffer_read_forget() { InterlockedExchange(&g_buf_cache.forget, 1); }
 
-// Lets go of the cached index once nothing has read the buffer for BUF_CACHE_KEEP_MS. Doesn't wait on a read.
-static void buffer_cache_trim()
+// The last read's index of `buffer_dir` copied into `b`, and in `at` the tick that read began, without reading the
+// folder. False when there's none of that folder.
+static bool buffer_cache_peek(const Path &buffer_dir, BufferIdx *b, u64 *at)
 {
-    if (!TryAcquireSRWLockExclusive(&g_buf_cache.lock)) return;
-    if (g_buf_cache.have && GetTickCount64() - g_buf_cache.used > BUF_CACHE_KEEP_MS) {
-        buffer_idx_free(&g_buf_cache.idx);
-        g_buf_cache.have = false;
+    AcquireSRWLockShared(&g_buf_cache.lock);
+    bool ok = g_buf_cache.have && !g_buf_cache.forget && !_wcsicmp(buffer_dir.s, g_buf_cache.dir.s);
+    if (ok) {
+        buffer_idx_copy(b, &g_buf_cache.idx);
+        ok = b->seg_count == g_buf_cache.idx.seg_count && b->audio_seg_count == g_buf_cache.idx.audio_seg_count;
+        *at = g_buf_cache.at;
     }
-    ReleaseSRWLockExclusive(&g_buf_cache.lock);
+    ReleaseSRWLockShared(&g_buf_cache.lock);
+    return ok;
+}
+
+// The keeper keeps the cache of the buffer folder read while Rekodr runs, every BUF_KEEP_MS unless another read just
+// did, so the index of what's recorded is in memory when the Timeline opens. Between its reads it holds no index of
+// its own.
+enum { BUF_KEEP_MS = 5000 };
+static struct {
+    SRWLOCK lock;
+    Path    dir;
+    HANDLE  thread;
+} g_buf_keep;
+
+static DWORD WINAPI buffer_keep_thread(void *)
+{
+    static BufferIdx own;
+    for (;;) {
+        AcquireSRWLockShared(&g_buf_keep.lock);
+        Path dir = g_buf_keep.dir;
+        ReleaseSRWLockShared(&g_buf_keep.lock);
+        AcquireSRWLockShared(&g_buf_cache.lock);
+        bool fresh = g_buf_cache.have && GetTickCount64() - g_buf_cache.at < BUF_KEEP_MS &&
+                     !_wcsicmp(dir.s, g_buf_cache.dir.s);
+        ReleaseSRWLockShared(&g_buf_cache.lock);
+        if (dir.s[0] && !fresh) {
+            buffer_read_cached(dir, &own);
+            buffer_idx_free(&own);
+        }
+        Sleep(BUF_KEEP_MS);
+    }
+}
+
+// Main thread, once a second: the folder the keeper keeps read. Starts it the first time.
+static void buffer_keep(const Path &dir)
+{
+    AcquireSRWLockExclusive(&g_buf_keep.lock);
+    g_buf_keep.dir = dir;
+    ReleaseSRWLockExclusive(&g_buf_keep.lock);
+    if (!g_buf_keep.thread) g_buf_keep.thread = thread_start(buffer_keep_thread, 0);
 }
 
 // The end of the newest finished video segment, read cheaply (only the newest run's list.csv tail), and when that
