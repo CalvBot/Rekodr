@@ -28,7 +28,6 @@
 // side).
 
 #include <winsock2.h>
-#include "fonts/onest_latin.h"
 #pragma comment(lib, "ws2_32.lib")
 #include <windns.h>
 #pragma comment(lib, "dnsapi.lib")
@@ -191,10 +190,9 @@ enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED, R2_QUIET_NAME_REFUSED };
 // account's address, as a token that could would be able to write the bucket through a Worker of its own. Each
 // change waiting is a bit in g_r2.wjobs (r2_wjob_ask), and the app asks for the sign-in at once, with why (a toast
 // and a chip in the top bar, R2_EV_WJOB). That sign-in makes these changes with its access token and revokes it
-// (r2_run_wjobs). APP: the app's own Worker over a different one; RELEASE: a release from the feed
-// (workerupd.cpp); RECOUNT: the Worker again for the account's plan (r2_count_deployed); RENAME: the address to
+// (r2_run_wjobs). RELEASE: a release from the feed (workerupd.cpp); RECOUNT: the Worker again for the account's plan (r2_count_deployed); RENAME: the address to
 // g_r2.wname.
-enum : u8 { R2_WJ_APP = 1, R2_WJ_RELEASE = 2, R2_WJ_RECOUNT = 4, R2_WJ_RENAME = 8 };
+enum : u8 { R2_WJ_RELEASE = 2, R2_WJ_RECOUNT = 4, R2_WJ_RENAME = 8 };
 // R2_EV_WJOB's id: a change waits for the sign-in, or the sign-in's changes were made or failed (g_r2.wwhy)
 enum { R2_WJE_ASKED, R2_WJE_DONE, R2_WJE_FAILED };
 
@@ -440,6 +438,9 @@ static const char R2_IA_STOP[] =
 // answers 426, and sharing says R2_UPDATE.
 static const i32 R2_API = 1;
 static const char R2_UPDATE[] = "Update " APP_NAME " to keep sharing";
+// When the Worker feed has no release that reads this app's pages (workerupd.cpp), and when it can't be read at setup
+static const char R2_TOO_OLD[] = "This " APP_NAME " is too old for the clip pages. Update " APP_NAME ".";
+static const char R2_NO_SERVICE[] = "Can't reach " APP_NAME "'s service, try again later";
 static const char R2_DAY_SHARE[] =
     "Sharing paused until 00:00 UTC to stay inside Cloudflare's free monthly allowance";
 static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged, bool lost = false,

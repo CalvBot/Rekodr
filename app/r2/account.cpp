@@ -680,11 +680,12 @@ static void r2_reinstall_domains(const R2Conf &c, const char *bearer, const R2Re
     }
 }
 
-static bool worker_release_installed();                                                     // workerupd.cpp
-static bool worker_release_redeploy(const R2Conf &c, const char *bearer, char *why, i32 cap); // workerupd.cpp
+static i32  worker_setup_release(R2WorkerPart parts[2]); // workerupd.cpp
+static void worker_setup_keep(const R2Conf &c);         // workerupd.cpp
+static void worker_setup_free();                        // workerupd.cpp
 
-// Gives the account its workers.dev subdomain when it has none, then puts the app's own Worker on it with the bucket's
-// keys and turns on the Worker's address: Cloudflare takes no Worker on an account without a subdomain. Sets
+// Gives the account its workers.dev subdomain when it has none, then puts the feed's newest Worker for this app on it
+// (worker_setup_release) with the bucket's keys and turns on the Worker's address: Cloudflare takes no Worker on an account without a subdomain. Sets
 // c->public_url; false once the status says what went wrong. `token` is the sign-in's access token: Rekodr's own
 // can't change Workers. A refusal gets a few tries, each wait twice the last.
 static bool r2_worker_setup(R2Conf *c, const char *token)
@@ -693,8 +694,12 @@ static bool r2_worker_setup(R2Conf *c, const char *token)
     char path[256], why[300] = "";
     R2WorkerPart parts[2];
     r2_set_status(R2_SETUP_BUSY, "Putting up the clip pages' Worker...");
-    if (!r2_worker_bundled(parts)) {
-        r2_set_status(R2_SETUP_FAILED, APP_NAME " is missing the clip pages' Worker: reinstall it");
+    struct Release {
+        ~Release() { worker_setup_free(); }
+    } release;
+    i32 found = worker_setup_release(parts);
+    if (found <= 0) {
+        r2_set_status(R2_SETUP_FAILED, "%s", found < 0 ? R2_NO_SERVICE : R2_TOO_OLD);
         return false;
     }
     // While setup's name window is up, the name it picks is waited for, up to 15 minutes
@@ -771,8 +776,9 @@ static bool r2_worker_setup(R2Conf *c, const char *token)
         return false;
     }
     r2_worker_mark(*c, parts, 2);
+    worker_setup_keep(*c);
     AcquireSRWLockExclusive(&g_r2.lock);
-    g_r2.wjobs &= (u8)~(R2_WJ_APP | R2_WJ_RECOUNT); // the app's own Worker is up, counting for the plan as it is
+    g_r2.wjobs &= (u8)~(R2_WJ_RELEASE | R2_WJ_RECOUNT); // the newest is up, counting for the plan as it is
     ReleaseSRWLockExclusive(&g_r2.lock);
     // For the address window: the subdomain, and the account's other Workers it also names
     i32 others = -1, cap = 1 << 20;
@@ -969,9 +975,6 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     R2Reinstall re = {};
     if (t.reinstall && !r2_reinstall_clear(*c, bearer, &re)) return false;
     bool ok = r2_worker_setup(c, bearer);
-    char rwhy[300];
-    if (ok && t.reinstall && worker_release_installed() && !worker_release_redeploy(*c, bearer, rwhy, sizeof rwhy))
-        log_line("r2: the installed release didn't go up again (%s), so this copy's Worker stays", rwhy);
     if (ok && !r2_worker_watch(*c, bearer, token)) {
         r2_set_status(R2_SETUP_FAILED, "Couldn't give the clip pages their usage watch: try again");
         ok = false;

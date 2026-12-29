@@ -4876,6 +4876,12 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
             r2_keyless_sign_in();
         }
         if (logo) r2_button_logo(words);
+    } else if (st.state == R2_SETUP_FAILED && !strcmp(st.text, R2_TOO_OLD) && update_status(label, sizeof label)) {
+        // no Worker in the feed reads this app's pages: the update waiting is the way on
+        if (kit_button("Update##r2main", KIT_PRIMARY, ImVec2(w, 0))) {
+            dev_click(where, "r2 update for the clip pages");
+            update_apply(true);
+        }
     } else if (setup) { // idle: a setup stopped at its name window (r2_address_drop), the button as before it
         bool failed = st.state == R2_SETUP_FAILED, idle = st.state == R2_SETUP_IDLE;
         const char *words = failed ? "Sign in again" : idle ? sign_in : "Connecting...";

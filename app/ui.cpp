@@ -2432,6 +2432,8 @@ static bool gpu_texture_bgra(i32 w, i32 h, ID3D11Texture2D **tex, ID3D11ShaderRe
 #include "oldlinks.cpp"
 #include "oldbuf.cpp"
 #include "streamdeck.cpp"
+static bool update_status(char *ver, i32 cap); // update.cpp
+static bool update_apply(bool start_new);       // update.cpp
 #include "options.cpp"
 #include "rawui.cpp"
 #include "setup.cpp"
@@ -3019,8 +3021,6 @@ static const char UI_REPO_URL[] = "https://github.com/CalvBot/Rekodr";
 static const char UI_DISCORD_URL[] = "https://discord.gg/Z2DsddRTGb";
 // Where Support goes (a donation page). Its button is hidden while it's empty.
 static const char UI_SUPPORT_URL[] = "https://ko-fi.com/calvbot";
-static bool update_status(char *ver, i32 cap); // update.cpp
-static bool update_apply(bool start_new);       // update.cpp
 static const char *update_error();              // update.cpp
 static bool workerupd_note(char *out, i32 cap);  // workerupd.cpp
 static void workerupd_note_seen();               // workerupd.cpp

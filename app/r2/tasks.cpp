@@ -4,13 +4,10 @@
 // The worker thread and its tasks: the cost guard and usage, the Worker's changes after a sign-in, pausing, the
 // pages' re-stamps (titles, emoji, markers), the sign-in's thread, the queue, and r2_stop
 
-static bool worker_release_installed();                                                     // workerupd.cpp
 static bool worker_release_redeploy(const R2Conf &c, const char *bearer, char *why, i32 cap); // workerupd.cpp
 static bool worker_release_install(const char *bearer, char *why, i32 cap);                  // workerupd.cpp
 static i32  r2_worker_answers(const R2Conf &c);                                            // below
 static bool workerupd_ready(char *out, i32 cap);                                            // workerupd.cpp
-static void wu_code_version(const char *js, i32 len, char out[32]);                         // workerupd.cpp
-static i32  update_compare(const char *a, const char *b);                                   // update.cpp
 
 // A change to the Worker waits for a sign-in (R2_WJ_*): noted, and asked for at once when it wasn't waiting yet.
 static void r2_wjob_ask(u8 job)
@@ -21,8 +18,7 @@ static void r2_wjob_ask(u8 job)
     if (!asked) g_r2.wwhy[0] = 0;
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (asked) return;
-    log_line("r2: the clip pages' Worker needs a sign-in (%s)", job == R2_WJ_APP       ? "the app's update"
-                                                                : job == R2_WJ_RELEASE ? "a release"
+    log_line("r2: the clip pages' Worker needs a sign-in (%s)", job == R2_WJ_RELEASE   ? "a release"
                                                                 : job == R2_WJ_RECOUNT ? "the account's plan"
                                                                                        : "a new name");
     r2_post(R2_EV_WJOB, R2_WJE_ASKED);
@@ -32,8 +28,7 @@ static void r2_wjob_ask(u8 job)
 // names its version and note (workerupd_ready).
 static const char *r2_wjob_reason(u8 jobs, char *out, i32 cap)
 {
-    if (jobs & R2_WJ_APP) snprintf(out, cap, APP_NAME " was updated: sign in to Cloudflare once to update them too");
-    else if ((jobs & R2_WJ_RELEASE) && workerupd_ready(out, cap)) {}
+    if ((jobs & R2_WJ_RELEASE) && workerupd_ready(out, cap)) {}
     else if (jobs & R2_WJ_RELEASE) snprintf(out, cap, "Worker update ready: sign in to Cloudflare once to put it up");
     else snprintf(out, cap, "Your Cloudflare plan changed: sign in to Cloudflare once to set them up for it");
     return out;
@@ -69,15 +64,11 @@ static void r2_wjob_failed(const char *why)
     r2_post(others ? R2_EV_WJOB : R2_EV_STATUS, R2_WJE_FAILED);
 }
 
-// Deploys the code running on the Worker again with `bearer`, so its day count follows the account's plan
-// (r2_worker_deploy decides): the installed release (worker_release_installed) or the app's own.
+// Deploys the installed release again with `bearer`, so its day count follows the account's plan (r2_worker_deploy
+// decides).
 static bool r2_worker_recount(const R2Conf &c, const char *bearer, char *why, i32 cap)
 {
-    R2WorkerPart parts[2];
-    bool ok = false;
-    if (worker_release_installed()) ok = worker_release_redeploy(c, bearer, why, cap);
-    else if (r2_worker_bundled(parts)) ok = r2_worker_deploy(c, bearer, parts, 2, false, why, cap);
-    else snprintf(why, cap, APP_NAME " is missing the clip pages' Worker: reinstall it");
+    bool ok = worker_release_redeploy(c, bearer, why, cap);
     if (ok) log_line("r2: the clip pages' Worker deployed again for the account's plan");
     else log_line("r2: couldn't deploy the clip pages' Worker again for the account's plan: %s", why);
     return ok;
@@ -274,22 +265,6 @@ static bool r2_pages_stamp(char out[65])
     return ok;
 }
 
-// True when the Worker answering at the clip pages runs a newer version (its /_check) than `js`, this copy's code:
-// another PC put it up, and this one doesn't take it back.
-static bool r2_worker_newer(const R2Conf &c, const char *js, i32 len)
-{
-    wchar_t host[256];
-    char resp[512], running[32], mine[32];
-    if (!r2_worker_host(c.public_url, host, COUNT(host))) return false;
-    u32 s = r2_https(host, "GET", "/_check", 0, 0, resp, sizeof resp);
-    wu_code_version(js, len, mine);
-    if (s != 200 || !json_path(resp, (i64)strlen(resp), "version", running, sizeof running) || !running[0] ||
-        !mine[0] || update_compare(running, mine) <= 0)
-        return false;
-    log_line("r2: the clip pages run %s, newer than this copy's %s, so it stays", running, mine);
-    return true;
-}
-
 // Whether the clip pages' address answers /_check as the Worker: 1 it does, 0 it answers otherwise, -1 no answer.
 static i32 r2_worker_answers(const R2Conf &c)
 {
@@ -301,20 +276,10 @@ static i32 r2_worker_answers(const R2Conf &c)
     return s == 200 && json_path(resp, (i64)strlen(resp), "rekodr", what, sizeof what) && !strcmp(what, "clips");
 }
 
-// At start: a sign-in is asked for (r2_wjob_ask) when the code deployed on the Worker is another than this copy's
-// (r2_worker_mark), no release from the feed stands in its place (worker_release_installed) and the Worker running
-// isn't newer (r2_worker_newer); and when the pages'
-// data is made another way than it was last written (r2_pages_stamp, kept in
+// At start: when the pages' data is made another way than it was last written (r2_pages_stamp, kept in
 // <config_dir>\pages.txt beside the bucket's name), every page's data written again, once.
 static void r2_run_worker(const R2Task &t)
 {
-    R2WorkerPart parts[2];
-    char line[256];
-    Path wfile = path_join(g_app.paths.config_dir, L"worker.txt");
-    if (!worker_release_installed() && r2_worker_bundled(parts) &&
-        r2_worker_line(t.conf, parts, 2, line, sizeof line) && !r2_file_holds(wfile, line) &&
-        !r2_worker_newer(t.conf, parts[0].data, parts[0].len))
-        r2_wjob_ask(R2_WJ_APP);
     bool pages = false;
     AcquireSRWLockShared(&g_r2.lock);
     for (i32 i = 0; i < g_r2.count && !pages; i++) pages = r2_in_bucket(g_r2.shares[i]) && g_r2.shares[i].page_w;
@@ -342,7 +307,7 @@ static void r2_run_worker(const R2Task &t)
 }
 
 // The Worker's changes waiting for a sign-in (g_r2.wjobs), made with its access token `bearer`: a new name (the
-// address window says how it went), a release from the feed, the app's own Worker, and the count for the account's
+// address window says how it went), a release from the feed, and the count for the account's
 // plan. Each one made is cleared; one that failed stays, and its toast says why and can sign in again.
 static void r2_run_wjobs(const R2Task &t, const char *bearer)
 {
@@ -364,16 +329,6 @@ static void r2_run_wjobs(const R2Task &t, const char *bearer)
         done |= R2_WJ_RENAME;
     }
     if ((jobs & R2_WJ_RELEASE) && worker_release_install(bearer, why, sizeof why)) done |= R2_WJ_RELEASE;
-    if ((jobs & R2_WJ_APP) && !why[0]) {
-        R2WorkerPart parts[2];
-        if (worker_release_installed()) done |= R2_WJ_APP;
-        else if (!r2_worker_bundled(parts)) snprintf(why, sizeof why, APP_NAME " is missing the clip pages' Worker");
-        else if (r2_worker_deploy(t.conf, bearer, parts, 2, false, why, sizeof why)) {
-            r2_worker_mark(t.conf, parts, 2);
-            log_line("r2: the clip pages' Worker updated");
-            done |= R2_WJ_APP | R2_WJ_RECOUNT; // the deploy counts for the plan as it is
-        }
-    }
     if ((jobs & R2_WJ_RECOUNT) && !(done & R2_WJ_RECOUNT) && !why[0] &&
         r2_worker_recount(t.conf, bearer, why, sizeof why))
         done |= R2_WJ_RECOUNT;

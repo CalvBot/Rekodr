@@ -1,7 +1,10 @@
 // Clip page updates: the clip pages' Worker (clips/worker.js and the player, deployed by r2.cpp to the player's own
 // Cloudflare account) kept up to date from the service, without an app release.
 //
-// GET /v1/worker/latest on the service art_service names (signed like the other calls) answers the newest release:
+// The app carries no Worker: every one it puts up comes from the service. GET /v1/worker/latest?format=N on the
+// service art_service names (signed like the other calls) answers the newest release whose formats include N, the
+// page format this app writes (R2_PAGE_FORMAT), and 404 when there is none, so an app keeps getting the releases
+// that still read its pages after newer formats come:
 //   {"version":"1.4.0","formats":[2,3],"fix":false,"stage":5,"note":"one line","key":"main",
 //    "code":{"worker.js":"<base64>","player.txt":"<base64>"},"sig":"<128 hex digits>"}
 // sig is an ECDSA P-256 signature (r then s) over the SHA-256 of these lines, each ending in a LF:
@@ -19,19 +22,22 @@
 // for, in percent, and this PC's place is its install id (local_dir\install.txt, random, never sent) mod 100.
 // With the service off (art_service "") nothing is asked or sent.
 //
+// Setup puts up the newest release for this app's format whatever its stage (worker_setup_release): with none, the
+// app is too old (R2_TOO_OLD), and with the service out of reach setup stops (R2_NO_SERVICE).
+//
 // "Clip page updates" (clip_updates): CLIP_UPDATES_AUTO checks 2 minutes after start and every 4 hours, installs
-// a release that passes, and shows its note in the top bar. CLIP_UPDATES_WITH_APP leaves the Worker to the one
-// that came with the app, which r2.cpp deploys when the app changes; its checks only read the release, and one
-// flagged as a fix shows "A fix for your clip pages is available" with an Update button that installs it.
+// a release that passes, and shows its note in the top bar. CLIP_UPDATES_WITH_APP installs only a release flagged
+// as a fix, which shows "A fix for your clip pages is available" with an Update button that installs it. A feed
+// with no release for this app's format puts R2_TOO_OLD in the top bar.
 //
 // Rekodr's own token can't deploy a Worker, so an install waits for a sign-in, which the app asks for at once
 // (r2_wjob_ask, R2_WJ_RELEASE); the sign-in fetches the release again and installs it (worker_release_install).
 // Installing deploys the release as the Worker (r2_worker_deploy, the bucket's keys kept) and checks it: /_check
 // answers with the release's version, and one playing clip page, when there is one, loads and looks like a clip
 // page. On a failure the last version that passed goes back (local_dir\worker\good.json, the release as it came,
-// checked again before it is used; with none, the Worker that came with the app), and the failed version goes in
+// checked again before it is used; with none, the failed one stays up), and the failed version goes in
 // local_dir\worker\failed.txt and is never installed here again. local_dir\worker\installed.txt holds the release
-// running, "<version> <formats>"; r2.cpp leaves it in place of the app's own Worker (worker_release_installed).
+// running, "<version> <formats>" (worker_release_installed).
 //
 // page.json needs no rewrite after an install: every page is in R2_PAGE_FORMAT, which an installed release reads,
 // since r2_run_worker writes every page again whenever the way pages are made changes.
@@ -41,7 +47,8 @@
 // and nothing else: no clip ids, bucket, subdomain or links.
 //
 // For tests, a test copy (REKODR_HOME) may set REKODR_WORKER_FEED (an http or https URL answering like
-// /v1/worker/latest) and REKODR_WORKER_KEY (a public key, 128 hex digits, X then Y, used for both names).
+// /v1/worker/latest, asked with ?format=N added) and REKODR_WORKER_KEY (a public key, 128 hex digits, X then Y,
+// used for both names); the unit tests answer for the feed with wu_fetch_fake.
 
 // The Worker release keys' public halves (P-256), X then Y: main, then backup.
 static const u8 WORKER_KEYS[2][64] = {
@@ -273,38 +280,32 @@ static void wu_code_version(const char *js, i32 len, char out[32])
     if (i + n < len && js[i + n] == quote && n < 32) snprintf(out, 32, "%.*s", n, js + i);
 }
 
-// The version of the Worker that came with this app
-static void wu_bundled_version(char out[32])
-{
-    R2WorkerPart parts[2];
-    out[0] = 0;
-    if (r2_worker_bundled(parts)) wu_code_version(parts[0].data, parts[0].len, out);
-}
-
-// Whether a release from the feed stands in place of the app's own Worker: it is the code deployed (worker.txt, which
-// a sign-in's deploy of the app's own Worker rewrites), reads this app's page format and is no older than the app's.
-// r2.cpp deploys the app's own Worker at start only when this is false.
+// Whether the release installed.txt names is the Worker running: it is the code deployed (worker.txt) and reads this
+// app's page format.
 static bool worker_release_installed()
 {
-    char version[32], bundled[32], line[300];
+    char version[32], line[300];
     i32 formats[8], n;
-    if (!wu_installed(version, formats, &n, line, sizeof line) || !wu_reads(formats, n, R2_PAGE_FORMAT) ||
-        !r2_file_holds(path_join(g_app.paths.config_dir, L"worker.txt"), line))
-        return false;
-    wu_bundled_version(bundled);
-    return update_compare(version, bundled) >= 0;
+    return wu_installed(version, formats, &n, line, sizeof line) && wu_reads(formats, n, R2_PAGE_FORMAT) &&
+           r2_file_holds(path_join(g_app.paths.config_dir, L"worker.txt"), line);
 }
 
-// The version of the Worker running: the installed release, or the app's own
+// The version of the Worker running, the installed release's; "" when it isn't known (none installed here)
 static void wu_running(char out[32])
 {
     i32 formats[8], n;
-    if (!worker_release_installed() || !wu_installed(out, formats, &n)) wu_bundled_version(out);
+    if (!worker_release_installed() || !wu_installed(out, formats, &n)) out[0] = 0;
 }
+
+static const u8 *wu_keys_fake; // the unit tests' key, 64 bytes, for both names
 
 static void wu_keys(u8 keys[2][64])
 {
     memcpy(keys, WORKER_KEYS, sizeof WORKER_KEYS);
+    if (wu_keys_fake) {
+        memcpy(keys[0], wu_keys_fake, 64);
+        memcpy(keys[1], wu_keys_fake, 64);
+    }
     wchar_t test_key[160];
     if (update_test_copy_override(L"REKODR_WORKER_KEY", test_key, COUNT(test_key))) {
         char k[160];
@@ -333,18 +334,26 @@ static u32 wu_get_url(const char *url, char **body, i64 *len)
     return http_get(whost, wpath, L"Cache-Control: no-cache\r\n", 0, body, len);
 }
 
-// The feed's newest release as JSON (malloc'd), or 0; `status` is the answer's (0 for none)
+static char *(*wu_fetch_fake)(i64 *len, u32 *status); // the unit tests' feed
+
+// The feed's newest release for this app's page format as JSON (malloc'd), or 0; `status` is the answer's (0 for
+// none, 404 when no release reads the format)
 static char *wu_fetch(i64 *len, u32 *status)
 {
     wchar_t test[600];
-    char *body = 0;
+    char *body = 0, path[64];
     *len = 0;
-    if (update_test_copy_override(L"REKODR_WORKER_FEED", test, COUNT(test))) {
-        char url[600];
+    snprintf(path, sizeof path, "/v1/worker/latest?format=%d", R2_PAGE_FORMAT);
+    if (wu_fetch_fake) {
+        body = wu_fetch_fake(len, status);
+    } else if (update_test_copy_override(L"REKODR_WORKER_FEED", test, COUNT(test))) {
+        char url[700];
         wide_to_utf8(test, url, sizeof url);
+        snprintf(url + strlen(url), sizeof url - strlen(url), "%cformat=%d", strchr(url, '?') ? '&' : '?',
+                 R2_PAGE_FORMAT);
         *status = wu_get_url(url, &body, len);
     } else if (!is_test_copy() && g_gamedb.service[0]) {
-        *status = art_service_get("/v1/worker/latest", &body, len, 0, false);
+        *status = art_service_get(path, &body, len, 0, false);
     } else *status = 0;
     if (*status != 200) {
         free(body);
@@ -439,25 +448,27 @@ static void wu_write_installed(const R2Conf &c, const WorkerRelease &r)
     write_whole_file(path_join(wu_dir(), L"installed.txt").s, text);
 }
 
-// Puts the last version that passed back after `failed` did: good.json's release when it still qualifies, else the
-// app's own Worker. Writes the version it went back to in `back_to` ("" if even that couldn't be deployed).
+// Puts the last version that passed back after `failed` did: good.json's release when it still qualifies. With none,
+// the failed one stays up. Writes the version it went back to in `back_to` ("" if none went back).
 static void wu_roll_back(const R2Conf &c, const char *token, const char *failed, char back_to[32])
 {
     back_to[0] = 0;
     u8 keys[2][64];
     wu_keys(keys);
-    char why[300], bundled[32];
-    wu_bundled_version(bundled);
+    char why[300];
     i64 len = 0;
     char *json = read_file(path_join(wu_dir(), L"good.json").s, &len);
     WorkerRelease good = {};
     bool have = json && wu_parse(json, len, keys, &good, why, sizeof why) && strcmp(good.version, failed) &&
-                wu_reads(good.formats, good.format_count, R2_PAGE_FORMAT) && update_compare(good.version, bundled) >= 0;
+                wu_reads(good.formats, good.format_count, R2_PAGE_FORMAT);
     free(json);
+    if (!have) {
+        log_line("worker: no version that passed is kept here, so %s stays up", failed);
+        return;
+    }
     R2WorkerPart parts[2];
-    if (have) wu_parts(good, parts);
-    else r2_worker_bundled(parts);
-    const char *version = have ? good.version : bundled;
+    wu_parts(good, parts);
+    const char *version = good.version;
     u32 status = 0;
     if (!wu_deploy(c, token, parts, why, sizeof why)) {
         log_line("worker: couldn't put %s back: %s", version, why);
@@ -466,8 +477,7 @@ static void wu_roll_back(const R2Conf &c, const char *token, const char *failed,
     } else {
         snprintf(back_to, 32, "%s", version);
         r2_worker_mark(c, parts, 2);
-        if (have) wu_write_installed(c, good);
-        else DeleteFileW(path_join(wu_dir(), L"installed.txt").s);
+        wu_write_installed(c, good);
         log_line("worker: back to %s", version);
     }
     wu_release_free(&good);
@@ -518,6 +528,68 @@ static bool wu_install(const WorkerRelease &r, const char *json, const char *tok
     return ok;
 }
 
+static void worker_setup_free();
+
+static struct {
+    WorkerRelease r;
+    char *json; // the release as the feed gave it
+} g_wu_setup; // the release setup puts up, from worker_setup_release to worker_setup_free
+
+// The release setup puts up (r2_worker_setup), in `parts`: the feed's newest for this app's page format, whatever its
+// stage, so a setup starts on the newest Worker there is. 1 with it, 0 when the feed has none for this format (the
+// app is too old) and -1 when the feed can't be read or its release is refused. worker_setup_keep marks it installed
+// once it's up; worker_setup_free ends it.
+static i32 worker_setup_release(R2WorkerPart parts[2])
+{
+    worker_setup_free();
+    i64 len = 0;
+    u32 status = 0;
+    char *json = wu_fetch(&len, &status);
+    if (!json) {
+        log_line("worker: setup has no Worker: the feed %s", status == 404 ? "has none for this app's page format"
+                                                             : status   ? "answered with an error"
+                                                                        : "couldn't be reached");
+        if (status) log_line("worker: the feed answered %u", (unsigned)status);
+        return status == 404 ? 0 : -1;
+    }
+    u8 keys[2][64];
+    wu_keys(keys);
+    char why[300];
+    WorkerRelease r;
+    if (!wu_parse(json, len, keys, &r, why, sizeof why)) {
+        log_line("worker: setup has no Worker: the feed's release is refused: %s", why);
+        free(json);
+        return -1;
+    }
+    if (!wu_reads(r.formats, r.format_count, R2_PAGE_FORMAT)) {
+        log_line("worker: setup has no Worker: the feed's %s doesn't read page format %d", r.version, R2_PAGE_FORMAT);
+        wu_release_free(&r);
+        free(json);
+        return 0;
+    }
+    g_wu_setup.r = r;
+    g_wu_setup.json = json;
+    wu_parts(r, parts);
+    log_line("worker: setup puts up %s, the feed's newest for page format %d", r.version, R2_PAGE_FORMAT);
+    return 1;
+}
+
+// The release setup put up to `c`, kept as the one installed here (good.json, installed.txt)
+static void worker_setup_keep(const R2Conf &c)
+{
+    if (!g_wu_setup.json) return;
+    SHCreateDirectoryExW(0, wu_dir().s, 0);
+    write_whole_file(path_join(wu_dir(), L"good.json").s, g_wu_setup.json);
+    wu_write_installed(c, g_wu_setup.r);
+}
+
+static void worker_setup_free()
+{
+    wu_release_free(&g_wu_setup.r);
+    free(g_wu_setup.json);
+    g_wu_setup = {};
+}
+
 static void r2_wjob_ask(u8 job); // r2/tasks.cpp
 static void r2_wjob_sign_in();   // r2/mainthread.cpp
 
@@ -530,8 +602,14 @@ static bool wu_check_once(bool install, const char *bearer, char *why, i32 cap)
     u32 status = 0;
     char *json = wu_fetch(&len, &status);
     if (!json) {
-        if (status && status != 404) log_line("worker: the release feed answered %u", (unsigned)status);
-        if (bearer) snprintf(why, cap, "Couldn't read the new version (%u): try again", (unsigned)status);
+        if (status == 404) {
+            log_line("worker: the feed has no release for page format %d", R2_PAGE_FORMAT);
+            AcquireSRWLockExclusive(&g_wu.lock);
+            str_set(g_wu.note, R2_TOO_OLD);
+            ReleaseSRWLockExclusive(&g_wu.lock);
+        } else if (status) log_line("worker: the release feed answered %u", (unsigned)status);
+        if (bearer && status == 404) snprintf(why, cap, "%s", R2_TOO_OLD);
+        else if (bearer) snprintf(why, cap, "Couldn't read the new version (%u): try again", (unsigned)status);
         return !bearer;
     }
     u8 keys[2][64];

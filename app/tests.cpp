@@ -7843,14 +7843,32 @@ TEST(test_telemetry)
     StatCounts c = {3, 1, 2, 4, 5};
     tel_stats_json(c, 0, 0, "", out, sizeof out);
     T(strstr(out, "\"version\":\"" REKODR_VERSION "\"") && strstr(out, "\"clips\":3,\"saves\":1,\"shares\":2,\"links\":4,\"strain\":5,\"games\":[]}"));
-    // With sharing set up, the clip page Worker's version
+    // With sharing set up, the clip page Worker's version; none while no release is installed here, and never
+    // the account
     {
         char account[sizeof g_app.config.r2_account];
         str_set(account, g_app.config.r2_account);
         str_set(g_app.config.r2_account, "0123456789abcdef");
+        Path local = g_app.paths.local_dir, config = g_app.paths.config_dir;
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-tel-%lu", temp, GetCurrentProcessId());
+        g_app.paths.config_dir = g_app.paths.local_dir;
         tel_stats_json(c, 0, 0, "", out, sizeof out);
+        T(strstr(out, "\"games\":[]}") && !strstr(out, "\"worker\""));
+        CreateDirectoryW(g_app.paths.local_dir.s, 0);
+        CreateDirectoryW(wu_dir().s, 0);
+        T(write_whole_file(path_join(wu_dir(), L"installed.txt").s, "1.3.1 1\na/b\tc0de\n") &&
+          write_whole_file(path_join(g_app.paths.config_dir, L"worker.txt").s, "a/b\tc0de\n"));
+        tel_stats_json(c, 0, 0, "", out, sizeof out);
+        T(strstr(out, "\"games\":[],\"worker\":\"1.3.1\"") && !strstr(out, "0123456789abcdef"));
+        DeleteFileW(path_join(wu_dir(), L"installed.txt").s);
+        DeleteFileW(path_join(g_app.paths.config_dir, L"worker.txt").s);
+        RemoveDirectoryW(wu_dir().s);
+        RemoveDirectoryW(g_app.paths.local_dir.s);
+        g_app.paths.local_dir = local;
+        g_app.paths.config_dir = config;
         str_set(g_app.config.r2_account, account);
-        T(strstr(out, "\"games\":[],\"worker\":\"") && !strstr(out, "0123456789abcdef"));
     }
     // Per game: minutes to the nearest 15, the most played first, at most TEL_GAMES_SENT; one with nothing to
     // show waits
@@ -17724,6 +17742,7 @@ static Path test_repo_file(const wchar_t *rel)
     return p;
 }
 
+#include "tests/player.cpp"
 #include "tests/r2.cpp"
 
 // The network as a cancelled share sees it: each request is noted, and the one named cancels the job as it goes.
@@ -18682,6 +18701,46 @@ static u32 wsub_api_fake(const char *method, const char *where, const char *, ch
     return 404;
 }
 
+// A signed Worker release for the stand-in feeds, in `json`: `version`, reading `formats` ("1" or "1,2"), its code
+// a small module and player, signed with `pair`.
+static void test_worker_release(BCRYPT_KEY_HANDLE pair, const char *version, const char *formats, char *json, i32 cap)
+{
+    static const char js[] = "export default {}\nconst WORKER_VERSION = '0.0.0';\n", player[] = "player\n";
+    static char text[512], b64js[256], b64pl[32];
+    base64((const u8 *)js, (i64)strlen(js), b64js);
+    base64((const u8 *)player, (i64)strlen(player), b64pl);
+    WorkerRelease r = {};
+    str_set(r.version, version);
+    for (const char *f = formats; *f; f++)
+        if (isdigit((u8)*f) && (f == formats || !isdigit((u8)f[-1]))) r.formats[r.format_count++] = atoi(f);
+    r.stage = 5;
+    r.js = (char *)js, r.js_len = (i32)strlen(js);
+    r.player = (char *)player, r.player_len = (i32)strlen(player);
+    wu_signed_text(r, text, sizeof text);
+    u8 digest[32], sig[64] = {};
+    char sig_hex[129] = {};
+    ULONG got = 0;
+    sha256(text, strlen(text), digest);
+    BCryptSignHash(pair, 0, digest, 32, sig, 64, &got, 0);
+    for (i32 i = 0; i < 64; i++) snprintf(sig_hex + i * 2, 3, "%02x", sig[i]);
+    snprintf(json, cap, "{\"version\":\"%s\",\"formats\":[%s],\"fix\":false,\"stage\":5,\"note\":\"\",\"key\":\"main\","
+             "\"code\":{\"worker.js\":\"%s\",\"player.txt\":\"%s\"},\"sig\":\"%s\"}",
+             version, formats, b64js, b64pl, sig_hex);
+}
+
+// The stand-in feed for the Worker step: `g_wsub_feed` with `g_wsub_feed_status` (200 with it; 404 none for this
+// format; 0 no answer)
+static char g_wsub_feed[2048];
+static u32 g_wsub_feed_status;
+static char *wsub_feed(i64 *len, u32 *status)
+{
+    *status = g_wsub_feed_status;
+    *len = 0;
+    if (g_wsub_feed_status != 200) return 0;
+    *len = (i64)strlen(g_wsub_feed);
+    return _strdup(g_wsub_feed);
+}
+
 TEST(test_r2_worker_subdomain)
 {
     wchar_t temp[MAX_PATH];
@@ -18689,6 +18748,19 @@ TEST(test_r2_worker_subdomain)
     Paths keep = g_app.paths;
     swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-wsub-%lu", temp, GetCurrentProcessId());
     CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    g_app.paths.local_dir = g_app.paths.config_dir;
+    // The feed's releases, signed with a key of the test's own
+    BCRYPT_ALG_HANDLE alg = 0;
+    BCRYPT_KEY_HANDLE pair = 0;
+    struct { BCRYPT_ECCKEY_BLOB head; u8 xy[64]; } pub = {};
+    ULONG got = 0;
+    T(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, 0, 0)) &&
+      BCRYPT_SUCCESS(BCryptGenerateKeyPair(alg, &pair, 256, 0)) && BCRYPT_SUCCESS(BCryptFinalizeKeyPair(pair, 0)) &&
+      BCRYPT_SUCCESS(BCryptExportKey(pair, 0, BCRYPT_ECCPUBLIC_BLOB, (PUCHAR)&pub, sizeof pub, &got, 0)));
+    wu_keys_fake = pub.xy;
+    wu_fetch_fake = wsub_feed;
+    test_worker_release(pair, "1.3.1", "1", g_wsub_feed, sizeof g_wsub_feed);
+    g_wsub_feed_status = 200;
     R2Status was = g_r2.status;
     bool keep_retry = g_r2.retry;
     R2Address keep_address = g_r2.address;
@@ -18705,6 +18777,33 @@ TEST(test_r2_worker_subdomain)
     i32 made = wsub_find("PUT subdomain"), worker = wsub_find("PUT worker");
     T(wsub_find("GET subdomain") == 0 && made > 0 && worker > made && wsub_find("POST address") > worker);
     T(!strcmp(c.public_url, "https://rekodr.made1.workers.dev"));
+    // the feed's newest for this app's format went up, and is the release installed here
+    char ver[32];
+    i32 fm[8], fn = 0;
+    T(wu_installed(ver, fm, &fn) && !strcmp(ver, "1.3.1") && worker_release_installed());
+    i64 kept_len = 0;
+    char *kept = read_file(path_join(wu_dir(), L"good.json").s, &kept_len);
+    T(kept && !strcmp(kept, g_wsub_feed));
+    free(kept);
+
+    // No release in the feed reads this app's pages, or the feed can't be reached: setup stops before the Worker,
+    // saying which
+    for (i32 k = 0; k < 3; k++) {
+        if (k == 0) g_wsub_feed_status = 404;
+        if (k == 1) test_worker_release(pair, "1.4.0", "2", g_wsub_feed, sizeof g_wsub_feed), g_wsub_feed_status = 200;
+        if (k == 2) g_wsub_feed_status = 0;
+        g_wsub_calls = 0;
+        c.public_url[0] = 0;
+        T(!r2_worker_setup(&c, "token"));
+        T(g_wsub_calls == 0 && g_r2.status.state == R2_SETUP_FAILED &&
+          !strcmp(g_r2.status.text, k < 2 ? R2_TOO_OLD : R2_NO_SERVICE));
+    }
+    // A release that isn't signed with a key the app has is no Worker either
+    test_worker_release(pair, "1.3.2", "1", g_wsub_feed, sizeof g_wsub_feed);
+    g_wsub_feed[strlen(g_wsub_feed) - 4] ^= 1;
+    g_wsub_feed_status = 200;
+    T(!r2_worker_setup(&c, "token") && !strcmp(g_r2.status.text, R2_NO_SERVICE));
+    test_worker_release(pair, "1.3.1", "1", g_wsub_feed, sizeof g_wsub_feed);
 
     // Cloudflare won't make one: no Worker, one try, and the status says to open Workers in
     // the dashboard, links there, and the quiet check tries once more
@@ -18737,11 +18836,18 @@ TEST(test_r2_worker_subdomain)
     T(g_r2.address.ask);
 
     r2_api_fake = 0;
+    wu_fetch_fake = 0;
+    wu_keys_fake = 0;
+    BCryptDestroyKey(pair);
+    BCryptCloseAlgorithmProvider(alg, 0);
     g_r2.status = was;
     g_r2.retry = keep_retry;
     g_r2.address = keep_address;
     DeleteFileW(path_join(g_app.paths.config_dir, L"worker.txt").s);
     DeleteFileW(path_join(g_app.paths.config_dir, L"count.txt").s);
+    DeleteFileW(path_join(wu_dir(), L"good.json").s);
+    DeleteFileW(path_join(wu_dir(), L"installed.txt").s);
+    RemoveDirectoryW(wu_dir().s);
     RemoveDirectoryW(g_app.paths.config_dir.s);
     g_app.paths = keep;
 }

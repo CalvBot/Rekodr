@@ -80,16 +80,18 @@ TEST(test_r2)
         T(r2_parse_worker_tag("{\"result\":[{\"id\":\"rekodr\"}]}", tag, sizeof tag) && !tag[0]);
         T(!r2_parse_worker_tag("{\"result\":[{\"id\":\"site\"}]}", tag, sizeof tag));
         T(!r2_parse_worker_tag("{\"result\":[]}", tag, sizeof tag));
-        // the app's own Worker: the code from the exe and the player, the same every time
-        R2WorkerPart wp[2];
-        T(r2_worker_bundled(wp) && !strcmp(wp[0].name, "worker.js") && !strcmp(wp[1].name, "player.txt") &&
-          wp[1].len > 1000);
-        bool module = false;
-        for (i32 i = 0; i + 14 <= wp[0].len && !module; i++) module = !memcmp(wp[0].data + i, "export default", 14);
-        T(module);
+        // a Worker's line in worker.txt, from clips/worker.js and the player: the same every time
+        i64 wn = 0;
+        char *wjs = read_file(L"clips\\worker.js", &wn);
+        static char wplayer[R2_PLAYER_CAP];
+        i32 pn = r2_player_js(wplayer, sizeof wplayer);
+        T(wjs && wn > 1000 && pn > 1000);
+        R2WorkerPart wp[2] = {{"worker.js", "application/javascript+module", wjs ? wjs : "", (i32)wn},
+                              {"player.txt", "text/plain", wplayer, pn}};
         char l1[256], l2[256];
         T(r2_worker_line(wc, wp, 2, l1, sizeof l1) && r2_worker_line(wc, wp, 2, l2, sizeof l2) && !strcmp(l1, l2));
         T(starts_with(l1, "acc1/clips\t") && strlen(l1) == 11 + 64 + 1);
+        free(wjs);
         // a new workers.dev name: lower-case letters and digits, a letter first
         char sub[11];
         for (i32 k = 0; k < 20; k++) {
@@ -1106,8 +1108,8 @@ TEST(test_r2_reinstall)
     r2_set_status(keep.state, "%s", keep.text);
 }
 
-// A Worker that runs a newer version than this copy's isn't taken back (r2_worker_newer), and the release waiting
-// for a sign-in names its version and note on the toast and the chip (r2_wjob_reason, workerupd_ready).
+// The address that doesn't answer as the Worker shows on Options' Worker row, and the release waiting for a sign-in
+// names its version and note on the toast and the chip (r2_wjob_reason, workerupd_ready).
 static char g_newer_check[200];
 TEST(test_r2_worker_versions)
 {
@@ -1119,16 +1121,6 @@ TEST(test_r2_worker_versions)
         snprintf(resp, cap, "%s", g_newer_check);
         return 200;
     };
-    static const char js[] = "const API = 1;\nconst WORKER_VERSION = '1.3.0';     // this code's version\n";
-    i32 n = (i32)sizeof js - 1;
-    str_set(g_newer_check, "{\"rekodr\":\"clips\",\"version\":\"1.4.0\",\"formats\":[2,3]}");
-    T(r2_worker_newer(c, js, n));
-    str_set(g_newer_check, "{\"rekodr\":\"clips\",\"version\":\"1.3.0\",\"formats\":[2,3]}");
-    T(!r2_worker_newer(c, js, n));
-    str_set(g_newer_check, "{\"rekodr\":\"clips\",\"version\":\"1.2.9\",\"formats\":[2,3]}");
-    T(!r2_worker_newer(c, js, n));
-    g_newer_check[0] = 0; // no answer: this copy's goes up as before
-    T(!r2_worker_newer(c, js, n));
 
     // The address answers, but not as the Worker: Options' Worker row says so (g_r2.worker_bad) until /_status reads
     R2Task t = {};
@@ -1153,7 +1145,6 @@ TEST(test_r2_worker_versions)
     str_set(g_wu.ready, "1.4.0");
     str_set(g_wu.ready_note, "Faster clip pages");
     T(!strcmp(r2_wjob_reason(R2_WJ_RELEASE, why, sizeof why), "Worker update ready: 1.4.0, Faster clip pages"));
-    T(starts_with(r2_wjob_reason(R2_WJ_APP | R2_WJ_RELEASE, why, sizeof why), APP_NAME " was updated"));
     g_wu.ready_note[0] = 0;
     T(!strcmp(r2_wjob_reason(R2_WJ_RELEASE, why, sizeof why), "Worker update ready: 1.4.0"));
     str_set(g_wu.ready, keep);

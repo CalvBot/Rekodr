@@ -447,7 +447,6 @@ static u32 r2_oauth_post(const char *what, const char *form, char *resp, i32 cap
 
 static const char R2_WORKER_DATE[] = "2026-11-01"; // its compatibility date
 static const char R2_WORKER_TAG[] = "api1";       // its migration tag: Worker API 1, with DayCount's and Gate's classes
-enum { R2_WORKER_RES = 72 };                       // clips/worker.js in the exe (rekodr.rc)
 
 // One module of the Worker: its name, its type and its code.
 struct R2WorkerPart {
@@ -649,10 +648,9 @@ static bool r2_worker_watch(const R2Conf &c, const char *token, const char *cron
 
 // Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with `token`, the sign-in's
 // access token, and the settings in `c` (r2_conf). With `keys`, it gets no secrets; without, the ones it has
-// stay. The code can be any build of clips/worker.js: the app's own
-// (r2_worker_bundled) or another; it must export DayCount and Gate. The Gate is bound on every plan; the day count
-// only on Workers' free plan (r2_workers_plan, read with `token`): there,
-// going past its free requests costs nothing, where on Workers Paid each count would be a billed request; a plan
+// stay. The code is a release of clips/worker.js from the feed (workerupd.cpp); it must export DayCount and Gate.
+// The Gate is bound on every plan; the day count only on Workers' free plan (r2_workers_plan, read with `token`):
+// there, going past its free requests costs nothing, where on Workers Paid each count would be a billed request; a plan
 // that can't be read counts as paid. A Worker without R2_WORKER_TAG (r2_worker_tag) is moved on to it
 // (r2_worker_meta); when the account's Worker list couldn't be read and that was refused, the upload is tried again
 // as a Worker that has it. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
@@ -683,32 +681,6 @@ static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerP
     return false;
 }
 
-// The app's own Worker: clips/worker.js from the exe and the player (r2_player_js). False if either is missing.
-static bool r2_worker_bundled(R2WorkerPart out[2])
-{
-    static SRWLOCK lock = SRWLOCK_INIT;
-    static const char *js;
-    static char *player;
-    static i32 jn, pn;
-    AcquireSRWLockExclusive(&lock);
-    if (!js) {
-        HRSRC res = FindResourceW(0, MAKEINTRESOURCEW(R2_WORKER_RES), MAKEINTRESOURCEW(10)); // RT_RCDATA
-        HGLOBAL mem = res ? LoadResource(0, res) : 0;
-        js = mem ? (const char *)LockResource(mem) : 0;
-        jn = js ? (i32)SizeofResource(0, res) : 0;
-    }
-    if (!player && (player = (char *)malloc(R2_PLAYER_CAP)) != 0 && (pn = r2_player_js(player, R2_PLAYER_CAP)) <= 0) {
-        free(player);
-        player = 0;
-    }
-    bool ok = js && jn > 0 && player;
-    ReleaseSRWLockExclusive(&lock);
-    if (!ok) return false;
-    out[0] = {"worker.js", "application/javascript+module", js, jn};
-    out[1] = {"player.txt", "text/plain", player, pn};
-    return true;
-}
-
 // The line <config_dir>\worker.txt keeps for the Worker deployed to `c`'s bucket: "<account>/<bucket>\t<SHA-256 of
 // the parts' SHA-256s>\n". False if hashing failed.
 static bool r2_worker_line(const R2Conf &c, const R2WorkerPart *parts, i32 n, char *out, i32 cap)
@@ -724,8 +696,7 @@ static bool r2_worker_line(const R2Conf &c, const R2WorkerPart *parts, i32 n, ch
     return true;
 }
 
-// Notes `parts` as the code deployed to `c`'s Worker, so the app's own isn't put back over it at start
-// (r2_run_worker) while it's the same.
+// Notes `parts` as the code deployed to `c`'s Worker, so the installed release is known to be the one up.
 static void r2_worker_mark(const R2Conf &c, const R2WorkerPart *parts, i32 n)
 {
     if (g_r2_stub) return;
