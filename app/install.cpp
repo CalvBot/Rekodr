@@ -1225,7 +1225,8 @@ static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
     GetModuleFileNameW(0, self, MAX_PATH);
     static InstallView v;
     v = {};
-    bool win = !install_scripted(p) && install_ui_open(p, L"Install " APP_NAME, ACCENT_DEFAULT, INSTALL_WIN_H_INSTALL);
+    const wchar_t *caption = p.installed ? L"Update " APP_NAME : L"Install " APP_NAME;
+    bool win = !install_scripted(p) && install_ui_open(p, caption, ACCENT_DEFAULT, INSTALL_WIN_H_INSTALL);
     if (!_wcsicmp(self, p.exe.s)) {
         install_say(win, v, p, APP_NAME " is installed", "This is the installed " APP_NAME " already.");
         return 0;
