@@ -10,6 +10,7 @@
 #include "rekodr.cpp"
 #undef wWinMain
 #include <initializer_list>
+#include <type_traits>
 #include <restartmanager.h>
 #pragma comment(lib, "rstrtmgr.lib")
 
@@ -23,6 +24,15 @@ static i32 g_failed, g_checked;
             printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
         } \
     } while (0)
+
+// Zeroes `v` as `v = {}` does, without the temporary the compiler builds on the stack for `= {}`: a Config is about
+// 490 KB, and the main thread's stack is 1 MB. Only for plain data (no default member values), where both are all
+// zero. Big locals in a test are static, set with this.
+template <class T> static void tzero(T &v)
+{
+    static_assert(std::is_trivially_default_constructible_v<T> && std::is_trivially_copyable_v<T>, "tzero: not plain data");
+    memset((void *)&v, 0, sizeof v);
+}
 
 // A test: TEST(test_name) { ... } in place of a function. main runs them in the order they are defined, the files
 // tests.cpp includes counted where their #include is; with REKODR_TESTS set ("test_a,test_b"), only those.
@@ -2138,7 +2148,7 @@ TEST(test_sound_clock_back)
     static f32 pcm[480 * 2];
     i64 n = 0;
     auto start = [&](const char *path, i32 pid) {
-        w = {}, writer = {};
+        w = {}; writer = {};
         writer.wave = INVALID_HANDLE_VALUE, writer.wave_chunk = -1;
         w.kind = AUDIO_MIC, w.wave_ms = 1, w.buffer_dir = root, w.pid = pid;
         str_set(w.exe.s, "mic");
@@ -2171,7 +2181,7 @@ TEST(test_sound_clock_back)
     writer_finish(&writer, "another");
 
     static BufferIdx b;
-    b = {};
+    tzero(b);
     T(buffer_read(root, &b) && b.stream_count == 3);
     i64 whole = 0;
     for (i32 i = 0; i < b.audio_seg_count; i++) whole += b.audio_segs[i].end_us - b.audio_segs[i].start_us;
@@ -2221,7 +2231,7 @@ TEST(test_sound_clock_back_hours)
     SaveWork *w = &g_save_work;
     auto parts = [&](i64 from, i64 to, i32 s) { // how many stretches of stream s a save of [from, to) takes
         w->buf = b;
-        w->cfg = {}, w->req = {};
+        tzero(w->cfg); tzero(w->req);
         w->req.audio = CLIP_AUDIO_DEFAULT;
         w->stream_count = 3;
         for (i32 i = 0; i < 3; i++)
@@ -2249,7 +2259,7 @@ TEST(test_sound_clock_back_hours)
     SoundPart p[4];
     T(sound_parts(b, 0, p, 4) == 2 && p[0].to == 11 * hour && p[1].from == segs[2].end_us);
     T(sound_parts(b, 1, p, 4) == 1 && p[0].from == INT64_MIN && p[0].to == INT64_MAX);
-    w->buf = {};
+    tzero(w->buf);
     w->stream_count = w->piece_count = 0;
 }
 
@@ -4126,14 +4136,14 @@ TEST(test_edit_run)
     T(export_media(&j, 0) == 0);
 
     SaveWork *w = &g_save_work;
-    w->cfg = {};
+    tzero(w->cfg);
     Paths keep_paths = g_app.paths;
     g_app.paths.local_dir = root; // parts.txt lists the held file there
     w->cfg.work_dir = root;
     w->cfg.save_dir = path_join(root, L"none");
     w->cfg.vendor = VENDOR_CPU;
     static SaveRequest req;
-    req = {};
+    tzero(req);
     req.id = 900;
     EditJob &e = req.edit;
     e.src = src;
@@ -4420,7 +4430,7 @@ TEST(test_edit_run_muted)
         {L"none-share", SAVE_SHARE, 2, true, TRIM, 0, 2},
     };
     SaveWork *w = &g_save_work;
-    w->cfg = {};
+    tzero(w->cfg);
     w->cfg.work_dir = root;
     w->cfg.save_dir = path_join(root, L"none");
     w->cfg.vendor = VENDOR_CPU;
@@ -4438,7 +4448,7 @@ TEST(test_edit_run_muted)
         i32 why = c.clip == 2 ? NO_SOUND : c.edit == NOT_MUTED ? NUMBERS : c.master ? MASTER : LENGTH;
         if (stopped[why]) continue;
         ran[why]++;
-        req = {};
+        tzero(req);
         req.id = 930 + i;
         req.kind = c.kind;
         EditJob &e = req.edit;
@@ -4564,11 +4574,11 @@ TEST(test_save_two_lanes)
         T(export_media(&j, 0) == 0);
 
         SaveWork *w = lanes[i];
-        w->cfg = {};
+        tzero(w->cfg);
         w->cfg.work_dir = root;
         w->cfg.save_dir = root;
         w->cfg.vendor = VENDOR_CPU;
-        w->req = {};
+        tzero(w->req);
         w->req.id = 910 + i;
         w->req.kind = SAVE_KEEP;
         EditJob &e = w->req.edit;
@@ -5452,7 +5462,8 @@ TEST(test_play_engine)
     // a lane for the tone alone, and is heard; the old stretch fills the lanes and leaves the rest out
     {
         static const i32 OLD = 30;
-        BufferIdx big = *b;
+        static BufferIdx big; // a BufferIdx is too big for the stack, as b is
+        big = *b;
         big.streams = (AudioStreamInfo *)calloc(OLD + 1, sizeof(AudioStreamInfo));
         big.audio_segs = (AudioSeg *)calloc(b->audio_seg_count + OLD, sizeof(AudioSeg));
         memcpy(big.audio_segs, b->audio_segs, b->audio_seg_count * sizeof(AudioSeg));
@@ -5492,7 +5503,8 @@ TEST(test_play_engine)
         str_set(tl.eng_dir[0], big.streams[OLD].dir);
         tl.eng_stream[0] = OLD;
         T(tl_eng_stream(0) == OLD);
-        BufferIdx pruned = big;
+        static BufferIdx pruned;
+        pruned = big;
         pruned.streams += 5, pruned.stream_count -= 5;
         tl.idx = &pruned;
         T(tl_eng_stream(0) == OLD - 5 && tl.eng_stream[0] == OLD - 5);
@@ -5666,7 +5678,7 @@ TEST(test_timeline_quick_no_index)
 
     // Enter before the index is in saves nothing, with no index and with an empty one
     static BufferIdx b;
-    b = {};
+    tzero(b);
     u32 job = tl.job;
     T(!tl_save(SAVE_CLIP, false));
     tl.idx = &b;
@@ -5808,7 +5820,7 @@ TEST(test_timeline_review_other_folder)
 
     // A folder with nothing to read: nothing to save, and the buffer's own index bounds the selection again
     timeline_review(from, to, "Session", other);
-    b = {};
+    tzero(b);
     tl_index_landed(GetTickCount64());
     tl_clamp_selection();
     T(tl.sel_in == from && tl.sel_out == to && !tl_save(SAVE_SESSION, false));
@@ -7111,11 +7123,11 @@ TEST(test_save_cam_mid_segment)
     T(write_whole(path_join(run, L"size.txt"), "160 90", 6));
 
     SaveWork *w = &g_save_work;
-    w->cfg = {};
+    tzero(w->cfg);
     w->cfg.buffer_dir = path_join(root, L"buffer");
     w->cfg.vendor = VENDOR_CPU;
     static SaveRequest req;
-    req = {};
+    tzero(req);
     req.id = 901;
     w->req = req;
     w->pieces[0] = {anchor + 1000000, anchor + 2000000, 0};
@@ -8632,7 +8644,7 @@ TEST(test_edit_rkdr)
         }
     };
     static EditRecord e, r;
-    e = {};
+    tzero(e);
     e.height = 720;
     Path fresh = path_join(data, L"New.rkdr");
     edit_write(fresh, e);
@@ -8891,7 +8903,7 @@ TEST(test_edit_held_file)
     str_set(b.name, "Clip B");
     b.key = 0xb;
     Path file = lib_edit_path(a);
-    r = {};
+    tzero(r);
     r.fade_out = 2, r.height = 1080;
     T(edit_write(file, r));
     char *before = read_file(file.s, 0);
@@ -9352,7 +9364,9 @@ TEST(test_first_run)
     buffer_for_free(5, &gb, &keep);
     T(gb == 10 && keep == 1);
 
-    Config c = {};
+    static Config c;
+
+    tzero(c);
     T(setup_clip_key(c) < 0);
     str_set(c.hotkeys[0].keys.s, "Alt+F9");
     str_set(c.hotkeys[0].action.s, "timeline");
@@ -9368,7 +9382,8 @@ static bool test_has_none(const FirstApp &) { return false; }
 TEST(test_ffmpeg_tools_ignored)
 {
     // ffplay sorted as a Game in Options is still never one, nor are ffmpeg and ffprobe; javaw keeps its category
-    Config c = {};
+    static Config c;
+    tzero(c);
     AppInfo *ffplay = config_app(&c, "ffplay.exe");
     ffplay->category = CAT_GAME;
     config_app(&c, "javaw.exe")->category = CAT_GAME;
@@ -9382,7 +9397,8 @@ TEST(test_ffmpeg_tools_ignored)
 TEST(test_first_apps)
 {
     // Only what is installed is added, with its category and name
-    Config c = {};
+    static Config c;
+    tzero(c);
     config_first_apps(&c, test_has_none);
     T(c.app_count == 0);
     config_first_apps(&c, test_has_discord_steam);
@@ -9737,7 +9753,7 @@ TEST(test_popup_place)
 
     // The monitor picked: fake monitors 1, 2 and 3 (left to right), outputs 0 to 2 on them
     static Config pc;
-    pc = {};
+    tzero(pc);
     pc.popup_monitor = POPUP_RECORDED;
     pc.output_idx = 1;
     pc.popup_corner = CORNER_TR;
@@ -10256,7 +10272,7 @@ TEST(test_run_list_held)
         T(pass() == -1 && !g_prune.passes);
         T(buffer_read(root, &b) && b.unread && b.seg_count == 1);
         buffer_idx_free(&b);
-        b = {};
+        tzero(b);
         CloseHandle(held);
         char *whole = read_file(log.s, 0);
         T(whole && !strcmp(whole, text));
@@ -10267,7 +10283,7 @@ TEST(test_run_list_held)
     T(pass() == first);
     T(buffer_read(root, &b) && !b.unread && b.seg_count == 2);
     buffer_idx_free(&b);
-    b = {};
+    tzero(b);
 
     // A session in that folder while the buffer is another, at two starts
     Sessions &ss = g_app.sessions;
@@ -12063,7 +12079,7 @@ TEST(test_rec_window_plan)
 TEST(test_capmem)
 {
     static CapMem m;
-    m = {};
+    tzero(m);
     i32 plan;
     T(!capmem_plan(&m, "game.exe", "26100", 1000, &plan) && plan == CAPMEM_WINDOW);
     capmem_bad(&m, "game.exe", "26100", 1000);
@@ -12087,7 +12103,7 @@ TEST(test_capmem)
     capmem_bad(&m, "b.exe", "26100", 5000);
     capmem_save(m, file);
     static CapMem l;
-    l = {};
+    tzero(l);
     capmem_load(&l, file);
     T(l.n == 2 && !strcmp(l.e[0].exe.s, "game.exe") && !strcmp(l.e[0].build, "26200") && l.e[0].tried == 10 &&
       !strcmp(l.e[1].exe.s, "b.exe") && l.e[1].tried == 5000);
@@ -12108,7 +12124,7 @@ TEST(test_capmem)
     T(capmem_ok(&m, "game.exe") && m.n == 1 && !strcmp(m.e[0].exe.s, "b.exe"));
     T(!capmem_ok(&m, "game.exe"));
     // a full list drops its oldest try
-    m = {};
+    tzero(m);
     for (i32 i = 0; i < CAPMEM_MAX; i++) {
         char exe[32];
         snprintf(exe, sizeof exe, "g%d.exe", i);
@@ -12196,7 +12212,7 @@ TEST(test_timeline_time_box)
     T(tl_clock_us(late, eleven, ten_past, ten_past + TL_DAY) == eleven + 50 * 60 * TL_SEC);
 
     static BufferIdx b;
-    b = {};
+    tzero(b);
     Timeline &tl = g_app.timeline;
     BufferIdx *idx = tl.idx;
     i64 in = tl.sel_in, out = tl.sel_out, play = tl.playhead_us, span = tl.view_span_us, end = tl.view_end_us;
@@ -12226,7 +12242,7 @@ TEST(test_timeline_time_box)
     static VideoSeg segs[3];
     i32 rates[3] = {60, 30, 0};
     for (i32 i = 0; i < 3; i++) {
-        runs[i] = {}, segs[i] = {};
+        runs[i] = {}; segs[i] = {};
         runs[i].anchor_us = t0 + i * 1000 * TL_SEC, runs[i].fps = rates[i];
         runs[i].first_seg = i, runs[i].seg_count = 1;
         segs[i].start_us = runs[i].anchor_us, segs[i].end_us = runs[i].anchor_us + 1000 * TL_SEC, segs[i].run = i;
@@ -12250,7 +12266,7 @@ TEST(test_timeline_time_box)
 TEST(test_timeline_game_pick)
 {
     static BufferIdx b;
-    b = {};
+    tzero(b);
     Timeline &tl = g_app.timeline;
     BufferIdx *idx = tl.idx;
     i64 in = tl.sel_in, out = tl.sel_out;
@@ -12281,7 +12297,7 @@ TEST(test_timeline_game_pick)
     // A save filed under a game keeps the exe it's given (a session's game renamed since), else the exe of the game
     // played in it by that name, the most played or not; another game has none
     static SaveSettings ss;
-    ss = {};
+    tzero(ss);
     GameTime played[2] = {{"alpha.exe", 60 * TL_SEC}, {"beta.exe", 30 * TL_SEC}};
     char second[256];
     display_name(ss, "beta.exe", second, sizeof second);
@@ -12312,7 +12328,7 @@ TEST(test_timeline_game_pick)
 TEST(test_timeline_fit)
 {
     static BufferIdx b;
-    b = {};
+    tzero(b);
     Timeline &tl = g_app.timeline;
     BufferIdx *idx = tl.idx;
     i64 span = tl.view_span_us, end = tl.view_end_us, play = tl.playhead_us, in = tl.sel_in, out = tl.sel_out;
@@ -12352,7 +12368,7 @@ TEST(test_timeline_fit)
 TEST(test_timeline_activity_row_needs_recording)
 {
     static Config cfg;
-    cfg = {};
+    tzero(cfg);
     static Layer l;
     l = {};
     l.kind = LAYER_VALUE;
@@ -12394,7 +12410,7 @@ TEST(test_timeline_activity_row_needs_recording)
 TEST(test_timeline_fit_toggle)
 {
     static BufferIdx b;
-    b = {};
+    tzero(b);
     Timeline &tl = g_app.timeline;
     BufferIdx *idx = tl.idx;
     i64 span = tl.view_span_us, end = tl.view_end_us, play = tl.playhead_us;
@@ -12550,7 +12566,7 @@ TEST(test_editor_zoom_keys)
 TEST(test_tl_pin_keeps_on_zoom_to_sel)
 {
     static BufferIdx b;
-    b = {};
+    tzero(b);
     Timeline &tl = g_app.timeline;
     BufferIdx *idx = tl.idx;
     i64 span = tl.view_span_us, end = tl.view_end_us, in = tl.sel_in, out = tl.sel_out;
@@ -12728,7 +12744,7 @@ TEST(test_bar_drag)
 TEST(test_play_gap)
 {
     static BufferIdx b;
-    b = {};
+    tzero(b);
     VideoSeg segs[3] = {};
     i64 t0 = 1000 * TL_SEC;
     segs[0].start_us = t0, segs[0].end_us = t0 + 2 * TL_SEC;
@@ -12833,7 +12849,7 @@ TEST(test_timeline_preview_corners)
 TEST(test_clip_per_selection)
 {
     static Saving sv;
-    sv = {};
+    tzero(sv);
     i64 t0 = now_us() - 3600 * TL_SEC; // within the 30 days saved.tsv keeps
     SavedRange rs[] = {{t0, t0 + 10 * TL_SEC, SAVE_CLIP, false, "a"},
                        {t0 + 20 * TL_SEC, t0 + 30 * TL_SEC, SAVE_CLIP, false, "b"},
@@ -12861,7 +12877,7 @@ TEST(test_clip_per_selection)
     wide_to_utf8(clip.s, clip8, sizeof clip8);
     T(!tl_clip_edited(clip8));
     static EditRecord e;
-    e = {};
+    tzero(e);
     e.height = 720;
     edit_write(edit, e);
     T(!tl_clip_edited(clip8));
@@ -12875,12 +12891,12 @@ TEST(test_clip_per_selection)
     was = g_app.saving;
     Path keep_local = g_app.paths.local_dir;
     g_app.paths.local_dir = g_app.config.save_dir;
-    g_app.saving = {};
+    tzero(g_app.saving);
     g_app.saving.saved[0] = {t0, t0 + 10 * TL_SEC, SAVE_CLIP, false, ""};
     str_set(g_app.saving.saved[0].path, clip8);
     g_app.saving.saved_count = 1;
     saved_write_all();
-    g_app.saving = {};
+    tzero(g_app.saving);
     saved_load();
     const char *again = tl_clip_reuse(g_app.saving, t0, t0 + 10 * TL_SEC);
     T(again && !strcmp(again, clip8));
@@ -13011,7 +13027,7 @@ TEST(test_timeline_rename_later)
 TEST(test_timeline_rows)
 {
     static BufferIdx b;
-    b = {};
+    tzero(b);
     static VideoSeg seg;
     i64 t0 = 7000 * TL_SEC;
     seg = {};
@@ -13039,7 +13055,7 @@ TEST(test_timeline_rows)
     was = g_app.saving;
     bool by_time = g_app.config.timeline_rows_by_time;
     Saving &sv = g_app.saving;
-    sv = {};
+    tzero(sv);
     sv.saved_loaded = true;
     SavedRange rs[] = {{t0 + 20 * TL_SEC, t0 + 30 * TL_SEC, SAVE_CLIP, false, ""},    // c, saved first
                        {t0, t0 + 10 * TL_SEC, SAVE_CLIP, false, ""},                    // a
@@ -13286,7 +13302,7 @@ TEST(test_tl_live)
 {
     static BufferIdx b;
     static VideoSeg segs[2];
-    b = {};
+    tzero(b);
     memset(segs, 0, sizeof segs);
     i64 now = 200000 * TL_SEC;
     segs[0].start_us = now - 3600 * TL_SEC, segs[0].end_us = now - 2 * TL_SEC;
@@ -13409,7 +13425,7 @@ TEST(test_tl_job_shown)
 TEST(test_tl_zoom_live)
 {
     static BufferIdx b;
-    b = {};
+    tzero(b);
     i64 now = 100000 * TL_SEC;
     b.oldest_us = now - 3600 * TL_SEC, b.newest_us = now;
     Timeline &tl = g_app.timeline;
@@ -14068,7 +14084,7 @@ TEST(test_keep_off)
 
     // Games only: the desktop waits; a game in front or its window recorded doesn't
     static Config cfg;
-    cfg = {};
+    tzero(cfg);
     cfg.record_mode = RECORD_GAMES;
     T(audio_waiting(cfg, false, false) && !audio_waiting(cfg, true, false) && !audio_waiting(cfg, false, true));
     cfg.record_mode = RECORD_ALL;
@@ -14202,7 +14218,7 @@ TEST(test_audio_folder_follow)
 
     static AudioWorker w;
     static AudioWriter writer;
-    w = {}, writer = {};
+    w = {}; writer = {};
     writer.wave = INVALID_HANDLE_VALUE, writer.wave_chunk = -1;
     w.kind = AUDIO_MIC, w.wave_ms = 1, w.buffer_dir = set;
     str_set(w.exe.s, "mic");
@@ -14262,7 +14278,7 @@ TEST(test_audio_folder_follow)
     writer_finish(&writer, "mic");
 
     static BufferIdx b;
-    b = {};
+    tzero(b);
     const Path dirs[5] = {def, set, old, def, other};
     for (i32 i = 0; i < 5; i++) {
         T(buffer_read(dirs[i], &b) && b.stream_count == (i == 0 || i == 3 ? 2 : 1));
@@ -14324,7 +14340,7 @@ TEST(test_voicestreams_names)
     T(!strcmp(shown, "Sam"));
     // A save names the track the same way
     static SaveSettings s;
-    s = {};
+    tzero(s);
     display_name(s, "discord-test_user-222222222222222222.exe", shown, sizeof shown);
     T(!strcmp(shown, "test_user"));
     display_name(s, "overwatch.exe", shown, sizeof shown);
@@ -14494,7 +14510,7 @@ TEST(test_save_lanes)
     g_save_q.count = g_share_q.count = 0;
     i64 t = 1000000000000ll;
     static EditJob e;
-    e = {};
+    tzero(e);
     u32 copy = save_range_copy(SAVE_SHARE, t, t + 5000000, e);
     u32 clip = save_range(t, t + 5000000, SAVE_CLIP, "");
     e.src.s[0] = L'x';
@@ -14566,7 +14582,7 @@ TEST(test_save_held_for_share)
 {
     static SaveWork keep_work;
     keep_work = g_save_work;
-    g_save_work.req = {};
+    tzero(g_save_work.req);
     g_save_work.req.id = 777;
     bool stops[2] = {g_save_q.stop, g_share_q.stop};
     g_save_q.stop = g_share_q.stop = false;
@@ -14630,7 +14646,7 @@ static DWORD WINAPI bench_save_thread(void *arg)
 {
     BenchSave *b = (BenchSave *)arg;
     SaveWork *w = &g_save_work;
-    w->req = {};
+    tzero(w->req);
     w->req.id = 900001;
     w->req.kind = SAVE_KEEP;
     media_job_reset(&w->job);
@@ -15254,7 +15270,7 @@ static i32 planned_key(const InputBind *plan, i32 n, const char *keys)
 TEST(test_hotkeys_held_too)
 {
     static Config c;
-    c = {};
+    tzero(c);
     auto set = [&](i32 i, const char *keys, const char *game = "") {
         c.hotkeys[i] = {};
         str_set(c.hotkeys[i].keys.s, keys);
@@ -15338,7 +15354,7 @@ TEST(test_hotkeys_held_too)
 TEST(test_hotkeys_refused)
 {
     static Config c;
-    c = {};
+    tzero(c);
     const char *keys[] = {"Alt+F6", "Alt+F8", "Alt+F9"};
     for (const char *k : keys) {
         str_set(c.hotkeys[c.hotkey_count].keys.s, k);
@@ -15499,7 +15515,8 @@ TEST(test_hotkey_game_field)
                               {"Alt+F7 | save 30s |  | game.exe", ""}, {"Alt+F7 | save 30s", ""},
                               {"Alt+F7 | save 30s | .exe", ""}};
     for (auto &l : lines) {
-        Config c = {};
+        static Config c;
+        tzero(c);
         char v[128];
         str_set(v, l[0]);
         config_set(&c, "hotkey", v);
@@ -15703,7 +15720,8 @@ TEST(test_screen_watch)
 
 TEST(test_quality)
 {
-    Config c = {};
+    static Config c;
+    tzero(c);
     str_set(c.codec.s, "h264");
     str_set(c.preset.s, "p4");
     c.height = 1080;
@@ -15789,17 +15807,17 @@ TEST(test_mic_tracks)
 {
     static AudioStreamInfo st[3];
     static AudioSeg segs[3];
-    st[0] = {}, st[1] = {}, st[2] = {};
+    st[0] = {}; st[1] = {}; st[2] = {};
     st[0].mic = true, str_set(st[0].exe, "mic"), str_set(st[0].device, "{dev}.{default}");
     str_set(st[1].exe, "game.exe");
     for (i32 i = 0; i < 3; i++) st[i].first_seg = i, st[i].seg_count = 1, segs[i] = {}, segs[i].end_us = 10000000;
     SaveWork *w = &g_save_work;
-    w->buf = {};
+    tzero(w->buf);
     w->buf.streams = st, w->buf.stream_count = 2; // the Mic and the game
     w->buf.audio_segs = segs, w->buf.audio_seg_count = 3;
-    w->cfg = {};
+    tzero(w->cfg);
     w->cfg.voice_mono = true;
-    w->req = {};
+    tzero(w->req);
     w->req.audio = CLIP_AUDIO_DEFAULT;
     w->stream_count = 2;
     for (i32 i = 0; i < 3; i++) w->streams[i] = i, w->stream_segs[i][0] = 0, w->stream_segs[i][1] = 1;
@@ -15882,7 +15900,7 @@ TEST(test_mic_tracks)
     T(w->track_count == 2 && !w->tracks[1].raw);
     make_graph(w, 10000000, false);
     T(strstr(w->graph, "[dfin") == 0);
-    w->buf = {};
+    tzero(w->buf);
 
     static MediaInfo m;
     m = {};
@@ -15921,11 +15939,11 @@ TEST(test_clip_audio)
     str_set(st[1].exe, "app.exe");
     st[2].mic = true, str_set(st[2].exe, "Line (RODE AI-1)"), str_set(st[2].path, "{dev}.{rode}");
     SaveWork *w = &g_save_work;
-    w->buf = {};
+    tzero(w->buf);
     w->buf.streams = st, w->buf.stream_count = 3;
     w->buf.audio_segs = segs, w->buf.audio_seg_count = 3;
-    w->cfg = {};
-    w->req = {};
+    tzero(w->cfg);
+    tzero(w->req);
     w->req.audio = CLIP_AUDIO_DEFAULT;
     w->stream_count = 3;
     for (i32 i = 0; i < 3; i++) w->streams[i] = i, w->stream_segs[i][0] = 0, w->stream_segs[i][1] = 1;
@@ -15971,7 +15989,7 @@ TEST(test_clip_audio)
     make_graph(w, 10000000, false);
     T(strstr(w->graph, "[mix]") != 0 && strstr(w->graph, "amix=") == 0 && strstr(w->graph, "[m") == strstr(w->graph, "[mix]"));
     T(strstr(w->graph, "[o0]") != 0 && strstr(w->graph, "[o2]") != 0);
-    w->buf = {};
+    tzero(w->buf);
 
     char text[64];
     clip_mix_text(CLIP_AUDIO_DEFAULT.mix, text, sizeof text);
@@ -16873,7 +16891,7 @@ TEST(test_fonts)
 TEST(test_save_height)
 {
     static Config c;
-    c = {};
+    tzero(c);
     auto height = [&](const char *exe) { return save_h_for(c.apps, c.app_count, c.save_h, exe); };
     T(height("") == 0 && height(0) == 0);
     c.save_h = 720;
@@ -16897,7 +16915,7 @@ TEST(test_save_height)
 
     // An edit with only a height: something to render only for a taller clip
     static EditRecord e;
-    e = {};
+    tzero(e);
     e.height = 720;
     T(!edit_is_default(e));
     MediaInfo tall = {}, same_h = {};
@@ -16907,7 +16925,7 @@ TEST(test_save_height)
     T(!edit_shrinks(e, same_h) && !edit_makes_copy(e, same_h));
     e.fade_in = 1;
     T(edit_makes_copy(e, same_h)); // the fade is still an edit
-    e = {};
+    tzero(e);
     T(!edit_makes_copy(e, tall));
 
     wchar_t temp[MAX_PATH];
@@ -16943,7 +16961,7 @@ TEST(test_save_height)
     render_saved_undo(ss, clip, se);
     T(!path_exists(edit.s));
     static EditRecord had;
-    had = {};
+    tzero(had);
     had.fade_out = 2;
     had.height = 1080;
     edit_write(edit, had);
@@ -17104,7 +17122,7 @@ TEST(test_render)
     // render with its edit gone, to put back
     {
         static EditRecord e;
-        e = {};
+        tzero(e);
         e.fade_in = 1;
         edit_write(lib_edit_path(it), e);
         static RenderFound found[2];
@@ -17131,7 +17149,8 @@ TEST(test_share)
 {
     // Recommended video rates: the table's rows at 30 and 60 fps, along the pixel count between them
     Config &cf = g_app.config;
-    Config saved_cf = cf;
+    static Config saved_cf;
+    saved_cf = cf;
     share_kbps_reset();
     T(share_kbps_is_default());
     T(share_reco_kbps(1920, 1080, 60) == 12000 && share_reco_kbps(1920, 1080, 30) == 8000);
@@ -17450,7 +17469,7 @@ TEST(test_lanes)
     T(bits_erase(0b1, 0) == 0);
     T(bits_all(3) == 0b111 && bits_all(64) == ~0ull);
     static EditRecord e;
-    e = {};
+    tzero(e);
     u64 sel = 0;
     LaneKey q = {};
     q.t = 2; q.v = 0.5; T(ln_insert(e, 3, q, &sel) == 0);
@@ -17625,7 +17644,7 @@ TEST(test_colour_fill)
 TEST(test_pieces)
 {
     static EditRecord e;
-    e = {};
+    tzero(e);
     const f64 dur = 10;
     EditPiece p[EDIT_MAX_PIECES];
     auto same = [](f64 a, f64 b) { return fabs(a - b) < 1e-9; };
@@ -17666,7 +17685,7 @@ TEST(test_edit_volumes)
     T(ease_curve(EASE_LINEAR, EASE_IN, 0.5) == 0.75);    // slow arriving: f(2 - f)
 
     static EditRecord e;
-    e = {};
+    tzero(e);
     T(vol_at(e, 2, 5) == 1);
     e.boost[2] = 0.5f;
     T(fabs(vol_at(e, 2, 5) - 1.5) < 1e-6);
@@ -18222,7 +18241,7 @@ TEST(test_share_ready)
     h[1].host = HOST_R2, h[1].lib_key = 6, h[1].uploaded_us = now, h[1].removed = true, str_set(h[1].url, b);
     h[2].host = HOST_CUSTOM, h[2].lib_key = 7, h[2].uploaded_us = now - 30 * day, str_set(h[2].url, c);
     u64 src = 0x1234;
-    g_made = {};
+    tzero(g_made);
     g_made.loaded = true;
     auto made = [&](u64 lib_key, i64 at, const char *what) {
         ShareMade &m = g_made.items[g_made.count++];
@@ -18250,7 +18269,7 @@ TEST(test_share_ready)
     T(!share_ready_link(5, src, url, sizeof url) && r2_url_state(a) == R2_URL_GONE);
     T(r2_url_state("https://clips.example/unknown") == R2_URL_GONE);
 
-    g_made = {};
+    tzero(g_made);
     memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
     g_r2.count = keep_count;
     g_r2.loaded = keep_loaded;
@@ -18286,13 +18305,13 @@ TEST(test_share_ready_edit)
     h = {};
     h.host = HOST_R2, h.lib_key = 9, h.uploaded_us = now_us();
     str_set(h.url, "https://clips.example/r");
-    g_made = {};
+    tzero(g_made);
     g_made.loaded = true;
 
     MediaInfo m = {};
     m.duration = 10, m.width = 1280, m.height = 720, m.fps = 30, m.track_count = 1;
     static EditRecord a, b;
-    a = {};
+    tzero(a);
     a.piece_count = 1, a.pieces[0].from = 1, a.pieces[0].to = 8;
     char copy8[MAX_PATH * 3];
     wide_to_utf8(copy.s, copy8, sizeof copy8);
@@ -18369,7 +18388,7 @@ TEST(test_share_ready_edit)
     // A link with nowhere to go says why where Share was pressed
     if (!r2_signed_in()) T(!strcmp(share_link_why_none(), "Sign in to Cloudflare to share links"));
 
-    g_made = {};
+    tzero(g_made);
     memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
     g_r2.count = keep_count;
     g_r2.loaded = keep_loaded;
@@ -18563,7 +18582,7 @@ TEST(test_lib_side_files)
     const char *folders[] = {"clips | Best", "clips | Funny"};
     T(clipfile_set(f, "folder", folders, 2));
     static EditRecord e;
-    e = {};
+    tzero(e);
     e.pieces[0] = {1, 5};
     e.piece_count = 1;
     edit_write(f, e);
@@ -18579,7 +18598,7 @@ TEST(test_lib_side_files)
     static EditRecord got;
     edit_read(f, &got);
     T(got.piece_count == 1 && got.pieces[0].from == 1 && got.pieces[0].to == 5);
-    e = {}; // an edit reset to nothing leaves the notes, the clip's ID too
+    tzero(e); // an edit reset to nothing leaves the notes, the clip's ID too
     edit_write(f, e);
     text = read_file(f.s, 0);
     T(text && strstr(text, "\nid = 00112233445566778899aabbccddeeff\n"));
@@ -19475,7 +19494,9 @@ TEST(test_r2_address)
     T(!strcmp(why, "Couldn't save the name. Try again."));
     T(r2_address_why(0, "", why, sizeof why) && !strcmp(why, "Couldn't reach Cloudflare. Try again."));
 
-    Config c = {};
+    static Config c;
+
+    tzero(c);
     str_set(c.r2_public_url, "https://rekodr.old-name.workers.dev");
     r2_address_apply(c, "new-name");
     T(!strcmp(c.r2_public_url, "https://rekodr.new-name.workers.dev"));
@@ -20831,7 +20852,7 @@ TEST(test_am_pc)
 {
     for (i32 g = 0; g < AMG_COUNT; g++) T(!strcmp(AM_FIND[g].key, AM_GAMES[g].key));
     static Config c;
-    c = {};
+    tzero(c);
     T(am_pc_apps(c, AMG_CS2) == AM_PC_NONE);
     c.app_count = 3;
     str_set(c.apps[0].exe.s, "cs2.exe");
@@ -21557,7 +21578,7 @@ TEST(test_rust)
         }
         return n;
     };
-    g_rust = {};
+    tzero(g_rust);
     wcscpy_s(g_rust.dir, home.s);
     g_am.events[AMG_RUST] = AM_DEATH;
     T(poll() == 5 && poll() == 0);
@@ -21567,7 +21588,7 @@ TEST(test_rust)
     g_rust.loaded = false;
     T(poll() == 0);
     g_am.events[AMG_RUST] = 0;
-    g_rust = {};
+    tzero(g_rust);
     g_app.paths.local_dir = keep;
     DeleteFileW(file);
     swprintf(file, MAX_PATH, L"%s\\rust.tsv", home.s);
@@ -21872,7 +21893,7 @@ TEST(test_storeids)
             str_set(it.name, "Clip 1");
             str_set(it.ext, ".mp4");
             it.year = 2026;
-            g_app.saving = {};
+            tzero(g_app.saving);
             g_app.saving.saved_loaded = true;
             g_app.saving.saved_count = 1;
             g_app.saving.saved[0].from_us = 1000;
@@ -22098,7 +22119,7 @@ TEST(test_store_folders)
 
     // Found folders become rules once: a rule the player removed or changed stays that way
     static Config c;
-    c = {};
+    tzero(c);
     static StoreFolder found[3];
     i32 n = 0;
     store_folder_add(found, &n, 3, "E:/SteamLibrary/steamapps/common/", CAT_GAME);
@@ -22117,7 +22138,7 @@ TEST(test_store_folders)
     T(!store_folders_merge(&c, found, n) && c.folder_count == 2 && c.folders[1].category == CAT_IGNORED);
     // a rule the player made before the store folder was found is left as it is
     static Config d;
-    d = {};
+    tzero(d);
     d.folder_count = 1;
     str_set(d.folders[0].path, "c:\\xboxgames");
     d.folders[0].category = CAT_APP;
@@ -22174,7 +22195,7 @@ TEST(test_edit_advanced)
 
     // Simple: 1-4 then 6-9 with a 1 s crossfade, a fade in, zoom keys at 2 and 7, the Mic at 150%, the mix at 50%
     static EditRecord s;
-    s = {};
+    tzero(s);
     s.pieces[0] = {1, 4};
     s.pieces[1] = {6, 9, TRANS_CROSS, 1.0f};
     s.piece_count = 2;
@@ -22256,7 +22277,7 @@ TEST(test_edit_advanced)
     // The graph: the crossfade overlaps the first item's 3.5 s (half the crossfade past its end) by 1 s; with the
     // second item moved on 1 s there's a black second between them instead.
     static EditJob j;
-    j = {};
+    tzero(j);
     j.info = m;
     j.edit = a;
     SaveWork *w = &g_save_work;
@@ -22359,7 +22380,7 @@ TEST(test_cam_layer)
     // Simple 1-4 then 6-9 with a 1 s crossfade and a fade in: a cam item per piece, linked with its picture, in the
     // bottom right corner a quarter of the picture wide, 38 px (2% of the width) in from both edges
     static EditRecord s, a, b;
-    s = {};
+    tzero(s);
     s.pieces[0] = {1, 4};
     s.pieces[1] = {6, 9, TRANS_CROSS, 1.0f};
     s.piece_count = 2;
@@ -22435,7 +22456,7 @@ TEST(test_cam_layer)
     // The graph: each cam item cut from the webcam stream, sized, faded by its alpha, moved to its start and laid over
     // the picture in turn; the picture's format last
     static EditJob j;
-    j = {};
+    tzero(j);
     j.info = m;
     j.edit = a;
     SaveWork *w = &g_save_work;
@@ -22458,7 +22479,7 @@ TEST(test_cam_layer)
     // The library: the picture is the first video stream that isn't the webcam or a cover, and the webcam's size is
     // kept
     static MediaProbe pr;
-    pr = {};
+    tzero(pr);
     pr.duration = 12.5;
     str_set(pr.genre, "Overwatch");
     str_set(pr.comment, "rekodr 1.0");
@@ -22474,7 +22495,7 @@ TEST(test_cam_layer)
     T(lib_probe_info(pr, &pm, tagged, sizeof tagged));
     T(pm.width == 1920 && pm.height == 1080 && near(pm.fps, 60) && pm.cam_w == 1280 && pm.cam_h == 720);
     T(pm.track_count == 1 && !strcmp(pm.tracks[0], "Mix") && near(pm.duration, 12.5) && !strcmp(tagged, "Overwatch"));
-    pr = {};
+    tzero(pr);
     pr.duration = 5;
     pr.stream_count = 2;
     pr.streams[0].type = 'v', pr.streams[0].width = 2560, pr.streams[0].height = 1440;
@@ -22577,7 +22598,7 @@ struct TestBytes {
 TEST(test_r6_replay)
 {
     static TestBytes f, p1, p2;
-    f = {}, p1 = {}, p2 = {};
+    f = {}; p1 = {}; p2 = {};
     f.put("dissect", 7), f.byte(8), f.zeros(7), f.put("UNKNOWN", 7), f.zeros(7);
     const char *head[] = {"version", "Y9S1", "code", "8211379", "datetime", "2024-05-04-02-14-08", "recordingplayerid", "7",
                           "playerid", "5", "playername", "Other", "playerid", "7", "playername", "Me", "teamscore1", "0"};
@@ -22848,7 +22869,7 @@ TEST(test_fn_replay)
         while (event_take(&e)) n += e.kind == EV_MARKER && e.b == 4 && e.a >= start;
         return n;
     };
-    g_rp = {};
+    tzero(g_rp);
     wcscpy_s(g_rp.fn_dir, demos);
     g_am.events[AMG_FORTNITE] = AM_KILL;
     T(poll() == 2 && poll() == 0);
@@ -22863,7 +22884,7 @@ TEST(test_fn_replay)
     put(file, f.b, f.n, 3600000000ll);
     T(poll() == 0 && !strcmp(g_rp.fn_owner, "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"));
     g_am.events[AMG_FORTNITE] = 0;
-    g_rp = {};
+    tzero(g_rp);
     g_app.paths.local_dir = keep;
     SHFILEOPSTRUCTW op = {};
     wchar_t from[MAX_PATH + 1] = {};
@@ -23001,7 +23022,7 @@ TEST(test_layers)
     // An edit's switches: kept on disk, kept through Advanced and back
     static EditRecord e, er;
     static MediaInfo m;
-    e = {}, m = {};
+    e = {}; m = {};
     m.duration = 32, m.width = 1920, m.height = 1080, m.fps = 30;
     str_set(e.layer_on[0], "test heart"), str_set(e.layer_on[1], "test words"), str_set(e.layer_on[2], "test keys");
     e.layer_on_count = 3;
@@ -23493,7 +23514,8 @@ TEST(test_plugins)
       tl_value_colour(0.42) == 0x3cbe5a);
     // Data rows: only those in timeline_show, never Input
     {
-        Config rc = {};
+        static Config rc;
+        tzero(rc);
         Layer in = {}, val = {};
         in.kind = LAYER_INPUT, val.kind = LAYER_VALUE;
         str_set(in.name, "p/keys");
@@ -23577,7 +23599,8 @@ TEST(test_plugins)
         T(got[2].a == E0 && !strcmp(got[2].text, "Ana\tevent=kill") && !strcmp(got[3].text, "mail a@b\tevent=kill"));
 
         // Ticks: all its events until some are saved, then only those it has
-        Config tc = {};
+        static Config tc;
+        tzero(tc);
         T(plugin_ticks(&tc, &p) == (AM_KILL | AM_DEATH | AM_WIN));
         char v1[] = "death,goal";
         config_set(&tc, "am_events_plugin_ow", v1);
@@ -23977,7 +24000,7 @@ TEST(test_edit_xml)
 TEST(test_export_marker_ends)
 {
     static ExportSeq s;
-    s = {};
+    tzero(s);
     s.rate = 60, s.nc[0] = 2;
     s.clips[0][0] = {0, 600, 0, 600, 0, 0, 0, 0, 10, 0};
     s.clips[0][1] = {600, 1200, 1200, 1800, 0, 0, 0, 20, 30, 1};
@@ -24229,7 +24252,7 @@ TEST(test_space_bar)
     share_pick_link_hours(72);
     T(g_share_link_hours == 72 && g_app.config.share_link_hours == 72);
     static Config read;
-    read = {};
+    tzero(read);
     config_defaults(&read, g_app.paths);
     T(config_load(&read, g_app.paths) && read.share_link_hours == 72);
     g_share_link_hours = -1;
@@ -25143,7 +25166,8 @@ TEST(test_raw_share_switch)
     static Config d;
     config_defaults(&d, g_app.paths);
     T(!d.raw_share);
-    Config saved = g_app.config;
+    static Config saved;
+    saved = g_app.config;
     char host[sizeof g_gamedb.raw_service], key[sizeof g_gamedb.raw_service_key];
     char art[sizeof g_gamedb.service], art_key[sizeof g_gamedb.service_key];
     str_set(host, g_gamedb.raw_service);
@@ -25188,7 +25212,7 @@ TEST(test_raw_store)
     g_app.paths.local_dir = dir;
     static RawShares keep;
     keep = g_raw;
-    g_raw = {};
+    tzero(g_raw);
     InitializeSRWLock(&g_raw.lock);
     InitializeSRWLock(&g_raw.view_lock);
     RawShare &a = g_raw.items[0];
@@ -25254,9 +25278,9 @@ TEST(test_raw_store)
     T(!strcmp(r.share.link.cert.key, want.share.link.cert.key) && !strcmp(r.name, want.name));
     T(r.file_count == 1 && r.files[0].size == 12345 && !wcscmp(r.files[0].path.s, want.files[0].path.s) &&
       !strcmp(r.files[0].name, want.files[0].name) && r.size == 12345);
-    g_raw.items[0] = {};
-    g_raw.items[1] = {};
-    g_raw.items[2] = {};
+    tzero(g_raw.items[0]);
+    tzero(g_raw.items[1]);
+    tzero(g_raw.items[2]);
     raw_save_locked(); // the ended link alone is kept
     g_raw.ended_count = 0;
     raw_load_locked();
@@ -25287,7 +25311,7 @@ TEST(test_raw_store_held)
     bool keep_on = g_app.config.raw_share;
     g_app.config.raw_share = true;
     auto fresh = [] {
-        g_raw = {};
+        tzero(g_raw);
         InitializeSRWLock(&g_raw.lock);
         InitializeSRWLock(&g_raw.view_lock);
         g_raw.thread = (HANDLE)1; // as if running: nothing reaches for the signaller
@@ -25351,7 +25375,7 @@ TEST(test_raw_store_held)
         raw_load_locked();
         T(links() == 2);
         // As it was, for the second round
-        g_raw.items[0] = {}, g_raw.items[1] = {};
+        tzero(g_raw.items[0]); tzero(g_raw.items[1]);
         link(g_raw.items[0], 1, "Old.mp4", "AbCdEfGhIjKlMnOpQrStUvWxYz012-_9");
         raw_save_locked();
         free(was);
@@ -25384,7 +25408,7 @@ TEST(test_raw_switch_off)
     str_set(g_gamedb.raw_service, "127.0.0.1:9");
     str_set(g_gamedb.raw_service_key, "line-key");
     auto fresh = [&](HANDLE thread) {
-        g_raw = {};
+        tzero(g_raw);
         InitializeSRWLock(&g_raw.lock);
         InitializeSRWLock(&g_raw.view_lock);
         g_raw.thread = thread;
@@ -25445,7 +25469,7 @@ TEST(test_raw_footage)
     SHCreateDirectoryExW(0, dir.s, 0);
     static RawShares keep;
     keep = g_raw;
-    g_raw = {};
+    tzero(g_raw);
     InitializeSRWLock(&g_raw.lock);
     InitializeSRWLock(&g_raw.view_lock);
     g_raw.thread = (HANDLE)1; // as if running, for raw_file_deleted and raw_ended_for
@@ -25481,7 +25505,7 @@ TEST(test_raw_footage)
     T(!strcmp(raw_end_text(RAW_END_CHANGED, true), "footage changed"));
     { // the signaller's "over" says why when wrong PINs ended it
         static P2pShare s;
-        s = {};
+        tzero(s);
         InitializeSRWLock(&s.lock);
         p2p_share_handle(&s, "{\"t\":\"over\",\"why\":\"pins\"}");
         T(s.over && s.over_pins && !strcmp(raw_end_text(RAW_END_PINS, true), "too many wrong PINs"));
@@ -26589,7 +26613,7 @@ TEST(test_update_trial)
     auto run = [&](u32 code, u32 ms) { // true when the supervisor ended by itself
         spawned = 0, ends = code;
         g_update_crashes = g_update_missing = 0;
-        g_sup = {};
+        tzero(g_sup);
         g_sup.test_source = true;
         g_sup.spawned = [] {
             spawned++;
@@ -26601,7 +26625,7 @@ TEST(test_update_trial)
         T(WaitForSingleObject(g_sup.thread, 20000) == WAIT_OBJECT_0);
         if (g_sup.process) CloseHandle(g_sup.process);
         CloseHandle(g_sup.thread), CloseHandle(g_sup.stop);
-        g_sup = {};
+        tzero(g_sup);
         return done;
     };
     put_file(exe, "new"), put_file(old, "old"), put_file(settings, "old"), put_file(edit, "old");
@@ -27038,7 +27062,8 @@ TEST(test_settings_reset)
 // The service is a closed local port, so a failure here sends nothing anywhere.
 TEST(test_telemetry_waits_for_setup)
 {
-    Config saved = g_app.config;
+    static Config saved;
+    saved = g_app.config;
     char service[sizeof g_gamedb.service];
     str_set(service, g_gamedb.service);
     g_app.config.setup_done = false;
@@ -27093,7 +27118,7 @@ TEST(test_art_retried_as_setup_ends)
     i32 icon = g_db_icon_count, cover = g_db_cover_count, art = g_art_count;
     bool dirty = g_art_worker.dirty;
     T(icon < COUNT(g_db_icons) && cover < COUNT(g_db_covers) && art < COUNT(g_art));
-    g_db_icons[icon] = {}, g_db_covers[cover] = {}, g_art[art] = {};
+    g_db_icons[icon] = {}; g_db_covers[cover] = {}; g_art[art] = {};
     g_db_icons[icon].tried = g_db_covers[cover].tried = true;
     g_art[art].state = ART_DONE;
     g_db_icon_count++, g_db_cover_count++, g_art_count++;
@@ -27105,7 +27130,7 @@ TEST(test_art_retried_as_setup_ends)
     e.a = GAMEDB_ONLINE;
     gamedb_on_event(e);
     T(!g_db_icons[icon].tried && !g_db_covers[cover].tried && g_art[art].state == ART_NEW);
-    g_db_icons[icon] = {}, g_db_covers[cover] = {}, g_art[art] = {};
+    g_db_icons[icon] = {}; g_db_covers[cover] = {}; g_art[art] = {};
     g_db_icon_count = icon, g_db_cover_count = cover, g_art_count = art;
     g_art_worker.dirty = dirty;
     g_app.config = saved;
@@ -27119,7 +27144,8 @@ TEST(test_crash_reports_off)
     static Config d;
     config_defaults(&d, g_app.paths);
     T(!d.send_crashes);
-    Config saved = g_app.config;
+    static Config saved;
+    saved = g_app.config;
     char service[sizeof g_gamedb.service];
     str_set(service, g_gamedb.service);
     g_app.config = d;
@@ -27268,7 +27294,7 @@ TEST(test_development_asked)
 // shows the step-down and a capture fallback by the capture setting until then (the toast, once a run, is left out).
 TEST(test_recorder_stepdown)
 {
-    g_sup = {};
+    tzero(g_sup);
     AcquireSRWLockExclusive(&g_rec.lock);
     g_rec.settings = {};
     str_set(g_rec.settings.codec.s, "h264");
@@ -27313,7 +27339,7 @@ TEST(test_recorder_stepdown)
     // further apart than SUP_CALM_MS. From there the waits grow to the longest.
     static const u64 lives[] = {300, 5000, 50000, 60000, 100000, SUP_CALM_MS - 1};
     for (u64 lived : lives) {
-        g_sup = {};
+        tzero(g_sup);
         static const u32 want[] = {1000, 5000, 1000, 1000, 5000, 1000, 1000, 5000, 1000, // the three steps
                                    1000, 5000, 30000, 120000, 120000, 120000};
         for (i32 i = 0; i < COUNT(want); i++) {
@@ -27326,12 +27352,12 @@ TEST(test_recorder_stepdown)
         while (event_take(&e)) {}
     }
     // Deaths after a calm run are no reason to step down
-    g_sup = {};
+    tzero(g_sup);
     for (i32 i = 0; i < 9; i++) T(sup_died("ended", SUP_CALM_MS) == 1000 && !g_sup.stepdown);
     while (event_take(&e)) {}
 
     // The last step: H.264 for AV1, the webcam on the CPU too, and what its detection found isn't kept for later ones
-    g_sup = {};
+    tzero(g_sup);
     g_sup.stepdown = SUP_STEP_CPU;
     str_set(g_rec.settings.codec.s, "av1");
     s = stepped();
@@ -27353,7 +27379,7 @@ TEST(test_recorder_stepdown)
     T(g_rec.detected);
     r.encoders_known = was_known, g_rec.detected = was_detected;
     memcpy(r.encoders_ok, was_ok, sizeof was_ok);
-    g_sup = {};
+    tzero(g_sup);
     g_rec.settings = {};
     memset(g_rec.works, 0, sizeof g_rec.works);
 }
@@ -27371,7 +27397,7 @@ TEST(test_recorder_gap)
     SHCreateDirectoryExW(0, run1.s, 0);
     put_file(path_join(run1, L"anchor.txt"), "1000000");
     put_file(path_join(run1, L"list.csv"), "v_00000.mkv,0.000000,2.000000\n");
-    g_sup = {};
+    tzero(g_sup);
     AcquireSRWLockExclusive(&g_rec.lock);
     g_rec.settings = {};
     g_rec.settings.buffer_dir = root;
@@ -27394,7 +27420,7 @@ TEST(test_recorder_gap)
     sup_died("ended (0x00000009)", 0);
     T(g_sup.gap_from_us == 3000000 && !strcmp(g_sup.gap_after, "20261206_090000_000"));
     // A main started now picks the gap up
-    g_sup = {};
+    tzero(g_sup);
     sup_gap_load();
     T(g_sup.gap_from_us == 3000000 && !strcmp(g_sup.gap_after, "20261206_090000_000") &&
       !strcmp(g_sup.gap_why, "ended (0x00000009)"));
@@ -27410,7 +27436,7 @@ TEST(test_recorder_gap)
     T(g_sup.gap_from_us == 0 && GetFileAttributesW(path_join(root, L"gaps.pending").s) == INVALID_FILE_ATTRIBUTES);
     Event e;
     while (event_take(&e)) {}
-    g_sup = {};
+    tzero(g_sup);
     g_rec.settings = {};
     SHFILEOPSTRUCTW op = {};
     static wchar_t from[MAX_PATH + 2];
@@ -28286,7 +28312,7 @@ TEST(test_recorder_crash)
     T(WaitForSingleObject(g_sup.process, 0) == WAIT_OBJECT_0);
     save_stop();
     g_save_q.stop = g_share_q.stop = false; // the next test that saves starts the workers again
-    g_sup = {};
+    tzero(g_sup);
     g_rec.detected = false;
     g_app.paths = saved_paths;
     g_app.config = saved_config;
@@ -28454,7 +28480,7 @@ TEST(test_recorder_gives_up_settings)
     keep = g_keep;
     const u32 keep_tries = READ_TRIES_MS;
     Recorder saved = g_app.recorder;
-    g_sup = {};
+    tzero(g_sup);
     g_sup.stop = CreateEventW(0, TRUE, FALSE, 0);
     Event e;
     while (event_take(&e)) {}
@@ -28488,7 +28514,7 @@ TEST(test_recorder_gives_up_settings)
     READ_TRIES_MS = keep_tries;
     CloseHandle(g_sup.stop);
     while (event_take(&e)) {}
-    g_sup = {};
+    tzero(g_sup);
     g_app.recorder = saved;
     g_keep = keep;
 }
@@ -28527,7 +28553,7 @@ TEST(test_recorder_waits_for_settings)
 
     static volatile LONG spawned;
     spawned = 0;
-    g_sup = {};
+    tzero(g_sup);
     g_sup.test_source = true;
     g_sup.spawned = [] { InterlockedIncrement(&spawned); };
     HANDLE held = CreateFileW(g_app.paths.settings.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
@@ -28551,7 +28577,7 @@ TEST(test_recorder_waits_for_settings)
 
     Event e;
     while (event_take(&e)) {}
-    g_sup = {};
+    tzero(g_sup);
     g_rec.detected = false;
     g_app.paths = saved_paths;
     g_app.config = saved_config;
@@ -28590,7 +28616,7 @@ TEST(test_quit_asks_recorder)
     g_app.recorder.recording = false;
     g_rec.detected = true;
     for (i32 c = 0; c < CODEC_COUNT; c++) g_rec.works[c] = (u8)(1 << VENDOR_CPU);
-    g_sup = {};
+    tzero(g_sup);
     g_sup.test_source = true;
     recorder_start();
     auto pump = [](u32 ms, auto done) {
@@ -28650,7 +28676,7 @@ TEST(test_quit_asks_recorder)
     g_save_q.stop = g_share_q.stop = false; // the next test that saves starts the workers again
     Event e;
     while (event_take(&e)) {}
-    g_sup = {};
+    tzero(g_sup);
     g_rec.detected = false;
     g_app.recorder = saved_rec;
     g_app.paths = saved_paths;
@@ -28714,7 +28740,7 @@ TEST(test_recorder_stop_while_starting)
     HANDLE account = CreateNamedPipeW(theirs, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                                       PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, 0);
     T(account != INVALID_HANDLE_VALUE);
-    g_sup = {};
+    tzero(g_sup);
     g_sup.test_source = true;
     T(!sup_spawn());
     HANDLE left = g_sup.process;
@@ -28740,7 +28766,7 @@ TEST(test_recorder_stop_while_starting)
     T(!PeekNamedPipe(other, 0, 0, 0, &waiting, 0) && GetLastError() == ERROR_BROKEN_PIPE); // it hung up, unwritten
     CloseHandle(other);
 
-    g_sup = {};
+    tzero(g_sup);
     g_rec.detected = false;
     g_app.paths = saved_paths;
     g_app.config = saved_config;
@@ -28948,7 +28974,7 @@ TEST(test_setup_folder)
 
     // A missing drive records into the default folder and keeps the setting; the drive coming back restores it
     static Config fc;
-    fc = {};
+    tzero(fc);
     fc.buffer_dir = path_join(d_save, L"buffer");
     auto no_d = [](const Path &p) { return towupper(p.s[0]) != L'D'; };
     auto all = [](const Path &) { return true; };
@@ -28959,7 +28985,7 @@ TEST(test_setup_folder)
     T(config_buffer_follow(&fc, buf, all) && !wcscmp(fc.buffer_dir.s, L"D:\\Rekodr\\buffer") && !fc.buffer_want.s[0]);
 
     // The buffer sized for its drive's free space, as on a first start; a share's free space isn't asked
-    fc = {};
+    tzero(fc);
     fc.buffer_dir = share, fc.buffer_gb = 7, fc.min_free_gb = 3;
     T(!config_buffer_size_for_drive(&fc, fc.buffer_dir) && fc.buffer_gb == 7 && fc.min_free_gb == 3 &&
       !fc.buffer_by_size);
@@ -29444,7 +29470,7 @@ TEST(test_old_buffers)
     T(bm_pick_kind(cur, false, b) == BM_PICK_OWN);
 
     if (g_ob.thread) CloseHandle(g_ob.thread);
-    g_ob = {};
+    tzero(g_ob);
     g_ob.del_item = -1;
     memset(&ss, 0, sizeof ss);
     remove_tree(root);
@@ -30123,7 +30149,8 @@ TEST(test_update_check_now)
     T(update_check_once(false) && g_update.state == UPDATE_READY && w.setups == 1);
 
     // The chip: there through a game, gone only when the player hides it or turns off Download updates by itself
-    Config chip_c = g_app.config;
+    static Config chip_c;
+    chip_c = g_app.config;
     chip_c.auto_update = chip_c.update_chip = true;
     char chip[96];
     str_set(g_app.audio.game.s, "game.exe");
@@ -30851,12 +30878,12 @@ TEST(test_dead_tail_listed)
 TEST(test_disk_full_text)
 {
     static Capture c;
-    c = {};
+    tzero(c);
     T(!rec_out_of_space(c));
     str_set(c.recent[0], "[segment @ 0000020] Failed to write: No space left on device");
     c.recent_n = 1;
     T(rec_out_of_space(c));
-    c = {};
+    tzero(c);
     str_set(c.error, "There is not enough space on the disk.");
     T(rec_out_of_space(c));
     char text[MAX_PATH * 3 + 64];

@@ -531,7 +531,7 @@ TEST(test_share_card_first)
     g_app.saving = keep_saving;
     g_app.config.social_copy_mb = keep_mb;
     g_r2.jobs[slot] = {};
-    g_r2.work[slot] = {};
+    tzero(g_r2.work[slot]);
 }
 
 // The Worker's notes of Discord's fetches are read once their time comes, logged and deleted
@@ -754,7 +754,7 @@ TEST(test_share_link_update)
 
     // Share of a clip whose link plays gives that link, after its update under way; an edit's quiet update doesn't
     // take a Share's own over, and a Share of the clip as edited since stops the old update and starts its own
-    g_made = {};
+    tzero(g_made);
     g_made.loaded = true;
     Path clip = path_join(g_app.paths.config_dir, L"clip.mp4");
     FILE *cf = _wfopen(clip.s, L"wb");
@@ -762,7 +762,7 @@ TEST(test_share_link_update)
     MediaInfo m = {};
     m.duration = 10, m.width = 1280, m.height = 720, m.fps = 30, m.track_count = 1;
     static EditRecord cut;
-    cut = {};
+    tzero(cut);
     cut.piece_count = 1, cut.pieces[0].from = 1, cut.pieces[0].to = 8;
     ShareJob *u = share_new_job();
     *u = {};
@@ -806,7 +806,7 @@ TEST(test_share_link_update)
         }
 
     for (ShareJob &j : g_share.jobs) j = {};
-    g_made = {};
+    tzero(g_made);
     DeleteFileW(clip.s);
     DeleteFileW(share_made_path().s);
     r2_net_fake = 0;
@@ -846,7 +846,7 @@ TEST(test_share_press_link_out)
     copied[0] = 0;
     ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext *, const char *s) { str_set(copied, s); };
     for (ShareJob &j : g_share.jobs) j = {};
-    g_made = {};
+    tzero(g_made);
     g_made.loaded = true;
     Path clip = path_join(g_app.paths.config_dir, L"clip.mp4");
     FILE *f = _wfopen(clip.s, L"wb");
@@ -895,7 +895,7 @@ TEST(test_share_press_link_out)
     T(g_share.next_id == last && runs());
     // Cut since: its new cut goes into the link, and what uploads now isn't stopped
     static EditRecord cut;
-    cut = {};
+    tzero(cut);
     cut.piece_count = 1, cut.pieces[0].from = 1, cut.pieces[0].to = 8;
     copied[0] = 0;
     u32 id = share_start(SHARE_LINK, clip.s, m, &cut, "clip", "", 9, 0);
@@ -918,7 +918,7 @@ TEST(test_share_press_link_out)
     tl.share_clip = keep_clip, tl.share_clip_of = keep_of;
 
     for (ShareJob &j : g_share.jobs) j = {};
-    g_made = {};
+    tzero(g_made);
     g_r2.jobs[slot] = {};
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(had);
@@ -1378,7 +1378,7 @@ TEST(test_share_cut_while_coming)
     copied[0] = 0;
     ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext *, const char *u) { str_set(copied, u); };
     for (ShareJob &j : g_share.jobs) j = {};
-    g_made = {};
+    tzero(g_made);
     g_made.loaded = true;
     MediaInfo m = {};
     m.duration = 120, m.width = 1920, m.height = 1080, m.fps = 60, m.track_count = 1;
@@ -1428,7 +1428,7 @@ TEST(test_share_cut_while_coming)
 
     // Cut and shared again, then every copy is made, and only then the uploads go
     static EditRecord cut;
-    cut = {};
+    tzero(cut);
     cut.piece_count = 1, cut.pieces[0].from = 1, cut.pieces[0].to = 100;
     u32 second = share_start(SHARE_LINK, h.made.s, m, &cut, "clip", "", 9, 0);
     u32 job1 = r2_of(first), job2 = r2_of(second);
@@ -1444,7 +1444,7 @@ TEST(test_share_cut_while_coming)
     T(share_job(first).state == SHARE_DONE && share_job(second).state == SHARE_DONE && !strcmp(copied, s.url));
 
     for (ShareJob &j : g_share.jobs) j = {};
-    g_made = {};
+    tzero(g_made);
     for (R2Job &j : g_r2.jobs)
         if (j.id == job1 || j.id == job2) j = {};
     DeleteFileW(share_made_path().s);
@@ -1512,7 +1512,7 @@ struct HeldShares {
             str_set(g_held_copied, u);
         };
         for (ShareJob &j : g_share.jobs) j = {};
-        g_made = {};
+        tzero(g_made);
         g_made.loaded = true;
         g_share_link_hours = -1;
         m.duration = 10, m.width = 1280, m.height = 720, m.fps = 30, m.track_count = 1;
@@ -1520,7 +1520,7 @@ struct HeldShares {
     ~HeldShares()
     {
         for (ShareJob &j : g_share.jobs) j = {};
-        g_made = {};
+        tzero(g_made);
         g_share_link_hours = -1;
         for (i32 i = 0; i < COUNT(g_r2.jobs); i++)
             if (g_r2.jobs[i].id > from) g_r2.jobs[i] = {}, g_r2.work[i] = {}, g_r2.cancel[i] = 0;
@@ -1682,7 +1682,7 @@ TEST(test_share_clip_by_file)
     memset(&card, 0, sizeof card);
     str_set(card.name, "One"), str_set(card.ext, ".mp4");
     card.year = 2026, card.key = 77, card.probed = true, card.info = h.m;
-    cut = {};
+    tzero(cut);
     cut.piece_count = 1, cut.pieces[0].from = 1, cut.pieces[0].to = 4;
     Path edit = lib_edit_path(card);
     T(edit_write(edit, cut));
@@ -1745,7 +1745,7 @@ TEST(test_share_clip_by_file)
     str_set(lib.items[0].name, "Two"), lib.items[0].rendered = true;
     T(raw_says(orig) && !raw_says(two));
     static EditRecord kept_height; // as its game's clips are kept, not edited
-    kept_height = {};
+    tzero(kept_height);
     kept_height.height = 480;
     T(edit_write(lib_edit_path(lib.items[0]), kept_height) && !raw_says(orig));
     T(DeleteFileW(lib_edit_path(lib.items[0]).s) && !raw_says(orig));
@@ -1792,7 +1792,7 @@ TEST(test_old_links)
     str_set(card.name, "One"), str_set(card.ext, ".mp4");
     card.year = 2026, card.key = 77, card.probed = true, card.info = h.m;
     lib.item_count = 1;
-    cut = {};
+    tzero(cut);
     cut.piece_count = 1, cut.pieces[0].from = 1, cut.pieces[0].to = 4;
     Path edit = lib_edit_path(card);
     T(edit_write(edit, cut) && edit_read(edit, &kept));
@@ -2150,11 +2150,11 @@ TEST(test_share_links_rebase)
         str_set(b.key, "other/abc.mp4");
         str_set(b.url, "https://files.catbox.moe/abc.mp4");
         b.host = HOST_CUSTOM;
-        g_made = {};
+        tzero(g_made);
         g_made.loaded = true;
         share_made_add(11, 5, 7, "https://rekodr.old.workers.dev/AbCd1234AbCd1234");
         share_made_add(12, 5, 7, "C:\\Clips\\Share\\clip.mp4");
-        g_made = {}; // read back from the file, as at a start
+        tzero(g_made); // read back from the file, as at a start
     };
     auto check = [&]() {
         T(!strcmp(g_r2.shares[0].url, "https://rekodr.calvbot.workers.dev/AbCd1234AbCd1234"));
@@ -2163,7 +2163,7 @@ TEST(test_share_links_rebase)
         T(r2_history_read(r2_history_file(), back, 4) == 2 &&
           !strcmp(back[0].url, "https://rekodr.calvbot.workers.dev/AbCd1234AbCd1234"));
         T(r2_url_state("https://rekodr.calvbot.workers.dev/AbCd1234AbCd1234") == R2_URL_LIVE);
-        g_made = {}; // the made list as saved: the link moved, the file as it was
+        tzero(g_made); // the made list as saved: the link moved, the file as it was
         share_made_read();
         T(g_made.count == 2 && !strcmp(g_made.items[0].what, "https://rekodr.calvbot.workers.dev/AbCd1234AbCd1234") &&
           !strcmp(g_made.items[1].what, "C:\\Clips\\Share\\clip.mp4"));
@@ -2188,7 +2188,7 @@ TEST(test_share_links_rebase)
     check();
     T(r2_links_rebase() == 0);
 
-    g_made = {};
+    tzero(g_made);
     DeleteFileW(share_made_path().s);
     DeleteFileW(r2_history_file().s);
     DeleteFileW(path_join(g_app.paths.config_dir, L"settings.txt").s);
@@ -2348,7 +2348,7 @@ TEST(test_r2_delete_pending)
     T(!r2_job_end(id, true, "https://clips.example/b", "", "rekodr/b/clip.mp4"));
     T(r2_job(id).state == R2_FAILED);
     g_r2.jobs[slot] = {};
-    g_r2.work[slot] = {};
+    tzero(g_r2.work[slot]);
     g_r2.cancel[slot] = 0;
 
     r2_net_fake = 0;
@@ -2375,7 +2375,7 @@ TEST(test_share_copy_delete)
     i32 keep_count = g_r2.count;
     g_r2.loaded = true;
     g_r2.count = 0;
-    g_made = {};
+    tzero(g_made);
     g_made.loaded = true;
     Path a = path_join(g_app.paths.local_dir, L"a.mp4"), b = path_join(g_app.paths.local_dir, L"b.mp4");
     Path c = path_join(g_app.paths.local_dir, L"c.mp4"), e = path_join(g_app.paths.local_dir, L"e.mp4");
@@ -2395,7 +2395,7 @@ TEST(test_share_copy_delete)
     T(g_made.count == 1 && g_made.items[0].lib_key == SHARE_MADE_GONE && !g_made.items[0].hash);
     char out[MAX_PATH * 3];
     T(!share_made_find(2, out, sizeof out));
-    g_made = {}; // read back, as at a start
+    tzero(g_made); // read back, as at a start
     share_made_load();
     T(g_made.count == 1 && g_made.items[0].lib_key == SHARE_MADE_GONE);
     CloseHandle(busy);
@@ -2429,7 +2429,7 @@ TEST(test_share_copy_delete)
     T(g_made.count == COUNT(g_made.items) - 1 && GetFileAttributesW(e.s) != INVALID_FILE_ATTRIBUTES);
 
     // A new copy made under a deleted clip's held copy's name, before its own entry is listed, stays
-    g_made = {};
+    tzero(g_made);
     g_made.loaded = true;
     FILE *af = _wfopen(a.s, L"wb");
     if (af) fputs("x", af), fclose(af);
@@ -2446,7 +2446,7 @@ TEST(test_share_copy_delete)
     share_made_add(901, 9, 7, u8[0]);
     T(GetFileAttributesW(a.s) != INVALID_FILE_ATTRIBUTES && g_made.count == 1 && g_made.items[0].hash == 901);
 
-    g_made = {};
+    tzero(g_made);
     g_r2.loaded = keep_loaded;
     g_r2.count = keep_count;
     remove_tree(g_app.paths.local_dir);

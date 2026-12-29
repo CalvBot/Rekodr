@@ -359,7 +359,7 @@ TEST(test_automarks)
     // Rocket League: the Stats API's stream, split into its messages, and what they mark
     {
         static RlSeen rs;
-        rs = {};
+        tzero(rs);
         u32 rle = AM_GAMES[AMG_ROCKET_LEAGUE].events;
         AutoMark rm[8];
         i32 got = 0, msgs = 0;

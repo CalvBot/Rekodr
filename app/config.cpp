@@ -428,9 +428,12 @@ static bool config_buffer_follow(Config *c, const Path &def, bool (*present)(con
 }
 
 static u32 row_default(i32 row);
+// A Config is about 490 KB: memset, as `*c = {}` puts a zeroed copy on the stack first (all zero is the same, as
+// Config has no default member values)
+static_assert(__is_trivially_constructible(Config) && __is_trivially_copyable(Config), "Config isn't plain data");
 static void config_defaults(Config *c, const Paths &paths)
 {
-    *c = {};
+    memset((void *)c, 0, sizeof *c);
     c->save_dir = config_default_save_dir();
     c->buffer_dir = config_buffer_in(c->save_dir, paths);
     c->cache_dir = cache_default_dir(paths.local_dir);

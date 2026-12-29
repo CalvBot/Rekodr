@@ -5,7 +5,7 @@ TEST(test_r2)
 {
     { // connecting a bucket fills in its settings
         static Config c;
-        c = {};
+        tzero(c);
         R2Conf f = {"acct", "key", "", "bucket", "https://clips.example"};
         r2_connected(c, f);
         T(!strcmp(c.r2_account, "acct") && !strcmp(c.r2_bucket, "bucket"));
