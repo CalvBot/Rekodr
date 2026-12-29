@@ -15188,6 +15188,18 @@ TEST(test_hotkey_choices)
     T(colour == 1 && !note[0]);
     mark_custom_set(&a, 2, "");
     T(!strcmp(a.s, "mark orange") && action_index(a.s, &choice) == ACT_MARK && choice == MARK_CUSTOM);
+    // A note too long is cut to fit, at the start of a character: "mark purple " leaves 51 bytes; an e-acute (2 bytes)
+    // across the edge goes whole
+    const char acute[] = {(char)0xC3, (char)0xA9, 'z', 'z', 0}; // an e-acute in UTF-8, then "zz"
+    char longer[128];
+    memset(longer, 'a', 50);
+    strcpy(longer + 50, acute);
+    mark_custom_set(&a, 6, longer);
+    T(strlen(a.s) == 12 + 50 && !strncmp(a.s, "mark purple aaaa", 16));
+    memset(longer, 'a', 49);
+    strcpy(longer + 49, acute);
+    mark_custom_set(&a, 6, longer);
+    T(strlen(a.s) == 12 + 51 && !strncmp(a.s + 61, acute, 2) && !a.s[63]);
     T(action_index("mark", &choice) == ACT_MARK && choice == MARK_DEFAULT);
     T(action_index("mark ask", &choice) == ACT_MARK && choice == MARK_ADVANCED);
     // What isn't listed shows as its own text

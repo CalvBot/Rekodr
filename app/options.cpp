@@ -2316,9 +2316,18 @@ static void mark_custom_read(const char *action, u8 *colour, char (&note)[256])
     if (!*colour) *colour = 1;
 }
 
+// Sets a Custom marker's command; a note too long for it is cut at the start of a character
 static void mark_custom_set(Str64 *action, u8 colour, const char *note)
 {
-    snprintf(action->s, sizeof action->s, "mark %s%s%s", MARKER_COLOURS[colour ? colour : 1].name, note[0] ? " " : "", note);
+    const char *name = MARKER_COLOURS[colour ? colour : 1].name;
+    char cut[sizeof action->s];
+    i32 room = (i32)sizeof action->s - 7 - (i32)strlen(name); // "mark ", the colour, " " and the NUL
+    str_set(cut, note);
+    if ((i32)strlen(cut) > room) {
+        while (room > 0 && ((u8)cut[room] & 0xC0) == 0x80) room--;
+        cut[room] = 0;
+    }
+    snprintf(action->s, sizeof action->s, "mark %s%s%s", name, cut[0] ? " " : "", cut);
 }
 
 // "save 90s" -> 90 and seconds; "save 2m" -> 2 and minutes.
@@ -2616,6 +2625,8 @@ static void options_hotkeys()
         if (act > ACT_SAVE) {
             const ActionChoices &cs = ACTION_CHOICES[act];
             const char *labels[8];
+            static_assert(COUNT(OPEN_CHOICES) <= COUNT(labels) && COUNT(MARK_CHOICES) <= COUNT(labels) &&
+                              COUNT(RECORDING_CHOICES) <= COUNT(labels), "room for each action's choices");
             for (i32 k = 0; k < cs.count; k++) labels[k] = cs.list[k].label;
             ImGui::SetCursorScreenPos(ImVec2(amt_x, cy));
             bool picked = opt_combo("##choice", labels, 0, cs.count, &choice, choice_w);
@@ -2635,10 +2646,7 @@ static void options_hotkeys()
                 char typed[256];
                 ImGui::SetCursorScreenPos(ImVec2(note_x, cy));
                 if (note_w > dp(40) && opt_text("##note", note, note_w, 0, "Note", typed, sizeof typed)) {
-                    char *t = trim(typed);
-                    i32 room = (i32)sizeof h->action.s - 6 - (i32)strlen(MARKER_COLOURS[colour].name);
-                    if ((i32)strlen(t) > room) t[room] = 0;
-                    str_set(note, t);
+                    str_set(note, trim(typed));
                     changed = true;
                 }
                 if (changed) {
