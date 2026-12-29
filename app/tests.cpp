@@ -6845,6 +6845,56 @@ TEST(test_webcam)
     remove_tree(buffer);
 }
 
+// A clip that starts in the middle of a webcam segment: the camera is at its place in the clip, not late by the
+// stretch back to the segment's keyframe. The segment is black for a second, then white, with one keyframe.
+TEST(test_save_cam_mid_segment)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-cam-save-%u", temp, GetCurrentProcessId());
+    Path run = path_join(path_join(path_join(root, L"buffer"), L"cam"), L"r1"), work = path_join(root, L"work");
+    SHCreateDirectoryExW(0, run.s, 0);
+    SHCreateDirectoryExW(0, work.s, 0);
+    static MediaJob mj;
+    media_job_reset(&mj);
+    str_set(media_add_input(&mj, Path{L"color=c=black:s=160x90:r=30:d=2"}, false)->format, "lavfi");
+    mj.graph = "[0:v]drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='gte(t,1)',format=yuv420p[v]";
+    MediaOut *o = media_add_output(&mj, "v", false);
+    str_set(o->encoder, "libx264");
+    str_set(o->opts, "preset=ultrafast g=60 bf=0 sc_threshold=0");
+    mj.out_path = path_join(run, L"v_00000.mkv");
+    str_set(mj.out_format, "matroska");
+    T(export_media(&mj, 0) == 0);
+    i64 anchor = 1700000000000000;
+    char text[64];
+    snprintf(text, sizeof text, "%lld 30\n", anchor);
+    T(write_whole(path_join(run, L"anchor.txt"), text, (i32)strlen(text)));
+    T(write_whole(path_join(run, L"list.csv"), "v_00000.mkv,0.000000,2.000000\n", 30));
+    T(write_whole(path_join(run, L"size.txt"), "160 90", 6));
+
+    SaveWork *w = &g_save_work;
+    w->cfg = {};
+    w->cfg.buffer_dir = path_join(root, L"buffer");
+    w->cfg.vendor = VENDOR_CPU;
+    static SaveRequest req;
+    req = {};
+    req.id = 901;
+    w->req = req;
+    w->pieces[0] = {anchor + 1000000, anchor + 2000000, 0};
+    w->piece_count = 1;
+    buffer_read_cam(w->cfg.buffer_dir, &g_save_cam);
+    T(g_save_cam.seg_count == 1);
+    T(save_cam(w, work, 1000000) == 1);
+    u8 prom[3], avg[3];
+    char err[256];
+    bool none = false;
+    T(media_colour(path_join(work, L"cam.mkv"), prom, avg, err, sizeof err, &none) && !none);
+    T(avg[0] > 200 && avg[1] > 200 && avg[2] > 200); // the white second, not the black one before it
+    buffer_idx_free(&g_save_cam);
+    remove_tree(root);
+}
+
 // A camera whose thread doesn't end when told to (a driver that keeps a call): no second thread opens meanwhile, its
 // run stays marked as being written, and once it ends the camera opens again by itself. A quit doesn't wait for it
 // again.

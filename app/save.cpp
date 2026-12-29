@@ -1657,10 +1657,12 @@ static i32 save_cam(SaveWork *w, const Path &work, i64 total_us)
             graph_add(w, "color=c=black:s=%dx%d:r=30:d=%.6f,setsar=1,format=%s[p%d];\n", cw, ch, (f64)(next - t) / 1e6, pf,
                       parts++);
         if (i == n) break;
-        // Each stretch at 30 fps, held on its last frame to exactly its length
+        // Each stretch at 30 fps, held on its last frame to exactly its length. Its list starts mid-segment, so the
+        // demuxer gives the frames from the keyframe before: they come before 0 and go, else the camera lands late
         graph_add(w,
-                  "[%d:v]setpts=PTS-STARTPTS,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:-1:-1,setsar=1,"
-                  "fps=30,format=%s,tpad=stop_mode=clone:stop_duration=1,trim=duration=%.6f,setpts=PTS-STARTPTS[p%d];\n",
+                  "[%d:v]trim=start=0,setpts=PTS-STARTPTS,"
+                  "scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:-1:-1,setsar=1,fps=30,format=%s,"
+                  "tpad=stop_mode=clone:stop_duration=1,trim=duration=%.6f,setpts=PTS-STARTPTS[p%d];\n",
                   i, cw, ch, cw, ch, pf, (f64)groups[i].len_us / 1e6, parts++);
         t = groups[i].out_us + groups[i].len_us;
     }
@@ -1670,7 +1672,8 @@ static i32 save_cam(SaveWork *w, const Path &work, i64 total_us)
 
     MediaJob &j = w->job;
     media_job_reset(&j);
-    for (i32 i = 0; i < n; i++) media_add_input(&j, work_file(work, L"cam%d.txt", i), true);
+    for (i32 i = 0; i < n; i++) // keeping its times, a list's inpoint is 0
+        media_add_input(&j, work_file(work, L"cam%d.txt", i), true)->keep_ts = true;
     j.graph = w->graph;
     MediaOut *o = media_add_output(&j, "cam", false);
     edit_encoder(o, w->cfg.vendor, 0);
