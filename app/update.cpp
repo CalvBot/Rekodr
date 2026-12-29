@@ -819,7 +819,7 @@ static bool update_apply(bool start_new = true)
     swprintf(pid, COUNT(pid), L"%lu", GetCurrentProcessId());
     SetEnvironmentVariableW(L"REKODR_AFTER_UPDATE", pid);
     keep_handover();
-    bool started = install_start(self, g_app.ui.shown ? L"open" : L"");
+    bool started = install_start(self, install_again_args());
     SetEnvironmentVariableW(L"REKODR_AFTER_UPDATE", 0);
     keep_handover_drop();
     if (!started) {
@@ -1287,7 +1287,7 @@ static void update_back_finish(HANDLE single)
     Path self = {};
     GetModuleFileNameW(0, self.s, MAX_PATH);
     keep_handover();
-    bool started = install_start(self.s, g_app.ui.shown ? L"open" : L"");
+    bool started = install_start(self.s, install_again_args());
     log_line("update: the exe this version replaced is back%s", started ? " and started" : ", but didn't start");
     log_flush();
     char text[1024];

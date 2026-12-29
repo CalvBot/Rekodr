@@ -473,7 +473,8 @@ static char g_quit_crash[16]; // the part whose stop crashes (quit-crash), empty
 #endif
 
 static const Command COMMANDS[] = {
-    {"", false, [](const char *, char *) { ui_show(SCREEN_LIBRARY); }},
+    {"", false, [](const char *, char *) { ui_show(SCREEN_LIBRARY); }}, // a start by hand
+    {"tray", false, [](const char *, char *) {}},                     // the start with Windows: stays in the tray
     {"open", false, [](const char *, char *) { ui_show(SCREEN_LIBRARY); }},
     {"timeline", false, [](const char *, char *) { ui_show(SCREEN_TIMELINE); }},
     {"quick", false, [](const char *, char *) { timeline_quick(); }}, // the live timeline with the last 30 s picked
@@ -949,7 +950,7 @@ static void restart_after_crash()
     swprintf(pid, COUNT(pid), L"%lu", GetCurrentProcessId());
     SetEnvironmentVariableW(L"REKODR_AFTER_CRASH", pid);
     keep_handover();
-    swprintf(cmd, COUNT(cmd), L"\"%s\"%s", exe, g_app.ui.shown ? L" open" : L""); // the window comes back if it was open
+    swprintf(cmd, COUNT(cmd), L"\"%s\" %s", exe, install_again_args()); // the window comes back if it was open
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi = {};
     if (CreateProcessW(exe, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
@@ -1003,7 +1004,7 @@ static DWORD main_restart_start(const wchar_t *why)
     GetModuleFileNameW(0, exe, MAX_PATH);
     wcscpy_s(dir, exe);
     if (wchar_t *slash = wcsrchr(dir, L'\\')) *slash = 0;
-    swprintf(cmd, COUNT(cmd), L"\"%s\"%s", exe, g_app.ui.shown ? L" open" : L"");
+    swprintf(cmd, COUNT(cmd), L"\"%s\" %s", exe, install_again_args());
     swprintf(from, COUNT(from), L"%lu %s", GetCurrentProcessId(), why);
     SetEnvironmentVariableW(L"REKODR_RESTARTED", from);
     keep_handover();
@@ -1117,11 +1118,11 @@ static void command_from_args(char *out, i32 out_size)
     LocalFree(argv);
 }
 
-// Whether a command starts Rekodr when no copy is running: only a plain start, or `open`.
+// Whether a command starts Rekodr when no copy is running: only a plain start, `open` or `tray`.
 static bool command_starts_app(const char *command)
 {
     while (*command == ' ') command++;
-    return !*command || !strcmp(command, "open") || !strncmp(command, "open ", 5);
+    return !*command || !strcmp(command, "open") || !strncmp(command, "open ", 5) || !strcmp(command, "tray");
 }
 
 // The settings can't be read (`err`), so Rekodr can't start: without them it would record into another folder by other
@@ -1372,7 +1373,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         ui_show(SCREEN_LIBRARY);
     }
     development_start();
-    if (command[0]) run_command(command, "command line");
+    startup_fix_bare();
+    run_command(command, "command line"); // a plain start opens the Library; `tray` keeps it hidden
     live_start();
 
     // The main loop. While the window is hidden or idle it sleeps in GetMessage; it only draws while shown, for a

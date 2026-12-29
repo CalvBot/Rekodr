@@ -47,11 +47,12 @@ static void options_apply(u32 what)
 
 static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
+// The Run value: this exe with `tray`, so the start with Windows stays in the tray (a start by hand opens the Library)
 static void startup_command(wchar_t *out, i32 cap)
 {
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(0, exe, MAX_PATH);
-    swprintf(out, cap, L"\"%s\"", exe);
+    swprintf(out, cap, L"\"%s\" tray", exe);
 }
 
 // The Run value as it is now. Returns false if there's none.
@@ -68,14 +69,14 @@ static bool g_startup_test_on = true;
 static bool startup_on()
 {
     if (is_test_copy()) return g_startup_test_on;
-    wchar_t now[MAX_PATH + 8], cmd[MAX_PATH + 8];
+    wchar_t now[MAX_PATH + 16], cmd[MAX_PATH + 16];
     startup_command(cmd, COUNT(cmd));
     return startup_read(now, COUNT(now)) && !_wcsicmp(now, cmd);
 }
 
 static void startup_set(bool on)
 {
-    wchar_t cmd[MAX_PATH + 8];
+    wchar_t cmd[MAX_PATH + 16];
     startup_command(cmd, COUNT(cmd));
     if (is_test_copy()) {
         g_startup_test_on = on;
@@ -95,6 +96,23 @@ static void startup_set(bool on)
     }
     if (r == ERROR_SUCCESS) log_line("start with Windows %s", on ? "on" : "off");
     else log_line("start with Windows: updating the Run key failed (%d)", (int)r);
+}
+
+// Whether the Run value `now` starts `exe` with no command, which would open the Library at every sign-in
+static bool startup_bare(const wchar_t *now, const wchar_t *exe)
+{
+    wchar_t bare[MAX_PATH + 16];
+    swprintf(bare, COUNT(bare), L"\"%s\"", exe);
+    return !_wcsicmp(now, bare);
+}
+
+// At a start: a Run value that starts this exe with no command is written again with `tray`
+static void startup_fix_bare()
+{
+    wchar_t now[MAX_PATH + 16], exe[MAX_PATH] = {};
+    GetModuleFileNameW(0, exe, MAX_PATH);
+    if (is_test_copy() || !startup_read(now, COUNT(now)) || !startup_bare(now, exe)) return;
+    startup_set(true);
 }
 
 
@@ -7738,10 +7756,10 @@ static void opt_general_startup()
     }
     opt_section("STARTUP");
     // The Run value is read when this section comes into view and after the switch is turned, not every frame.
-    static wchar_t now_value[MAX_PATH + 8];
+    static wchar_t now_value[MAX_PATH + 16];
     static bool set;
     static i32 read_frame;
-    wchar_t cmd[MAX_PATH + 8];
+    wchar_t cmd[MAX_PATH + 16];
     i32 frame_now = ImGui::GetFrameCount();
     if (!read_frame || frame_now - read_frame > 1) set = startup_read(now_value, COUNT(now_value));
     read_frame = frame_now;

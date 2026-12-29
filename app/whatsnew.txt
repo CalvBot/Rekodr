@@ -10,6 +10,7 @@ A downloaded update stays ready from one start to the next, and its chip stays u
 The setup updates an installed Rekodr where it is
 Volume for each sound, and one for all sounds
 Updates can install by themselves while you're away (off unless you turn it on)
+Rekodr opens its window when you start it yourself
 
 # 0.4.1
 Hotkeys for markers; recording and opening each one hotkey with a choice

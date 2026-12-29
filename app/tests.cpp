@@ -1284,15 +1284,38 @@ TEST(test_recorder_silence)
     }
 }
 
-// With no copy running, only a plain start or `open` starts Rekodr; quit, save and the rest exit
+// With no copy running, only a plain start, `open` or `tray` starts Rekodr; quit, save and the rest exit
 TEST(test_command_starts_app)
 {
     T(command_starts_app(""));
     T(command_starts_app("open"));
+    T(command_starts_app("tray"));
+    T(!command_starts_app("trayx"));
     T(!command_starts_app("quit"));
     T(!command_starts_app("save 30s"));
     T(!command_starts_app("show general"));
     T(!command_starts_app("opener"));
+}
+
+// A start by hand opens the Library; the start with Windows and a hidden copy starting itself again give `tray`
+TEST(test_start_tray)
+{
+    const Command *plain = command_find("", ""), *tray = command_find("tray", "");
+    T(plain && tray && plain != tray);
+    wchar_t cmd[MAX_PATH + 16];
+    startup_command(cmd, COUNT(cmd));
+    size_t n = wcslen(cmd);
+    T(cmd[0] == L'"' && n > 6 && !wcscmp(cmd + n - 6, L"\" tray"));
+    bool was = g_app.ui.shown;
+    g_app.ui.shown = false;
+    T(!wcscmp(install_again_args(), L"tray"));
+    g_app.ui.shown = true;
+    T(!wcscmp(install_again_args(), L"open"));
+    g_app.ui.shown = was;
+    T(startup_bare(L"\"C:\\R\\rekodr.exe\"", L"C:\\R\\rekodr.exe"));
+    T(startup_bare(L"\"c:\\r\\REKODR.exe\"", L"C:\\R\\rekodr.exe"));
+    T(!startup_bare(L"\"C:\\R\\rekodr.exe\" tray", L"C:\\R\\rekodr.exe"));
+    T(!startup_bare(L"\"C:\\Other\\rekodr.exe\"", L"C:\\R\\rekodr.exe"));
 }
 
 // The command and show tables: each name once, and no page that an earlier page's prefix would take first

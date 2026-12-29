@@ -685,6 +685,10 @@ static bool install_swap(const wchar_t *from, const wchar_t *to, const wchar_t *
     return true;
 }
 
+// What a Rekodr that starts itself again (after a crash, a restart, an update or its rollback) is given: `open` when
+// its window is shown, else `tray`, as a plain start opens the Library
+static const wchar_t *install_again_args() { return g_app.ui.shown ? L"open" : L"tray"; }
+
 // Starts an exe with its arguments, not waiting for it. It may bring its window to the front.
 static bool install_start(const wchar_t *exe, const wchar_t *args, DWORD *pid = 0)
 {
@@ -1186,8 +1190,8 @@ static void install_do(void *ctx)
         return;
     }
     bool ok = install_shortcut(p);
-    wchar_t run[MAX_PATH + 8], uninstall[MAX_PATH + 16];
-    swprintf(run, COUNT(run), L"\"%s\"", p.exe.s);
+    wchar_t run[MAX_PATH + 16], uninstall[MAX_PATH + 16];
+    swprintf(run, COUNT(run), L"\"%s\" tray", p.exe.s); // the start with Windows stays in the tray
     swprintf(uninstall, COUNT(uninstall), L"\"%s\" uninstall", p.exe.s);
     wchar_t had[MAX_PATH + 16]; // a new install (no Apps entry yet) starts with Windows; the setup asks
     if (!install_reg_get(p, INSTALL_APPS_KEY, L"UninstallString", had, COUNT(had)))

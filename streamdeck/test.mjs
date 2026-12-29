@@ -51,13 +51,13 @@ function presses(what, texts, starts, then) {
   failed++;
   console.log(`key test failed: ${what}: started ${ran.join() || "nothing"}, then "${last}"`);
 }
-presses("a Save key", ["save 30s"], "rekodr.exe", "");
-presses("a Save key pressed again while it starts", ["save 30s", "save 30s", "save 2m"], "rekodr.exe", "");
+presses("a Save key", ["save 30s"], "rekodr.exe tray", "");
+presses("a Save key pressed again while it starts", ["save 30s", "save 30s", "save 2m"], "rekodr.exe tray", "");
 presses("Open's Library", ["open"], "rekodr.exe open", "");
 presses("Open's Timeline", ["timeline"], "rekodr.exe open", "timeline");
 presses("Timeline, then Save", ["timeline", "save 30s"], "rekodr.exe open", "timeline");
-presses("Save, then Options", ["save 30s", "options"], "rekodr.exe", "options");
-presses("Save, then the Library", ["save 30s", "open"], "rekodr.exe", "open");
+presses("Save, then Options", ["save 30s", "options"], "rekodr.exe tray", "options");
+presses("Save, then the Library", ["save 30s", "open"], "rekodr.exe tray", "open");
 presses("Timeline, then the Library", ["timeline", "open"], "rekodr.exe open", "open");
 
 // The plugin runs with a pipe of the test's own and no rekodr.exe to start, so it never reaches the real ones. Its
