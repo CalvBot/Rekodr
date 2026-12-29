@@ -260,6 +260,7 @@ static u32 kind_rgb(i32 kind)
 }
 
 static void library_window_shown(bool shown); // library.cpp: rescans when shown, frees players and textures when hidden
+static const char UI_REPO_URL[] = "https://github.com/CalvBot/Rekodr";
 
 static void ui_wake(i32 frames = 3)
 {
@@ -3016,7 +3017,6 @@ static bool top_tab(const char *icon, const char *label, bool active, f32 h)
 // The bar across the top: the three screens as tabs, and on the right the recording switch with what the
 // recorder is doing, Help, then Rekodr's links.
 static void open_url(const char *url); // setup.cpp
-static const char UI_REPO_URL[] = "https://github.com/CalvBot/Rekodr";
 // Rekodr's Discord server (the invite made for the app). Its button is hidden while it's empty.
 static const char UI_DISCORD_URL[] = "https://discord.gg/Z2DsddRTGb";
 // Where Support goes (a donation page). Its button is hidden while it's empty.

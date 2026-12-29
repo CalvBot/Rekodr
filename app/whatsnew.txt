@@ -6,6 +6,7 @@ Lines above the first version line are not shown.
 # 0.4.1
 Hotkeys for markers; recording and opening each one hotkey with a choice
 Cloudflare links work again after a new sign-in
+A new About page in Options, with Check for updates
 
 # 0.4.0
 A new first-run setup: your clip key, the drive for your footage and how you share, on a few plain pages

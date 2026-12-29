@@ -29572,6 +29572,8 @@ struct TestWeb {
     char            method[8];
     const char     *art;
     void          (*during)();
+    const char     *release;                // the answer to /release, a stand-in update feed
+    const char     *setup; i32 setup_len;   // and to /setup
 };
 
 static DWORD WINAPI test_web_run(void *arg)
@@ -29608,6 +29610,8 @@ static DWORD WINAPI test_web_run(void *arg)
             if (w.during) w.during();
             out = w.art, out_len = (i32)strlen(out);
         } else if (strstr(req, " /big ")) memset(big, 'x', sizeof big), out = big, out_len = (i32)sizeof big;
+        else if (w.release && strstr(req, " /release ")) out = w.release, out_len = (i32)strlen(out);
+        else if (w.setup && strstr(req, " /setup ")) out = w.setup, out_len = w.setup_len;
         bool found = out_len || strstr(req, " /echo ");
         if (!found) out = "nope", out_len = 4;
         i32 n = snprintf(head, sizeof head, "HTTP/1.1 %s\r\nETag: \"abc\"\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
@@ -29646,6 +29650,120 @@ static bool test_http_sent(HttpRequest &, i64 n)
 {
     g_test_http_sent += n;
     return true;
+}
+
+// Check for updates against a stand-in feed: a release that isn't one is a short error, an older one is up to date,
+// and a newer one is downloaded, checked against its signature and unpacked, ready
+static bool test_asked_wait()
+{
+    for (i32 i = 0; i < 300 && g_update_asked == ASKED_CHECKING; i++) Sleep(50);
+    return g_update_asked != ASKED_CHECKING;
+}
+
+TEST(test_update_check_now)
+{
+    wchar_t temp[MAX_PATH], home[MAX_PATH] = {}, api[MAX_PATH] = {}, keyenv[160] = {};
+    GetTempPathW(MAX_PATH, temp);
+    DWORD had_home = GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH);
+    DWORD had_api = GetEnvironmentVariableW(L"REKODR_UPDATE_API", api, MAX_PATH);
+    DWORD had_key = GetEnvironmentVariableW(L"REKODR_UPDATE_KEY", keyenv, COUNT(keyenv));
+    SetEnvironmentVariableW(L"REKODR_HOME", temp); // a test copy: plain http to this PC, its own feed and key
+    TestCache cache;
+    TestWeb w = {};
+    HANDLE thread = 0;
+    T(test_web_start(w, &thread));
+
+    BCRYPT_ALG_HANDLE alg = 0;
+    BCRYPT_KEY_HANDLE k = 0;
+    struct { BCRYPT_ECCKEY_BLOB head; u8 xy[64]; } pub = {};
+    ULONG got = 0;
+    T(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, 0, 0)));
+    T(BCRYPT_SUCCESS(BCryptGenerateKeyPair(alg, &k, 256, 0)) && BCRYPT_SUCCESS(BCryptFinalizeKeyPair(k, 0)));
+    T(BCRYPT_SUCCESS(BCryptExportKey(k, 0, BCRYPT_ECCPUBLIC_BLOB, (PUCHAR)&pub, sizeof pub, &got, 0)));
+    char hex[129];
+    wchar_t whex[129], wapi[96];
+    hex_of(pub.xy, 64, hex);
+    for (i32 i = 0; i < 129; i++) whex[i] = (wchar_t)hex[i];
+    SetEnvironmentVariableW(L"REKODR_UPDATE_KEY", whex);
+    swprintf(wapi, COUNT(wapi), L"http://127.0.0.1:%u/release", (unsigned)w.port);
+    SetEnvironmentVariableW(L"REKODR_UPDATE_API", wapi);
+
+    // A stand-in setup: an exe with a payload, as a release has
+    Path setup = path_join(cache.dir, L"stand-in-setup.exe");
+    FILE *f = _wfopen(setup.s, L"wb");
+    fwrite("MZ stand-in", 1, 11, f);
+    const char manifest[] = "{\"Name\":\"Rekodr\"}";
+    payload_add(f, "streamdeck/dev.calvbot.rekodr.sdPlugin/manifest.json", manifest, sizeof manifest - 1);
+    payload_end(f, 11, 0);
+    fclose(f);
+    i64 setup_len = 0;
+    char *setup_bytes = read_file(setup.s, &setup_len);
+    T(setup_bytes && setup_len > 11);
+    w.setup = setup_bytes, w.setup_len = (i32)setup_len;
+    u8 digest[32], sig[64];
+    char sha[65], sig_hex[129];
+    T(sha256(setup_bytes, (size_t)setup_len, digest));
+    hex_of(digest, 32, sha);
+
+    // A signed release of `version` whose setup is the stand-in
+    static char release[4096];
+    auto feed = [&](const char *version) {
+        char url[96], text[512];
+        snprintf(url, sizeof url, "http://127.0.0.1:%u/setup", (unsigned)w.port);
+        snprintf(text, sizeof text, "version %s\nurl %s\nsize %lld\nsha256 %s\n", version, url, (long long)setup_len, sha);
+        u8 d[32];
+        ULONG n = 0;
+        sha256(text, strlen(text), d);
+        BCryptSignHash(k, 0, d, 32, sig, 64, &n, 0);
+        hex_of(sig, 64, sig_hex);
+        snprintf(release, sizeof release,
+                 "{\"tag_name\":\"v%s\",\"assets\":[{\"name\":\"rekodr-setup.exe\",\"size\":%lld,"
+                 "\"digest\":\"sha256:%s\",\"browser_download_url\":\"%s\"}],\"body\":\"<!-- rekodr-sig %s -->\"}",
+                 version, (long long)setup_len, sha, url, sig_hex);
+        w.release = release;
+    };
+    char text[200];
+
+    w.release = "{\"name\":\"not a release\"}";
+    update_check_now();
+    T(test_asked_wait() && g_update_asked == ASKED_FAILED);
+    update_asked_text(text, sizeof text);
+    T(strstr(text, "no v<version> tag") != 0);
+
+    feed("0.0.1");
+    update_check_now();
+    T(test_asked_wait() && g_update_asked == ASKED_NEWEST);
+    update_asked_text(text, sizeof text);
+    T(!strncmp(text, "Up to date. Checked at ", 23));
+
+    feed("99.1.0");
+    update_check_now();
+    T(test_asked_wait() && g_update_asked == ASKED_FOUND && g_update.state == UPDATE_READY);
+    update_asked_text(text, sizeof text);
+    T(!strcmp(text, "99.1.0 is ready"));
+    Path unpacked = update_beside(L"99.1.0");
+    T(GetFileAttributesW(path_join(unpacked, L"streamdeck\\dev.calvbot.rekodr.sdPlugin\\manifest.json").s) != INVALID_FILE_ATTRIBUTES);
+    // Once ready, a press finds it at once, without asking the feed
+    w.release = "{}";
+    update_check_now();
+    T(test_asked_wait() && g_update_asked == ASKED_FOUND);
+
+    install_delete_now(unpacked.s);
+    DeleteFileW(g_update.exe.s);
+    free(setup_bytes);
+    BCryptDestroyKey(k);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    w.stop = 1;
+    closesocket(w.ls);
+    WaitForSingleObject(thread, 5000);
+    CloseHandle(thread);
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    InterlockedExchange(&g_update_asked, ASKED_NONE);
+    g_update.error[0] = g_update.version[0] = 0;
+    g_update.exe = {};
+    SetEnvironmentVariableW(L"REKODR_UPDATE_KEY", had_key && had_key < COUNT(keyenv) ? keyenv : 0);
+    SetEnvironmentVariableW(L"REKODR_UPDATE_API", had_api && had_api < MAX_PATH ? api : 0);
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home && had_home < MAX_PATH ? home : 0);
 }
 
 // A game kept as having no pictures is asked about again once a run. Until that answer is in, its pictures aren't

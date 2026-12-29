@@ -41,6 +41,7 @@ struct Update {
     char version[32]; // the ready version, set before state turns UPDATE_READY
     Path exe;         // the downloaded exe
     char error[160];
+    bool newest;      // the last check found this version is the newest
     HANDLE thread, wake;
     volatile LONG stop;
 };
@@ -268,6 +269,7 @@ static bool update_check_once()
     }
     if (!url[0]) return false;
     g_update.error[0] = 0;
+    g_update.newest = false;
     InterlockedExchange(&g_update.state, UPDATE_CHECKING);
     static char json[1 << 16];
     u8 key[64];
@@ -281,6 +283,7 @@ static bool update_check_once()
     }
     if (update_compare(m.version, REKODR_VERSION) <= 0) {
         log_line("update: %s is the newest (the release is %s)", REKODR_VERSION, m.version);
+        g_update.newest = true;
         InterlockedExchange(&g_update.state, UPDATE_IDLE);
         return false;
     }
@@ -293,6 +296,7 @@ static bool update_check_once()
     skip[strcspn(skip, "\r\n")] = 0;
     if (!strcmp(skip, m.version)) {
         log_line("update: %s crashed here after an update, so it isn't fetched again", m.version);
+        g_update.newest = true;
         InterlockedExchange(&g_update.state, UPDATE_IDLE);
         return false;
     }
@@ -340,15 +344,81 @@ static bool update_check_once()
 // The update that's ready to swap in, which Clear cache leaves; empty when there's none.
 static Path update_ready_file() { return g_update.state == UPDATE_READY ? g_update.exe : Path{}; }
 
+// One check at a time, the thread's or Check for updates'
+static volatile LONG g_update_running;
+
 static DWORD WINAPI update_thread(void *)
 {
     DWORD wait = 60 * 1000;
     while (!g_update.stop) {
         WaitForSingleObject(g_update.wake, wait);
-        if (g_update.stop || update_check_once()) break;
+        if (g_update.stop) break;
         wait = 24 * 3600 * 1000;
+        if (InterlockedCompareExchange(&g_update_running, 1, 0)) continue; // Check for updates is checking
+        bool ready = update_check_once();
+        InterlockedExchange(&g_update_running, 0);
+        if (ready) break;
     }
     return 0;
+}
+
+// Check for updates: one check now, on a thread of its own, and what it found. A check already running (the
+// thread's) is waited for, and its answer is this one's; an update already ready is found at once.
+static volatile LONG g_update_asked; // an UpdateAsked
+static SYSTEMTIME g_update_asked_at; // when it answered
+
+static DWORD WINAPI update_asked_thread(void *)
+{
+    if (g_update.state != UPDATE_READY) {
+        if (InterlockedCompareExchange(&g_update_running, 1, 0) == 0) {
+            update_check_once();
+            InterlockedExchange(&g_update_running, 0);
+        } else {
+            while (InterlockedCompareExchange(&g_update_running, 0, 0)) Sleep(100);
+        }
+    }
+    LONG got = g_update.state == UPDATE_READY ? ASKED_FOUND : g_update.newest ? ASKED_NEWEST : ASKED_FAILED;
+    if (got == ASKED_FAILED && !g_update.error[0]) str_set(g_update.error, "no answer");
+    GetLocalTime(&g_update_asked_at);
+    InterlockedExchange(&g_update_asked, got);
+    ui_wake();
+    return 0;
+}
+
+static void update_check_now()
+{
+    if (InterlockedExchange(&g_update_asked, ASKED_CHECKING) == ASKED_CHECKING) return;
+    log_line("update: checking now, as asked");
+    HANDLE t = CreateThread(0, 0, update_asked_thread, 0, 0, 0);
+    if (t) CloseHandle(t);
+    else {
+        str_set(g_update.error, "couldn't start the check");
+        InterlockedExchange(&g_update_asked, ASKED_FAILED);
+    }
+}
+
+static LONG update_asked() { return g_update_asked; }
+
+// Whether this copy can check: a release build, or a test copy with its own feed (as update_start)
+static bool update_can_check()
+{
+    wchar_t url[600];
+    bool test = update_test_copy_override(L"REKODR_UPDATE_API", url, COUNT(url));
+    return is_test_copy() ? test : UPDATE_RELEASE_BUILD && UPDATE_API_URL[0];
+}
+
+// What Check for updates found, in a word or two; "" before it is pressed
+static void update_asked_text(char *out, i32 cap)
+{
+    switch (g_update_asked) {
+    case ASKED_CHECKING: snprintf(out, cap, "Checking..."); break;
+    case ASKED_NEWEST:
+        snprintf(out, cap, "Up to date. Checked at %02d:%02d", g_update_asked_at.wHour, g_update_asked_at.wMinute);
+        break;
+    case ASKED_FOUND: snprintf(out, cap, "%s is ready", g_update.version); break;
+    case ASKED_FAILED: snprintf(out, cap, "%s", g_update.error); break;
+    default: out[0] = 0;
+    }
 }
 
 // Whether the update check may run: "Update by itself" is on, and the first-run setup was finished or skipped.

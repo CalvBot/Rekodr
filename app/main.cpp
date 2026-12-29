@@ -423,7 +423,7 @@ static void show_page(char *arg)
         }
     if (!shown) {
         static const char *const tabs[OPT_TAB_COUNT] = {"general", "apps", "recording", "hotkeys", "integrations",
-                                                        "auto-markers", "storage"};
+                                                        "auto-markers", "storage", "about"};
         i32 t = -1;
         for (i32 i = 0; i < COUNT(tabs); i++)
             if (!strcmp(arg, tabs[i])) t = i;

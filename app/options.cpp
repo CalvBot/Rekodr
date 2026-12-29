@@ -5257,17 +5257,6 @@ static void opt_storage_cloudflare()
         opt_link_name_row();
         opt_worker_row();
         opt_pcs_rows(false);
-        // How the clip pages' Worker is updated (workerupd.cpp); it needs the service
-        static const char *const items[] = {"Automatic", "Only with app updates"};
-        static const char *const notes[] = {"Fixes and new looks as they come out, checked after each",
-                                            "Only fixes you pick in between"};
-        ImGui::BeginDisabled(!c.art_service.s[0]);
-        if (opt_row_combo("Clip page updates", notes[c.clip_updates ? 1 : 0], "##clipupdates", items, notes, COUNT(items),
-                          &c.clip_updates, dp(360))) {
-            log_line("options: clip page updates %s", c.clip_updates ? "with app updates" : "automatic");
-            options_apply(0);
-        }
-        ImGui::EndDisabled();
         // Last in the card, so opening it moves nothing above: the Advanced rows. The link has a slot as wide as
         // its longer wording, so it doesn't move when clicked.
         opt_row_begin(0, 0, 0, dp(36));
@@ -7588,11 +7577,6 @@ static void opt_general_privacy(Config &c)
         log_line("options: crash reports %s", c.send_crashes ? "on" : "off");
         options_apply(0);
     }
-    if (opt_row_toggle("Report clip page update failures", "When an update to your clip pages fails its checks and is undone: its version, the version put back, " APP_NAME "'s version, which check failed and its HTTP status. No links or clips",
-                       "##workerreports", &c.worker_reports)) {
-        log_line("options: clip page update reports %s", c.worker_reports ? "on" : "off");
-        options_apply(0);
-    }
     ImGui::EndDisabled();
     opt_card_end();
 }
@@ -8142,33 +8126,6 @@ static void opt_general_feedback(Config &c)
     opt_card_end();
 }
 
-static void opt_general_about(Config &c)
-{
-    opt_section("ABOUT");
-    opt_card_begin();
-    // Rekodr's links are in the top bar
-    opt_row_begin(APP_NAME " " REKODR_VERSION,
-                  UPDATE_RELEASE_BUILD ? "Built " __DATE__ : "Dev build, " __DATE__ ". It doesn't update itself", 0);
-    opt_row_end();
-    // a dev build isn't updated
-    if (UPDATE_RELEASE_BUILD && opt_row_toggle("Update by itself", "Fetches new versions and checks they're signed. You choose when to restart",
-                                          "##autoupdate", &c.auto_update)) {
-        log_line("options: update by itself %s", c.auto_update ? "on" : "off");
-        if (c.auto_update) update_start();
-        else update_stop();
-        options_apply(0);
-    }
-    // FFmpeg's notice: its libraries come with Rekodr (built in CalvBot/rekodr-deps), under the GPL; Source opens the
-    // release with their licences and the source of every library built in
-    f32 src_w = text_w(g_font, "Source") + dp(32);
-    char ffname[64];
-    snprintf(ffname, sizeof ffname, "FFmpeg %s", av_version_info());
-    opt_row_begin(ffname, "Records and saves the video. Its libraries come with " APP_NAME ", under the GPL", src_w);
-    if (kit_button("Source##ffsource", KIT_SECONDARY, ImVec2(src_w, 0)))
-        open_url("https://github.com/CalvBot/rekodr-deps/releases/tag/" FFMPEG_TAG);
-    opt_row_end();
-    opt_card_end(0);
-}
 
 // General: what is about the app itself. Where things are kept is Storage's.
 static void options_general()
@@ -8181,7 +8138,6 @@ static void options_general()
     opt_general_startup();
     opt_general_troubleshooting(c);
     opt_general_feedback(c);
-    opt_general_about(c);
 }
 
 // Storage: where clips, sessions, the buffer and copies are kept and for how long, what saves are named, and the
@@ -8196,6 +8152,119 @@ static void options_storage()
 
 // ---------------------------------------------------------------------------------------------------------------
 
+// About: this version and its updates, the clip pages' Worker and its updates, FFmpeg's notice, and links
+static void update_check_now();                 // update.cpp
+static bool update_status(char *ver, i32 cap);
+static bool update_apply(bool start_new);
+static void update_asked_text(char *out, i32 cap);
+static LONG update_asked();
+static bool update_can_check();
+static void wu_running(char out[32]);            // workerupd.cpp
+static const char FFMPEG_SOURCE_URL[] = "https://github.com/CalvBot/rekodr-deps/releases/tag/" FFMPEG_TAG;
+
+static void options_about()
+{
+    Config &c = g_app.config;
+    opt_section("ABOUT");
+    opt_card_begin();
+    // The version, what the last check found, and Check for updates, which turns into Update now once one is ready.
+    // What's new has its place left of the button whether it shows or not.
+    bool can = update_can_check();
+    char ver[32], status[200];
+    bool ready = update_status(ver, sizeof ver);
+    LONG asked = update_asked();
+    update_asked_text(status, sizeof status);
+    if (!status[0] && ready) snprintf(status, sizeof status, "%s is ready", ver);
+    if (!status[0]) snprintf(status, sizeof status, UPDATE_RELEASE_BUILD ? "Built " __DATE__ : "Dev build, " __DATE__ ". It doesn't update itself");
+    f32 btn_w = text_w(g_font, "Check for updates") + dp(32), news_w = text_w(g_font, "What's new") + dp(28);
+    if (asked == ASKED_FAILED && !ready) opt_warn(status);
+    opt_row_begin(APP_NAME " " REKODR_VERSION, status, can ? news_w + dp(10) + btn_w : 0);
+    if (can) {
+        f32 y = opt_row_frame_y();
+        if (ready) {
+            ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - btn_w - dp(10) - news_w, y));
+            if (kit_button("What's new##aboutnews", KIT_GHOST, ImVec2(news_w, 0))) {
+                char url[160];
+                snprintf(url, sizeof url, "%s/releases/tag/v%s", UI_REPO_URL, ver);
+                open_url(url);
+            }
+        }
+        ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - btn_w, y));
+        if (ready) {
+            if (kit_button("Update now##aboutcheck", KIT_PRIMARY, ImVec2(btn_w, 0))) {
+                dev_click("options", "update now");
+                update_apply(true);
+            }
+        } else if (kit_button(asked == ASKED_CHECKING ? "Checking...##aboutcheck" : "Check for updates##aboutcheck",
+                              KIT_PRIMARY, ImVec2(btn_w, 0), asked != ASKED_CHECKING)) {
+            dev_click("options", "check for updates");
+            update_check_now();
+        }
+    }
+    opt_row_end();
+    // a dev build isn't updated
+    if (UPDATE_RELEASE_BUILD && opt_row_toggle("Update by itself", "Fetches new versions and checks they're signed. You choose when to restart",
+                                          "##autoupdate", &c.auto_update)) {
+        log_line("options: update by itself %s", c.auto_update ? "on" : "off");
+        if (c.auto_update) update_start();
+        else update_stop();
+        options_apply(0);
+    }
+    // The clip pages' Worker on the player's Cloudflare, and how it's updated (workerupd.cpp); that needs the service
+    static char worker[32];
+    static u64 worker_read;
+    if (GetTickCount64() - worker_read > 2000) { // two small files: not every frame
+        wu_running(worker);
+        worker_read = GetTickCount64();
+    }
+    char clip_sub[96];
+    if (r2_ready()) snprintf(clip_sub, sizeof clip_sub, "Version %s on your Cloudflare", worker[0] ? worker : "?");
+    else snprintf(clip_sub, sizeof clip_sub, "Not set up: sign in with Cloudflare in Integrations");
+    static const char *const items[] = {"Automatic", "Only with app updates"};
+    static const char *const notes[] = {"Fixes and new looks as they come out, checked after each",
+                                        "Only fixes you pick in between"};
+    ImGui::BeginDisabled(!c.art_service.s[0]);
+    if (opt_row_combo("Clip pages", clip_sub, "##clipupdates", items, notes, COUNT(items), &c.clip_updates, dp(360))) {
+        log_line("options: clip page updates %s", c.clip_updates ? "with app updates" : "automatic");
+        options_apply(0);
+    }
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!c.game_lookup);
+    if (opt_row_toggle("Report clip page update failures", "When an update to your clip pages fails its checks and is undone: its version, the version put back, " APP_NAME "'s version, which check failed and its HTTP status. No links or clips",
+                       "##workerreports", &c.worker_reports)) {
+        log_line("options: clip page update reports %s", c.worker_reports ? "on" : "off");
+        options_apply(0);
+    }
+    ImGui::EndDisabled();
+    // FFmpeg's notice: its libraries come with Rekodr (built in CalvBot/rekodr-deps), under the GPL; Source opens the
+    // release with their licences and the source of every library built in
+    f32 src_w = text_w(g_font, "Source") + dp(32);
+    char ffname[64];
+    snprintf(ffname, sizeof ffname, "FFmpeg %s", av_version_info());
+    opt_row_begin(ffname, "Records and saves the video. Its libraries come with " APP_NAME ", under the GPL", src_w);
+    if (kit_button("Source##ffsource", KIT_SECONDARY, ImVec2(src_w, 0))) open_url(FFMPEG_SOURCE_URL);
+    opt_row_end();
+    // Links, as chips in one row
+    opt_row_begin(0, 0, 0, ImGui::GetFrameHeight() + dp(24));
+    {
+        struct Link { const char *label; i32 what; };
+        static const Link LINKS[] = {{"What's new##aboutlink", 0}, {"Help and shortcuts##aboutlink", 1},
+                                     {"Source on GitHub##aboutlink", 2}, {"Licences##aboutlink", 3}};
+        f32 x = g_row.x0, y = opt_row_frame_y();
+        for (const Link &l : LINKS) {
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            if (kit_chip(l.label, false)) {
+                if (l.what == 0) g_app.ui.news_open = true, g_app.ui.news_since = false;
+                else if (l.what == 1) g_app.ui.help_open = true;
+                else open_url(l.what == 2 ? UI_REPO_URL : FFMPEG_SOURCE_URL);
+            }
+            x = ImGui::GetItemRectMax().x + dp(8);
+        }
+    }
+    opt_row_end();
+    opt_card_end(0);
+}
+
 // The settings search's results: the pages but Apps, each drawn with only its rows that match (OptSearch).
 static void options_search(const char *const *names, const char *const *icons)
 {
@@ -8203,7 +8272,8 @@ static void options_search(const char *const *names, const char *const *icons)
     s = {};
     s.on = true;
     s.q = g_app.options.find;
-    static const i32 pages[] = {OPT_GENERAL, OPT_RECORDING, OPT_HOTKEYS, OPT_INTEGRATIONS, OPT_AUTOMARKS, OPT_STORAGE};
+    static const i32 pages[] = {OPT_GENERAL, OPT_RECORDING, OPT_HOTKEYS, OPT_INTEGRATIONS, OPT_AUTOMARKS, OPT_STORAGE,
+                                OPT_ABOUT};
     for (i32 t : pages) {
         s.page = names[t];
         s.icon = icons[t];
@@ -8218,6 +8288,7 @@ static void options_search(const char *const *names, const char *const *icons)
         case OPT_AUTOMARKS: options_automarks(); break;
         case OPT_GENERAL: options_general(); break;
         case OPT_STORAGE: options_storage(); break;
+        case OPT_ABOUT: options_about(); break;
         default: break;
         }
         opt_show();
@@ -8255,9 +8326,9 @@ static void screen_options()
     // sorted (none at 0). The page is right of it, in the screen's usual padding (the Options screen has none of its
     // own, as the Library).
     static const char *names[OPT_TAB_COUNT] = {"General", "Apps", "Recording", "Hotkeys", "Integrations",
-                                               "Auto markers", "Storage"};
+                                               "Auto markers", "Storage", "About"};
     static const char *icons[OPT_TAB_COUNT] = {ICON_SLIDERS, ICON_APPS, ICON_VIDEO, ICON_KEYBOARD, ICON_LINK, ICON_PIN,
-                                               ICON_FOLDER};
+                                               ICON_FOLDER, ICON_INFO};
     if (o.tab < 0 || o.tab >= OPT_TAB_COUNT) o.tab = OPT_GENERAL;
     i32 new_apps = 0;
     for (i32 i = 0; i < g_app.config.app_count; i++) // as the New chip counts: not ones a folder rule sorts
@@ -8329,6 +8400,7 @@ static void screen_options()
     case OPT_AUTOMARKS: options_automarks(); break;
     case OPT_GENERAL: options_general(); break;
     case OPT_STORAGE: options_storage(); break;
+    case OPT_ABOUT: options_about(); break;
     default: break;
     }
     scrolls = ImGui::GetScrollMaxY() > 0;
