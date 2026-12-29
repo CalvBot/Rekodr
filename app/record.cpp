@@ -992,7 +992,7 @@ static void rr_hotkey_run(const char *action, i64 at_us)
 {
     if (!action) return;
     size_t n = strcspn(action, " ");
-    static const char *const OPENS[] = {"open", "timeline", "quick", "options", "edit", "edit-last"};
+    static const char *const OPENS[] = {"open", "timeline", "quick", "options", "edit", "edit-last", "last-session", "last-screen"};
     for (const char *opens : OPENS) {
         if (strlen(opens) != n || strncmp(action, opens, n)) continue;
         DWORD pid = (DWORD)g_rr.main_pid; // 0 when main has gone

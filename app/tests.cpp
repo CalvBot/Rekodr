@@ -10325,18 +10325,28 @@ TEST(test_state_text)
 {
     char text[sizeof g_state.last], copy[sizeof g_state.last];
     StateWindow w = {-1910, 20, 1280, 800, true, "\\\\.\\DISPLAY2"}, got;
-    state_text(w, text, sizeof text);
-    T(strstr(text, "window = -1910 20 1280 800 1 \\\\.\\DISPLAY2\n") && !strstr(text, "stepdown") &&
+    i32 screen;
+    state_text(w, SCREEN_TIMELINE, text, sizeof text);
+    T(strstr(text, "window = -1910 20 1280 800 1 \\\\.\\DISPLAY2\nscreen = timeline\n") && !strstr(text, "stepdown") &&
       !strstr(text, "pace"));
     str_set(copy, text);
-    state_parse(copy, &got);
+    state_parse(copy, &got, &screen);
     T(got.x == -1910 && got.y == 20 && got.w == 1280 && got.h == 800 && got.max &&
-      !strcmp(got.monitor, "\\\\.\\DISPLAY2"));
-    str_set(copy, "window = 1 2 3 4 0\n"); // no monitor
-    state_parse(copy, &got);
-    T(got.w == 0);
-    state_text({}, text, sizeof text);
-    T(!strstr(text, "window"));
+      !strcmp(got.monitor, "\\\\.\\DISPLAY2") && screen == SCREEN_TIMELINE);
+    str_set(copy, "window = 1 2 3 4 0\nscreen = nowhere\n"); // no monitor, a screen there isn't
+    state_parse(copy, &got, &screen);
+    T(got.w == 0 && screen == -1);
+    state_text({}, -1, text, sizeof text);
+    T(!strstr(text, "window") && !strstr(text, "screen"));
+    // Where it was left: the editor only with a clip open, the Library when nothing is known
+    i32 was = g_state.screen;
+    g_state.screen = SCREEN_OPTIONS;
+    T(state_last_screen(false) == SCREEN_OPTIONS);
+    g_state.screen = SCREEN_EDITOR;
+    T(state_last_screen(true) == SCREEN_EDITOR && state_last_screen(false) == SCREEN_LIBRARY);
+    g_state.screen = -1;
+    T(state_last_screen(true) == SCREEN_LIBRARY);
+    g_state.screen = was;
 
     RECT left = {-1920, 0, 0, 1040}, r;
     T(state_place_pick(w, true, left, &r) && r.left == -1910 && r.top == 20 && r.right == -630 && r.bottom == 820);
@@ -15101,7 +15111,7 @@ TEST(test_hotkey_commands)
 {
     // What a hotkey can be set to do is a command main knows
     for (const char *line : {"save 30s", "mark", "mark ask", "mark red a note", "toggle", "resume", "pause", "open",
-                             "timeline", "options", "edit-last"}) {
+                             "timeline", "options", "edit-last", "last-session", "folder", "last-screen"}) {
         char cmd[64];
         str_set(cmd, line);
         char *arg = strchr(cmd, ' ');
@@ -15130,6 +15140,58 @@ TEST(test_hotkey_commands)
     T(lib_newest_clip() && !strcmp(lib_newest_clip()->name, "older"));
     memcpy(lib.items, before, sizeof before);
     lib.item_count = count_before;
+
+    // last-session: the session that ended last, or is on now
+    static Sessions ss_before; // big: not on the stack
+    ss_before = g_app.sessions;
+    memset(&g_app.sessions, 0, sizeof g_app.sessions);
+    T(!session_newest());
+    g_app.sessions.items[3] = {7, SES_SAVED};
+    g_app.sessions.items[3].end_us = 500;
+    g_app.sessions.items[9] = {8, SES_OPEN};
+    g_app.sessions.items[9].end_us = 900;
+    g_app.sessions.items[12] = {9, SES_FREE};
+    g_app.sessions.items[12].end_us = 2000;
+    T(session_newest() && session_newest()->id == 8);
+    g_app.sessions = ss_before;
+}
+
+TEST(test_hotkey_choices)
+{
+    // Each action and choice Options lists writes a command main knows, and that command picks the same again
+    for (i32 a = 1; a < COUNT(ACTION_CHOICES); a++)
+        for (i32 k = 0; k < ACTION_CHOICES[a].count; k++) {
+            const char *command = ACTION_CHOICES[a].list[k].command;
+            i32 choice = -1;
+            T(action_index(command, &choice) == a && choice == k);
+            char cmd[64];
+            str_set(cmd, command);
+            char *arg = strchr(cmd, ' ');
+            if (arg) *arg++ = 0;
+            else arg = cmd + strlen(cmd);
+            T(command_find(cmd, arg) != 0);
+        }
+    T(COUNT(ACTION_LABELS) == COUNT(ACTION_CHOICES) && COUNT(OPEN_CHOICES) == 7);
+    T(!strcmp(MARK_CHOICES[0].command, "mark") && !strcmp(RECORDING_CHOICES[0].command, "toggle") &&
+      !strcmp(OPEN_CHOICES[0].command, "open")); // the defaults: a plain marker, on / off, the Library
+    i32 choice = -1;
+    T(action_index("save 2m", &choice) == ACT_SAVE && choice == 0 && action_index("save") == ACT_SAVE);
+    // A Custom marker keeps its colour and note in its command, and reads back as Custom with them
+    Str64 a = {};
+    mark_custom_set(&a, 5, "Clutch");
+    T(!strcmp(a.s, "mark blue Clutch") && action_index(a.s, &choice) == ACT_MARK && choice == MARK_CUSTOM);
+    u8 colour = 0;
+    char note[256];
+    mark_custom_read(a.s, &colour, note);
+    T(colour == 5 && !strcmp(note, "Clutch"));
+    mark_custom_read(MARK_CHOICES[MARK_CUSTOM].command, &colour, note);
+    T(colour == 1 && !note[0]);
+    mark_custom_set(&a, 2, "");
+    T(!strcmp(a.s, "mark orange") && action_index(a.s, &choice) == ACT_MARK && choice == MARK_CUSTOM);
+    T(action_index("mark", &choice) == ACT_MARK && choice == MARK_DEFAULT);
+    T(action_index("mark ask", &choice) == ACT_MARK && choice == MARK_ADVANCED);
+    // What isn't listed shows as its own text
+    T(action_index("quick") < 0 && action_index("open x") < 0 && action_index("") < 0);
 }
 
 TEST(test_hotkeys)

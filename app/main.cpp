@@ -490,6 +490,15 @@ static const Command COMMANDS[] = {
          ui_show(SCREEN_LIBRARY);
          if (newest) editor_open(*newest);
      }},
+    // the timeline on the newest session, as its Review shows it; the Timeline while there's none
+    {"last-session", false,
+     [](const char *, char *) {
+         const Session *s = session_newest();
+         ui_show(SCREEN_TIMELINE);
+         if (s) timeline_review(s->start_us, s->end_us, s->name, s->buffer);
+     }},
+    // the window on the screen it showed last (state.cpp)
+    {"last-screen", false, [](const char *, char *) { ui_show(state_last_screen(g_app.editor.open)); }},
     // link [host] <path>: shares a file as a link, on the host if one is named (bucket or an uploader's name), else
     // where Share's rule sends it; the log gets the address
     {"link", true,
@@ -578,9 +587,10 @@ static const Command COMMANDS[] = {
     {"toggle", false, command_pause},
     // mark [<colour>] [<note>] | mark ask: a marker at this moment, made by the recorder
     {"mark", false, [](const char *, char *arg) { recorder_mark(arg); }},
-    // this year's clips folder, else the save folder, in Explorer
+    // the newest clip picked in its folder in Explorer; with none, this year's clips folder, else the save folder
     {"folder", false,
      [](const char *, char *) {
+         if (const LibItem *newest = lib_newest_clip()) return show_in_folder(lib_item_path(*newest).s);
          SYSTEMTIME t;
          GetLocalTime(&t);
          Path dir = save_clips_dir(g_app.config.save_dir, t.wYear);

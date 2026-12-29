@@ -63,6 +63,16 @@ static Session *session_find(u32 id)
     return 0;
 }
 
+// The session that ended last, or is on now; 0 for none
+static const Session *session_newest()
+{
+    const Sessions &ss = g_app.sessions;
+    const Session *newest = 0;
+    for (const Session &s : ss.items)
+        if (s.state != SES_FREE && (!newest || s.end_us > newest->end_us)) newest = &s;
+    return newest;
+}
+
 // A zeroed slot. When the table is full, the oldest saved or dismissed one makes room: those are only kept so
 // they aren't found again in activity.tsv.
 static Session *session_slot()
