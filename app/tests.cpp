@@ -5653,69 +5653,7 @@ TEST(test_timeline_play_end)
     tl.sel_in = was_in, tl.sel_out = was_out, tl.play_range = was_range;
 }
 
-// The Timeline hotkey before the Timeline has been opened: there is no index yet. Its 30 s are picked all the same,
-// Enter saves nothing, and the selection goes on its frames when the index lands.
-TEST(test_timeline_quick_no_index)
-{
-    Timeline &tl = g_app.timeline;
-    Ui &ui = g_app.ui;
-    BufferIdx *was_idx = tl.idx;
-    bool was_loaded = tl.loaded, was_shown = ui.shown, was_quick = tl.quick, was_follow = tl.follow;
-    auto was_screen = ui.screen;
-    i64 was_in = tl.sel_in, was_out = tl.sel_out, was_head = tl.playhead_us;
-    i64 was_end = tl.view_end_us, was_span = tl.view_span_us;
-
-    // The Timeline not opened yet, nothing selected: the hotkey picks the last 30 s
-    ui.shown = true; // the window itself stays out of it
-    tl.idx = 0, tl.loaded = false;
-    tl.sel_in = tl.sel_out = 0;
-    i64 before = now_us();
-    timeline_quick();
-    i64 after = now_us();
-    T(ui.screen == SCREEN_TIMELINE && tl.quick);
-    T(tl.sel_out >= before - TL_SEC && tl.sel_out <= after - TL_SEC && tl.sel_out - tl.sel_in == 30 * TL_SEC);
-    T(tl.playhead_us == tl.sel_in && tl.sel_unframed);
-
-    // Enter before the index is in saves nothing, with no index and with an empty one
-    static BufferIdx b;
-    tzero(b);
-    u32 job = tl.job;
-    T(!tl_save(SAVE_CLIP, false));
-    tl.idx = &b;
-    T(!tl_save(SAVE_CLIP, false) && tl.job == job);
-
-    // The index lands: In, Out and the playhead go on their frames, once
-    VideoRun run = {};
-    VideoSeg seg = {};
-    run.fps = 60;
-    run.anchor_us = tl.sel_in - 100 * TL_SEC - 5000; // 5 ms off the frames
-    seg.start_us = run.anchor_us, seg.end_us = tl.sel_out + TL_SEC;
-    b.runs = &run, b.run_count = 1;
-    b.segs = &seg, b.seg_count = 1;
-    b.oldest_us = seg.start_us, b.newest_us = seg.end_us;
-    i64 in = tl.sel_in, out = tl.sel_out;
-    tl_index_landed(GetTickCount64());
-    T(tl.sel_in != in && llabs(tl.sel_in - in) <= 8334 && llabs(tl.sel_out - out) <= 8334);
-    T(tl_on_frame(tl.sel_in) == tl.sel_in && tl_on_frame(tl.sel_out) == tl.sel_out);
-    T(tl.playhead_us == tl.sel_in && !tl.sel_unframed);
-    tl.sel_in += 3000;
-    i64 moved = tl.sel_in;
-    tl_quick_frames();
-    T(tl.sel_in == moved);
-
-    // With an index read, the pick is on its frames at once
-    tl.sel_in = tl.sel_out = 0;
-    tl_quick_pick(now_us());
-    T(tl_on_frame(tl.sel_out) == tl.sel_out && !tl.sel_unframed);
-
-    tl.idx = was_idx, tl.loaded = was_loaded;
-    tl.sel_in = was_in, tl.sel_out = was_out, tl.playhead_us = was_head;
-    tl.view_end_us = was_end, tl.view_span_us = was_span;
-    tl.quick = was_quick, tl.follow = was_follow;
-    ui.shown = was_shown, ui.screen = was_screen;
-}
-
-// What the two tests below put back: the Timeline as it was, with no index thread started by what they ask for
+// What the tests below put back: the Timeline as it was, with no index thread started by what they ask for
 struct TlIndexTest {
     Timeline keep;
     bool shown;
@@ -5751,6 +5689,69 @@ static void tl_index_test_set(BufferIdx *b, VideoRun *run, VideoSeg *seg, i64 fr
     b->oldest_us = from, b->newest_us = to;
 }
 
+// The Timeline hotkey before the Timeline has been opened: there is no index yet. Its 30 s are picked all the same,
+// Enter saves nothing, and the selection goes on its frames when the index lands.
+TEST(test_timeline_quick_no_index)
+{
+    Timeline &tl = g_app.timeline;
+    Ui &ui = g_app.ui;
+    static TlIndexTest t;
+    tl_index_test_begin(&t);
+    LONG was_forget = InterlockedExchange(&g_buf_cache.forget, 1); // no kept index to open on
+
+    // The Timeline not opened yet, nothing selected: the hotkey picks the last 30 s
+    tl.idx = 0, tl.loaded = false;
+    i64 before = now_us();
+    timeline_quick();
+    i64 after = now_us();
+    BufferIdx *opened = tl.idx;
+    AcquireSRWLockExclusive(&g_tl.lock);
+    BufferIdx *spare = g_tl.spare;
+    g_tl.spare = 0;
+    ReleaseSRWLockExclusive(&g_tl.lock);
+    T(ui.screen == SCREEN_TIMELINE && tl.quick);
+    T(tl.sel_out >= before - TL_SEC && tl.sel_out <= after - TL_SEC && tl.sel_out - tl.sel_in == 30 * TL_SEC);
+    T(tl.playhead_us == tl.sel_in && tl.sel_unframed);
+
+    // Enter before the index is in saves nothing, with no index and with an empty one
+    static BufferIdx b;
+    tzero(b);
+    u32 job = tl.job;
+    T(!tl_save(SAVE_CLIP, false) && opened && !tl.loaded);
+    tl.idx = &b;
+    T(!tl_save(SAVE_CLIP, false) && tl.job == job);
+
+    // The index lands: In, Out and the playhead go on their frames, once
+    VideoRun run = {};
+    VideoSeg seg = {};
+    run.fps = 60;
+    run.anchor_us = tl.sel_in - 100 * TL_SEC - 5000; // 5 ms off the frames
+    seg.start_us = run.anchor_us, seg.end_us = tl.sel_out + TL_SEC;
+    b.runs = &run, b.run_count = 1;
+    b.segs = &seg, b.seg_count = 1;
+    b.oldest_us = seg.start_us, b.newest_us = seg.end_us;
+    i64 in = tl.sel_in, out = tl.sel_out;
+    tl_index_landed(GetTickCount64());
+    T(tl.sel_in != in && llabs(tl.sel_in - in) <= 8334 && llabs(tl.sel_out - out) <= 8334);
+    T(tl_on_frame(tl.sel_in) == tl.sel_in && tl_on_frame(tl.sel_out) == tl.sel_out);
+    T(tl.playhead_us == tl.sel_in && !tl.sel_unframed);
+    tl.sel_in += 3000;
+    i64 moved = tl.sel_in;
+    tl_quick_frames();
+    T(tl.sel_in == moved);
+
+    // With an index read, the pick is on its frames at once
+    tl.sel_in = tl.sel_out = 0;
+    tl_quick_pick(now_us());
+    T(tl_on_frame(tl.sel_out) == tl.sel_out && !tl.sel_unframed);
+
+    BufferIdx *blocks[] = {opened, spare};
+    for (BufferIdx *x : blocks)
+        if (x) VirtualFree(x, 0, MEM_RELEASE); // nothing read into them
+    InterlockedExchange(&g_buf_cache.forget, was_forget);
+    tl_index_test_end(t);
+}
+
 // The Timeline opens on the index the keeper holds: the buffer's footage is there on its first frame, before a read
 // of its own lands
 TEST(test_timeline_opens_on_kept_index)
@@ -5774,6 +5775,23 @@ TEST(test_timeline_opens_on_kept_index)
     ReleaseSRWLockExclusive(&g_tl.lock);
     BufferIdx *blocks[] = {tl.idx, spare};
     for (BufferIdx *x : blocks)
+        if (x) buffer_idx_free(x), VirtualFree(x, 0, MEM_RELEASE);
+
+    // Opened by the hotkey: the kept index is drawn, but footage picked up to now waits for a read begun after the press
+    AcquireSRWLockExclusive(&g_buf_cache.lock);
+    g_buf_cache.at -= 1000;
+    ReleaseSRWLockExclusive(&g_buf_cache.lock);
+    tl.idx = 0, tl.loaded = false, tl.behind_ms = 0;
+    tl_index_behind();
+    T(tl.idx && tl.idx->seg_count == 310 && tl.loaded && !tl_index_current());
+    tl_index_landed(GetTickCount64());
+    T(tl_index_current());
+    AcquireSRWLockExclusive(&g_tl.lock);
+    spare = g_tl.spare;
+    g_tl.spare = 0;
+    ReleaseSRWLockExclusive(&g_tl.lock);
+    BufferIdx *again[] = {tl.idx, spare};
+    for (BufferIdx *x : again)
         if (x) buffer_idx_free(x), VirtualFree(x, 0, MEM_RELEASE);
     buffer_idx_free(kept);
     free(kept);

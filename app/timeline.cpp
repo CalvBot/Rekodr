@@ -453,12 +453,11 @@ static bool tl_index_current()
     return tl.idx && tl.loaded && !tl.behind_ms;
 }
 
-// Footage was picked that the index may not have: an index kept while the Timeline is hidden isn't read again. Asks for
-// a read now.
+// Footage was picked that the index may not have: an index kept while the Timeline is hidden isn't read again, and the
+// keeper's, which a closed Timeline opens on, is up to BUF_KEEP_MS old. Asks for a read now.
 static void tl_index_behind()
 {
     Timeline &tl = g_app.timeline;
-    if (!tl.idx) return;
     tl.behind_ms = GetTickCount64();
     tl_ask_index();
 }
