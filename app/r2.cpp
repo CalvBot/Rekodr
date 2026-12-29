@@ -213,14 +213,13 @@ struct R2Conf {
 
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,
                         R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_CLEANUP, R2_T_REPAGE,
-                        R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_ADDRESS,
+                        R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI,
                         R2_T_R2CHECK, R2_T_WARM, R2_T_DISCORD, R2_T_KEYS, R2_T_UNSTOP };
 
 struct R2Task {
     R2TaskKind kind;
     i32        slot;    // the job's slot (probe, upload, uploader)
-    char       key[R2_KEY_MAX]; // delete: the share; upload: the name to reuse ("" = a new one); address: the
-                                // account's new workers.dev subdomain
+    char       key[R2_KEY_MAX]; // delete: the share; upload: the name to reuse ("" = a new one)
     char       replace[R2_KEY_MAX]; // upload, uploader: the history entry this share takes the place of
     char       hosts[256]; // uploader: the uploader Share chose, by name
     Path       file;    // probe: the file; upload: the copy to send (deleted after); remove: where clips are saved

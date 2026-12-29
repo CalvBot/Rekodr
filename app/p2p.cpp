@@ -966,8 +966,6 @@ enum P2pNat {
     P2P_NAT_STRICT,  // they saw different ones: most receivers can't connect
 };
 
-enum { P2P_STUN_MAGIC = 0x2112A442 };
-
 // A binding request with transaction id `id`
 static void p2p_stun_request(u8 out[20], const u8 id[12])
 {
