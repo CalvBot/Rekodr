@@ -247,8 +247,11 @@ static bool setup_complete(const wchar_t *setup, const Path &dir)
            }) && all;
 }
 
+// When set on this thread, asked before each file: true stops the unpack, which then fails (update.cpp's game check)
+static thread_local bool (*t_setup_stop)();
+
 // Unpacks the payload of `setup` into the folder `dest`, which exists. False with `err` set when the setup has no
-// payload or it can't be read or written.
+// payload or it can't be read or written, or t_setup_stop stopped it.
 static bool setup_extract(const wchar_t *setup, const wchar_t *dest, char *err, i32 cap)
 {
     HANDLE f = CreateFileW(setup, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
@@ -269,6 +272,11 @@ static bool setup_extract(const wchar_t *setup, const wchar_t *dest, char *err, 
     if (ok && !SetFilePointerEx(f, at, 0, FILE_BEGIN)) ok = false;
     u8 *stored = 0, *raw = 0;
     for (i64 left = bytes; ok && left > 0;) {
+        if (t_setup_stop && t_setup_stop()) {
+            snprintf(err, cap, "stopped after %lld files", (long long)files);
+            ok = false;
+            break;
+        }
         char name8[MAX_PATH];
         i64 size = 0, packed = 0;
         Path name = {};
@@ -408,7 +416,7 @@ static const DWORD SETUP_LOCK_WAIT_MS = 120000; // another copy's unpack waited 
 static bool setup_unpack_locked(const wchar_t *setup, const wchar_t *dir, const Path &to, const Path &part, bool fill,
                                 char *err, i32 cap)
 {
-    if (fill && setup_complete(setup, to)) return true;
+    if (fill && path_exists(to.s) && setup_complete(setup, to)) return true;
     install_delete_now(part.s);
     i64 need = 0;
     setup_each(setup, [&](const Path &, i64 size) { need += size; }); // a damaged one: setup_extract says so

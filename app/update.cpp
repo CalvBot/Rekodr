@@ -146,10 +146,22 @@ struct UpdateGot {
     const char        *why;
 };
 
+// A check the player didn't ask for downloads and unpacks only while no game is played: a game that starts or comes to
+// the front meanwhile stops it (update_game_stop), and the check waits for the game to end (`held`).
+static bool g_update_unasked;   // the check running now is the thread's, not Check for updates' or Update now's
+static bool g_update_game_stop; // and a game stopped its download or unpack
+static bool update_game_on() { return g_app.audio.game.s[0] != 0; }
+static bool update_game_stop()
+{
+    if (g_update_unasked && update_game_on()) g_update_game_stop = true;
+    return g_update_game_stop;
+}
+
 static bool update_take(HttpRequest &q, const void *data, DWORD n)
 {
     UpdateGot &g = *(UpdateGot *)q.ctx;
     if (q.status != 200) return true;
+    if (g.file && update_game_stop()) return false; // the download stops; its .part goes
     if (g.total + n > (g.file ? g.max : g.max - 1)) return g.why = "sent too much", false;
     if (g.file) {
         if (fwrite(data, 1, n, g.file) != n) return g.why = "the disk is full", false;
@@ -186,7 +198,7 @@ static i64 update_get(const char *url, const wchar_t *headers, i64 max, char *bo
     q.stop = &g_update.stop;
     u32 status = http_request(q);
     if (g.why) return update_fail("%ls %s", host, g.why), -1;
-    if (g_update.stop) return -1;
+    if (g_update.stop || g_update_game_stop) return -1;
     if (!status) return g_update.refused = true, update_fail("couldn't reach %ls (error %d)", host, (int)q.error), -1;
     if (status != 200) return g_update.refused = true, update_fail("%ls answered %u", host, (unsigned)status), -1;
     if (body) body[g.total] = 0;
@@ -350,6 +362,16 @@ static bool update_file_sha256(const Path &file, char hex[65])
     return ok;
 }
 
+// A check the player didn't ask for leaves `version`'s download or unpack while a game is played: the next one goes
+// once the game ends (update_next_wait, update_thread). What it downloaded and checked stays.
+static bool update_hold(const char *version)
+{
+    log_line("update: %s is out; its download waits until no game is played", version);
+    g_update.held = true;
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    return false;
+}
+
 // Makes a download an earlier run verified ready again, without asking the feed: the newest record in the cache's
 // Updates (only `want`'s with it) of a version newer than this one that didn't crash here, whose signature still checks
 // out against the release key and whose download still has the size and SHA-256 it signs, unpacked beside this exe as
@@ -394,7 +416,11 @@ static bool update_restore(const char *want = 0)
     Path here = update_beside(L"");
     here.s[wcslen(here.s) - 1] = 0; // no trailing backslash
     char why[512];
-    if (!setup_unpack(exe.s, here.s, m.version, why, sizeof why)) return update_fail("%s", why);
+    // Only what its version folder lacks: one unpacked before stays as it is
+    t_setup_stop = update_game_stop;
+    bool unpacked = setup_unpack(exe.s, here.s, m.version, why, sizeof why, true);
+    t_setup_stop = 0;
+    if (!unpacked) return g_update_game_stop ? update_hold(m.version) : update_fail("%s", why);
     g_update.exe = exe;
     str_set(g_update.version, m.version);
     InterlockedExchange(&g_update.state, UPDATE_READY);
@@ -404,7 +430,7 @@ static bool update_restore(const char *want = 0)
 }
 
 // One check, and the download when there's a newer version. True when an update is ready. A check the player didn't
-// ask for leaves the download while a game is played (`held`).
+// ask for leaves the download and its unpack while a game is played, or stops them when one starts (`held`).
 // Whether the check asks Rekodr's service rather than GitHub: the service is on, and this isn't a test copy or a
 // check pointed at a stand-in (`test`)
 static bool update_from_service(bool test) { return !test && !is_test_copy() && g_gamedb.service[0]; }
@@ -441,6 +467,8 @@ static bool update_check_once(bool asked)
     if (!url[0]) return false;
     g_update.error[0] = 0;
     g_update.newest = g_update.held = g_update.refused = false;
+    g_update_unasked = !asked;
+    g_update_game_stop = false;
     InterlockedExchange(&g_update.state, UPDATE_CHECKING);
     static char json[1 << 16];
     u8 key[64];
@@ -467,12 +495,8 @@ static bool update_check_once(bool asked)
         return false;
     }
     if (update_restore(m.version)) return true; // downloaded and verified before
-    if (!asked && g_app.audio.game.s[0]) {
-        log_line("update: %s is out; its download waits until no game is played", m.version);
-        g_update.held = true;
-        InterlockedExchange(&g_update.state, UPDATE_IDLE);
-        return false;
-    }
+    if (g_update.held) return false;                // its unpack was stopped by a game
+    if (!asked && update_game_on()) return update_hold(m.version);
     SHCreateDirectoryExW(0, dir.s, 0);
     swprintf(exe.s, MAX_PATH, L"%s\\rekodr-%hs.exe", dir.s, m.version);
     swprintf(part.s, MAX_PATH, L"%s.part", exe.s);
@@ -500,14 +524,18 @@ static bool update_check_once(bool asked)
     if (ok && !MoveFileExW(part.s, exe.s, MOVEFILE_REPLACE_EXISTING)) ok = update_fail("couldn't rename %ls", part.s);
     if (!ok) {
         DeleteFileW(part.s);
-        return false;
+        return g_update_game_stop ? update_hold(m.version) : false;
     }
     update_record_write(exe, m);
     // Its FFmpeg and streamdeck\ go in their version folder beside this exe now; the exe swaps in on apply.
     Path here = update_beside(L"");
     here.s[wcslen(here.s) - 1] = 0; // no trailing backslash
     char why[512];
-    if (!setup_unpack(exe.s, here.s, m.version, why, sizeof why)) return update_fail("%s", why);
+    t_setup_stop = update_game_stop;
+    bool unpacked = setup_unpack(exe.s, here.s, m.version, why, sizeof why);
+    t_setup_stop = 0;
+    // A game stopped the unpack: the checked download and its record stay, and the next check unpacks it
+    if (!unpacked) return g_update_game_stop ? update_hold(m.version) : update_fail("%s", why);
     g_update.exe = exe;
     str_set(g_update.version, m.version);
     InterlockedExchange(&g_update.state, UPDATE_READY);
@@ -534,6 +562,8 @@ static DWORD WINAPI update_thread(void *)
 {
     // A download an earlier run verified is ready at once, with no wait and no download
     if (!InterlockedCompareExchange(&g_update_running, 1, 0)) {
+        g_update_unasked = true; // a game in front stops an unpack it needs, as the checks below
+        g_update_game_stop = false;
         bool ready = update_restore();
         InterlockedExchange(&g_update_running, 0);
         if (ready) return 0;
@@ -543,7 +573,10 @@ static DWORD WINAPI update_thread(void *)
         WaitForSingleObject(g_update.wake, wait);
         if (g_update.stop) break;
         if (g_update.state == UPDATE_READY) break; // Check for updates found one
-        if (g_update.held && g_app.audio.game.s[0]) continue; // the held download goes once the game ends
+        if (g_update.held && update_game_on()) { // the held download goes once the game ends
+            wait = UPDATE_GAME_MS;
+            continue;
+        }
         if (InterlockedCompareExchange(&g_update_running, 1, 0)) continue; // Check for updates is checking
         bool ready = update_check_once(false);
         InterlockedExchange(&g_update_running, 0);

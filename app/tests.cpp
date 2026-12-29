@@ -29789,6 +29789,7 @@ struct TestWeb {
     const char     *release;                // the answer to /release, a stand-in update feed
     const char     *setup; i32 setup_len;   // and to /setup
     volatile LONG   setups;                 // how often /setup was fetched
+    void          (*during_setup)();        // called as /setup is answered
     const char     *refuse;                 // when set, the status line /release answers with ("429 Too Many Requests")
 };
 
@@ -29827,7 +29828,10 @@ static DWORD WINAPI test_web_run(void *arg)
             out = w.art, out_len = (i32)strlen(out);
         } else if (strstr(req, " /big ")) memset(big, 'x', sizeof big), out = big, out_len = (i32)sizeof big;
         else if (w.release && strstr(req, " /release ")) out = w.release, out_len = (i32)strlen(out);
-        else if (w.setup && strstr(req, " /setup ")) out = w.setup, out_len = w.setup_len, InterlockedIncrement(&w.setups);
+        else if (w.setup && strstr(req, " /setup ")) {
+            if (w.during_setup) w.during_setup();
+            out = w.setup, out_len = w.setup_len, InterlockedIncrement(&w.setups);
+        }
         bool found = out_len || strstr(req, " /echo ");
         const char *line = found ? "200 OK" : "404 Not Found";
         if (w.refuse && strstr(req, " /release ")) line = w.refuse, found = false;
@@ -29999,9 +30003,45 @@ TEST(test_update_check_now)
     DeleteFileW(ro.s);
     w.setups = 0;
 
-    // While a game is played the daily check finds it and leaves the download; after the game it downloads
+    // A game that starts during the daily check's download stops it: no .part is left, nothing failed, and the next
+    // check goes once the game ends. Check for updates downloads through a game.
     feed("99.1.0");
     Str64 keep_game = g_app.audio.game;
+    Path updates = cache_path(CACHE_UPDATES), game_exe = {}, game_part = {};
+    swprintf(game_exe.s, MAX_PATH, L"%s\\rekodr-99.1.0.exe", updates.s);
+    swprintf(game_part.s, MAX_PATH, L"%s.part", game_exe.s);
+    w.during_setup = [] { str_set(g_app.audio.game.s, "game.exe"); };
+    T(!update_check_once(false) && g_update.held && g_update.state == UPDATE_IDLE && w.setups == 1 && !g_update.error[0]);
+    T(update_next_wait() == UPDATE_GAME_MS && !g_update.refused);
+    T(GetFileAttributesW(game_part.s) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(game_exe.s) == INVALID_FILE_ATTRIBUTES);
+    g_app.audio.game = {};
+    T(update_check_once(true) && g_update.state == UPDATE_READY && w.setups == 2 && update_game_on());
+    w.during_setup = 0;
+    // A game in front stops the daily check's unpack; the checked download stays, and after the game it is unpacked
+    // without another download
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    T(clear_unpacked());
+    T(!update_check_once(false) && g_update.held && g_update.state == UPDATE_IDLE && w.setups == 2 && !g_update.error[0]);
+    T(GetFileAttributesW(game_exe.s) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(unpacked.s) == INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesW(unpacking.s) == INVALID_FILE_ATTRIBUTES);
+    g_app.audio.game = {};
+    T(update_check_once(false) && g_update.state == UPDATE_READY && w.setups == 2);
+    T(GetFileAttributesW(path_join(unpacked, L"streamdeck\\dev.calvbot.rekodr.sdPlugin\\manifest.json").s) != INVALID_FILE_ATTRIBUTES);
+    // Unpacked already, a later check or start doesn't unpack it again, even with a game in front
+    str_set(g_app.audio.game.s, "game.exe");
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    T(update_check_once(false) && g_update.state == UPDATE_READY && w.setups == 2);
+    g_app.audio.game = {};
+    // as before: no download yet
+    DeleteFileW(game_exe.s);
+    DeleteFileW(update_record_path(game_exe).s);
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    g_update.exe = {};
+    g_update.version[0] = 0;
+    T(clear_unpacked());
+    w.setups = 0;
+
+    // While a game is played the daily check finds it and leaves the download; after the game it downloads
     str_set(g_app.audio.game.s, "game.exe");
     T(!update_check_once(false) && g_update.held && g_update.state == UPDATE_IDLE && w.setups == 0);
     T(update_next_wait() == UPDATE_GAME_MS);
