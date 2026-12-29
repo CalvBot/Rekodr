@@ -18798,6 +18798,17 @@ TEST(test_r2_worker_subdomain)
         T(g_wsub_calls == 0 && g_r2.status.state == R2_SETUP_FAILED &&
           !strcmp(g_r2.status.text, k < 2 ? R2_TOO_OLD : R2_NO_SERVICE));
     }
+    // With the service off nothing is asked, and setup says the clip pages need it
+    {
+        char service[sizeof g_gamedb.service];
+        str_set(service, g_gamedb.service);
+        g_gamedb.service[0] = 0;
+        wu_fetch_fake = 0;
+        g_wsub_calls = 0;
+        T(!r2_worker_setup(&c, "token") && g_wsub_calls == 0 && !strcmp(g_r2.status.text, R2_NEEDS_SERVICE));
+        wu_fetch_fake = wsub_feed;
+        str_set(g_gamedb.service, service);
+    }
     // A release that isn't signed with a key the app has is no Worker either
     test_worker_release(pair, "1.3.2", "1", g_wsub_feed, sizeof g_wsub_feed);
     g_wsub_feed[strlen(g_wsub_feed) - 4] ^= 1;

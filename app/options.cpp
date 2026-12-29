@@ -4848,6 +4848,8 @@ static void r2_beta_note(ImDrawList *dl, ImVec2 p, f32 w)
     dl->AddText(g_font_small, sh, ImVec2(p.x + w - tw, p.y), col32(COL_DIM), R2_BETA_LINE, 0, tw);
 }
 
+static void options_show_service(); // below
+
 // The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, straight to Cloudflare's page in
 // the browser, with the budget alert; `logo` puts Cloudflare's mark before them), Cancel while the browser is out
 // (a tab closed before the sign-in ends never comes back), or signs out. `where` names the screen in the log. In
@@ -4881,6 +4883,11 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
         if (kit_button("Update##r2main", KIT_PRIMARY, ImVec2(w, 0))) {
             dev_click(where, "r2 update for the clip pages");
             update_apply(true);
+        }
+    } else if (st.state == R2_SETUP_FAILED && !strcmp(st.text, R2_NEEDS_SERVICE)) {
+        if (kit_button("Turn it on##r2main", KIT_PRIMARY, ImVec2(w, 0))) {
+            dev_click(where, "r2 to the service switch");
+            options_show_service();
         }
     } else if (setup) { // idle: a setup stopped at its name window (r2_address_drop), the button as before it
         bool failed = st.state == R2_SETUP_FAILED, idle = st.state == R2_SETUP_IDLE;
@@ -5801,6 +5808,18 @@ static void options_automarks()
 static bool g_opt_show_activity;
 static f64  g_opt_activity_lit; // ImGui time it was asked for
 static const f64 OPT_LIT_S = 1.5;
+
+// Options at the service's switch: General scrolled to it, its row lit for a moment (clip pages that need it)
+static bool g_opt_show_service;
+static f64  g_opt_service_lit;
+
+static void options_show_service()
+{
+    g_app.options.tab = OPT_GENERAL;
+    ui_show(SCREEN_OPTIONS);
+    g_opt_show_service = true;
+    g_opt_service_lit = ImGui::GetTime();
+}
 
 static void options_show_activity()
 {
@@ -7435,6 +7454,16 @@ static void opt_general_games(Config &c)
     opt_card_begin();
     ImGui::BeginDisabled(!c.game_lookup);
     bool service = c.art_service.s[0] != 0;
+    ImVec2 lit0 = ImGui::GetCursorScreenPos();
+    static f32 lit_h; // the row's height, from the frame before
+    if (g_opt_show_service) { // asked for from the clip pages' setup: scrolled to, once
+        ImGui::SetScrollHereY(0.3f);
+        g_opt_show_service = false;
+    }
+    f64 lit = ImGui::GetTime() - g_opt_service_lit;
+    if (g_opt_service_lit > 0 && lit < OPT_LIT_S && lit_h > 0)
+        ImGui::GetWindowDrawList()->AddRectFilled(lit0, ImVec2(lit0.x + ImGui::GetContentRegionAvail().x, lit0.y + lit_h),
+                                                  col32(COL_ACCENT, 0.25f * (f32)(1 - lit / OPT_LIT_S)), kit_px(6));
     opt_wrap();
     if (opt_row_toggle("Art from " APP_NAME "'s service", "Names and art from Discord, SteamGridDB and IGDB. Sends the exe's name, its folders' names, store ids and other install clues, such as its mods",
                        "##artservice", &service)) {
@@ -7443,6 +7472,7 @@ static void opt_general_games(Config &c)
         log_line("options: art service %s", service ? "on" : "off");
         options_apply(0);
     }
+    lit_h = ImGui::GetCursorScreenPos().y - lit0.y;
     ImGui::BeginDisabled(!service);
     // A service of the player's own: its host, and the key it signs with (none set = nothing is sent there)
     if (service && strcmp(c.art_service.s, ART_SERVICE_HOST)) {

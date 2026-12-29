@@ -23,7 +23,8 @@
 // With the service off (art_service "") nothing is asked or sent.
 //
 // Setup puts up the newest release for this app's format whatever its stage (worker_setup_release): with none, the
-// app is too old (R2_TOO_OLD), and with the service out of reach setup stops (R2_NO_SERVICE).
+// app is too old (R2_TOO_OLD), with the service out of reach setup stops (R2_NO_SERVICE), and with it off clip pages
+// can't be set up (R2_NEEDS_SERVICE): the service decides which releases anyone can get, and can pull one.
 //
 // "Clip page updates" (clip_updates): CLIP_UPDATES_AUTO checks 2 minutes after start and every 4 hours, installs
 // a release that passes, and shows its note in the top bar. CLIP_UPDATES_WITH_APP installs only a release flagged
@@ -542,6 +543,11 @@ static struct {
 static i32 worker_setup_release(R2WorkerPart parts[2])
 {
     worker_setup_free();
+    wchar_t test[600];
+    if (!wu_fetch_fake && !update_test_copy_override(L"REKODR_WORKER_FEED", test, COUNT(test)) && !g_gamedb.service[0]) {
+        log_line("worker: setup has no Worker: " APP_NAME "'s service is off");
+        return -2;
+    }
     i64 len = 0;
     u32 status = 0;
     char *json = wu_fetch(&len, &status);

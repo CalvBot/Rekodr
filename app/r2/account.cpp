@@ -699,7 +699,7 @@ static bool r2_worker_setup(R2Conf *c, const char *token)
     } release;
     i32 found = worker_setup_release(parts);
     if (found <= 0) {
-        r2_set_status(R2_SETUP_FAILED, "%s", found < 0 ? R2_NO_SERVICE : R2_TOO_OLD);
+        r2_set_status(R2_SETUP_FAILED, "%s", found == -2 ? R2_NEEDS_SERVICE : found < 0 ? R2_NO_SERVICE : R2_TOO_OLD);
         return false;
     }
     // While setup's name window is up, the name it picks is waited for, up to 15 minutes
