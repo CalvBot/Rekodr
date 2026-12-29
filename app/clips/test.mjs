@@ -414,6 +414,8 @@ T((await w('POST', '/_s3/rekodr/w.mp4?uploads=', { 'x-rekodr-size': '500' })).st
   "a second upload can't take room the first holds");
 const part = (n, len) => w('PUT', `/_s3/rekodr/v.mp4?partNumber=${n}&uploadId=${up}`,
                            { 'Content-Length': String(len) }, 'v'.repeat(len));
+wr = await w('PUT', `/_s3/rekodr/v.mp4?partNumber=1&uploadId=${up}`, { 'Content-Length': '10' }, 'v'.repeat(5));
+T(wr.status === 500 && !wparts.get(up).parts[1] && !gate.s.open[up].parts[1], 'a short part is dropped');
 T((await part(1, 400)).headers.get('ETag') === '"p1"', 'a part');
 T((await part(2, 201)).status === 507, 'a part past the size it began with is refused');
 T((await part(2, 200)).status === 200, 'the last part');
