@@ -43,7 +43,7 @@ struct Update {
     char error[160];
     bool newest;      // the last check found this version is the newest
     bool held;        // the last check found a newer one and left its download until no game is played
-    bool refused;     // the last check's feed or download got no answer, or one other than 200 (403, 429)
+    bool refused;     // the last check's feed or download got no answer, or one other than 200 (403, 429): update_get
     HANDLE thread, wake;
     volatile LONG stop;
 };
@@ -158,7 +158,8 @@ static bool g_update_as_real;
 
 // GETs a URL, sending `headers` (CRLF-separated, or 0) as well. With `file` the body streams there (at most `max`
 // bytes, hashed into `hash`); otherwise it goes into `body` (at most max - 1 bytes, 0-terminated). Returns the body's
-// length, or -1 after update_fail.
+// length, or -1 after update_fail. No answer, or a status other than 200, also sets g_update.refused; a full disk or
+// a body over `max` doesn't.
 static i64 update_get(const char *url, const wchar_t *headers, i64 max, char *body, FILE *file,
                       BCRYPT_HASH_HANDLE hash)
 {
@@ -178,8 +179,8 @@ static i64 update_get(const char *url, const wchar_t *headers, i64 max, char *bo
     u32 status = http_request(q);
     if (g.why) return update_fail("%ls %s", host, g.why), -1;
     if (g_update.stop) return -1;
-    if (!status) return update_fail("couldn't reach %ls (error %d)", host, (int)q.error), -1;
-    if (status != 200) return update_fail("%ls answered %u", host, (unsigned)status), -1;
+    if (!status) return g_update.refused = true, update_fail("couldn't reach %ls (error %d)", host, (int)q.error), -1;
+    if (status != 200) return g_update.refused = true, update_fail("%ls answered %u", host, (unsigned)status), -1;
     if (body) body[g.total] = 0;
     return g.total;
 }
@@ -280,7 +281,6 @@ static bool update_check_once(bool asked)
     char url8[600];
     wide_to_utf8(url, url8, sizeof url8);
     i64 n = update_get(url8, L"Accept: application/vnd.github+json", sizeof json, json, 0, 0);
-    g_update.refused = n < 0;
     if (n < 0 || !update_key(key) || !update_parse(json, n, key, &m)) {
         InterlockedExchange(&g_update.state, UPDATE_IDLE); // quiet: the next check tries again
         return false;
@@ -324,7 +324,6 @@ static bool update_check_once(bool asked)
     }
     FILE *f = _wfopen(part.s, L"wb");
     i64 got = f ? update_get(m.url, 0, m.size, 0, f, hash) : (update_fail("couldn't write %ls", part.s), -1);
-    g_update.refused = f && got < 0;
     if (f) fclose(f);
     u8 h[32];
     char hex[65] = {};

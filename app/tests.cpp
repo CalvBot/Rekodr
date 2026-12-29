@@ -29867,10 +29867,11 @@ TEST(test_update_check_now)
 
     // A signed release of `version` whose setup is the stand-in
     static char release[4096];
-    auto feed = [&](const char *version) {
+    auto feed = [&](const char *version, i64 size = -1) { // size: what the release says, the setup's own by default
         char url[96], text[512];
+        if (size < 0) size = setup_len;
         snprintf(url, sizeof url, "http://127.0.0.1:%u/setup", (unsigned)w.port);
-        snprintf(text, sizeof text, "version %s\nurl %s\nsize %lld\nsha256 %s\n", version, url, (long long)setup_len, sha);
+        snprintf(text, sizeof text, "version %s\nurl %s\nsize %lld\nsha256 %s\n", version, url, (long long)size, sha);
         u8 d[32];
         ULONG n = 0;
         sha256(text, strlen(text), d);
@@ -29879,7 +29880,7 @@ TEST(test_update_check_now)
         snprintf(release, sizeof release,
                  "{\"tag_name\":\"v%s\",\"assets\":[{\"name\":\"rekodr-setup.exe\",\"size\":%lld,"
                  "\"digest\":\"sha256:%s\",\"browser_download_url\":\"%s\"}],\"body\":\"<!-- rekodr-sig %s -->\"}",
-                 version, (long long)setup_len, sha, url, sig_hex);
+                 version, (long long)size, sha, url, sig_hex);
         w.release = release;
     };
     char text[200];
@@ -29921,6 +29922,24 @@ TEST(test_update_check_now)
         return ok;
     };
     T(clear_unpacked());
+
+    // What isn't a refusal waits a day: a download over the size its release signs, and a write that fails (a full
+    // disk), so a broken release or a full drive isn't fetched every hour
+    feed("99.1.0", setup_len - 1);
+    T(!update_check_once(false) && !g_update.refused && update_next_wait() == UPDATE_DAY_MS);
+    T(strstr(g_update.error, "sent too much") != 0);
+    T(clear_unpacked());
+    char setup_url[96];
+    snprintf(setup_url, sizeof setup_url, "http://127.0.0.1:%u/setup", (unsigned)w.port);
+    Path ro = path_join(cache.dir, L"read-only.bin");
+    if (FILE *fw = _wfopen(ro.s, L"wb")) fclose(fw);
+    FILE *fr = _wfopen(ro.s, L"rb"); // fwrite fails on it, as on a full disk
+    g_update.refused = false;
+    T(fr && update_get(setup_url, 0, setup_len, 0, fr, 0) < 0 && !g_update.refused);
+    T(strstr(g_update.error, "the disk is full") != 0);
+    if (fr) fclose(fr);
+    DeleteFileW(ro.s);
+    w.setups = 0;
 
     // While a game is played the daily check finds it and leaves the download; after the game it downloads
     feed("99.1.0");
