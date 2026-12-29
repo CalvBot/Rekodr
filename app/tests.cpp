@@ -29457,6 +29457,18 @@ TEST(test_update_check_now)
     update_asked_text(text, sizeof text);
     T(!strncmp(text, "Up to date. Checked at ", 23));
 
+    // The version folder a download unpacks into, beside tests.exe. A test copy's own deletes leave it when that is
+    // outside its home (as on a build server), so the test clears it itself.
+    Path unpacked = update_beside(L"99.1.0"), unpacking = {};
+    swprintf(unpacking.s, MAX_PATH, L"%s.part", unpacked.s);
+    auto clear_unpacked = [&] { return remove_tree(unpacked) && remove_tree(unpacking); };
+    auto found = [&] {
+        bool ok = test_asked_wait() && g_update_asked == ASKED_FOUND && g_update.state == UPDATE_READY;
+        if (!ok) printf("update check: asked %d, state %d, error \"%s\"\n", (int)g_update_asked, (int)g_update.state, g_update.error);
+        return ok;
+    };
+    T(clear_unpacked());
+
     // While a game is played the daily check finds it and leaves the download; after the game it downloads
     feed("99.1.0");
     Str64 keep_game = g_app.audio.game;
@@ -29466,20 +29478,20 @@ TEST(test_update_check_now)
     T(update_check_once(false) && !g_update.held && g_update.state == UPDATE_READY && w.setups == 1);
     DeleteFileW(g_update.exe.s);
     InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    T(clear_unpacked());
 
     // Check for updates downloads while a game is played
     str_set(g_app.audio.game.s, "game.exe");
     update_check_now();
-    T(test_asked_wait() && g_update_asked == ASKED_FOUND && g_update.state == UPDATE_READY && w.setups == 2);
+    T(found() && w.setups == 2);
     g_app.audio.game = keep_game;
     update_asked_text(text, sizeof text);
     T(!strcmp(text, APP_NAME " 99.1.0 is downloaded. Update to restart into it"));
-    Path unpacked = update_beside(L"99.1.0");
     T(GetFileAttributesW(path_join(unpacked, L"streamdeck\\dev.calvbot.rekodr.sdPlugin\\manifest.json").s) != INVALID_FILE_ATTRIBUTES);
     // Once ready, a press finds it at once, without asking the feed
     w.release = "{}";
     update_check_now();
-    T(test_asked_wait() && g_update_asked == ASKED_FOUND);
+    T(found());
 
     // Update pressed while a save runs waits for it, and the tick lets it go once the save is done (no update
     // ready by then here, so nothing swaps). Shares other tests left are set aside.
@@ -29503,7 +29515,7 @@ TEST(test_update_check_now)
     memcpy(g_r2.jobs, keep_r2, sizeof keep_r2);
     ReleaseSRWLockExclusive(&g_r2.lock);
 
-    install_delete_now(unpacked.s);
+    T(clear_unpacked());
     DeleteFileW(g_update.exe.s);
     free(setup_bytes);
     BCryptDestroyKey(k);
