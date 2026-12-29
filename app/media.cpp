@@ -236,6 +236,8 @@ struct MediaOStream {
     i64           copy_offset; // a copy: added to its input packets, in the input stream's time base
     AVRational    frames;     // a video copy put on its frames (MediaOut.fps): 1/fps, else 0/0
     i64           last_frame; // its last packet's decode time in frames
+    i64           next_dts;   // the decode time a packet without one gets, in src_tb
+    i32           delay;      // a copy: the frames its decoder holds back (B-frames)
 };
 
 struct MediaInput {
@@ -1425,6 +1427,7 @@ static bool media_setup_outputs(MediaRun *r, char *graph_inputs)
         os.st = avformat_new_stream(r->oc, 0);
         if (!os.st) { media_fail(r, "out of memory"); return false; }
         os.last_dts = AV_NOPTS_VALUE;
+        os.next_dts = AV_NOPTS_VALUE;
         if (o.title[0]) {
             av_dict_set(&os.st->metadata, "title", o.title, 0);
             av_dict_set(&os.st->metadata, "handler_name", o.title, 0);
@@ -1448,6 +1451,7 @@ static bool media_setup_outputs(MediaRun *r, char *graph_inputs)
         os.st->time_base = on_frames ? AVRational{1, o.fps} : ist->time_base;
         os.frames = on_frames ? AVRational{1, o.fps} : AVRational{0, 0};
         os.last_frame = AV_NOPTS_VALUE;
+        os.delay = ist->codecpar->video_delay;
         os.src_tb = ist->time_base;
         os.copy_offset = av_rescale_q(r->in[in].offset_us, AV_TIME_BASE_Q, ist->time_base);
         if (on_frames) os.st->avg_frame_rate = AVRational{o.fps, 1};
@@ -1509,11 +1513,24 @@ static i32 media_next(MediaRun *r)
     return any_open ? best : -2;
 }
 
+// Matroska keeps no decode times, so a stream with B-frames starts with packets that have none: they go a frame
+// apart from its delay before the first frame, as the command line has them. Their own times would put the first
+// frames out of order, and the frames between moved up behind them. Never past the packet's own time, which a delay
+// read short (a B-pyramid) would give, and a muxer refuses.
+static void media_fill_dts(MediaOStream &o, AVPacket *p)
+{
+    if (p->dts == AV_NOPTS_VALUE && p->pts != AV_NOPTS_VALUE) {
+        p->dts = o.next_dts != AV_NOPTS_VALUE ? o.next_dts : p->pts - o.delay * (p->duration > 0 ? p->duration : 1);
+        if (p->dts > p->pts) p->dts = p->pts;
+    }
+    if (p->dts != AV_NOPTS_VALUE) o.next_dts = p->dts + (p->duration > 0 ? p->duration : 1);
+}
+
 // Writes one packet of stream `i`, its timestamps in the file's terms and its decode times rising.
 static bool media_write(MediaRun *r, i32 i, AVPacket *p, i64 *out_us)
 {
     MediaOStream &o = r->os[i];
-    if (p->dts == AV_NOPTS_VALUE) p->dts = p->pts;
+    media_fill_dts(o, p);
     // Through its frames first: the muxer may count in a time base of its own (an MP4's 1/15360 for 120 fps)
     if (o.frames.den) {
         av_packet_rescale_ts(p, o.src_tb, o.frames);

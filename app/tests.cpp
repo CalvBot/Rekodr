@@ -142,6 +142,33 @@ TEST(test_media_url)
     T(!strcmp(u, "file:///C:/Clips/a%20"));
 }
 
+// Decode times for copied packets that come without one: below their own times, and the given ones kept
+TEST(test_media_fill_dts)
+{
+    const i64 N = AV_NOPTS_VALUE;
+    struct Case { i32 delay, count; i64 pts[5], dts[5], want[5]; } cases[] = {
+        {2, 5, {0, 4, 2, 1, 3}, {N, N, 0, 1, 2}, {-2, -1, 0, 1, 2}}, // Matroska: the first two have none
+        {1, 5, {0, 4, 2, 1, 3}, {N, N, N, N, N}, {-1, 0, 1, 1, 2}},  // a delay read short: B1 not past its own time
+        {0, 3, {0, 1, 2}, {N, N, N}, {0, 1, 2}},                     // no B-frames
+    };
+    AVPacket *p = av_packet_alloc();
+    for (const Case &c : cases) {
+        MediaOStream o = {};
+        o.next_dts = N;
+        o.delay = c.delay;
+        bool ok = true;
+        for (i32 k = 0; k < c.count; k++) {
+            p->pts = c.pts[k];
+            p->dts = c.dts[k];
+            p->duration = 1;
+            media_fill_dts(o, p);
+            ok &= p->dts == c.want[k] && p->dts <= p->pts && p->pts == c.pts[k];
+        }
+        T(ok);
+    }
+    av_packet_free(&p);
+}
+
 // Exports go to Projects\<video name>, one folder per video; a move of the footage rewrites every export's path to it
 // in all three forms and renames its folder; moving the Projects folder takes the subfolders with Rekodr's exports along
 // unchanged and leaves the player's own
