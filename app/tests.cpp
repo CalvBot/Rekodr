@@ -14105,6 +14105,29 @@ TEST(test_install_name_stale)
     T(!install_name_stale(L"" APP_NAME) && !install_name_stale(L""));
 }
 
+// The install page says what it does: a new install, or an update that keeps clips and settings and, when Rekodr is
+// running, closes it and opens it again
+TEST(test_install_ask_text)
+{
+    static InstallView v;
+    char want[64];
+    v = {};
+    install_ask_text(v, false, true);
+    snprintf(want, sizeof want, "Install " APP_NAME " %s", REKODR_VERSION);
+    T(!strcmp(v.title, want) && !strcmp(v.text, "It gets a Start menu entry, and goes in this folder:"));
+    T(!strcmp(v.go, "Install##installgo"));
+    snprintf(want, sizeof want, "Update " APP_NAME " to %s", REKODR_VERSION);
+    v = {};
+    install_ask_text(v, true, false);
+    T(!strcmp(v.title, want) && !strcmp(v.text, "Clips and settings stay. It updates the " APP_NAME " in:"));
+    T(!strcmp(v.go, "Update##installgo"));
+    v = {};
+    install_ask_text(v, true, true);
+    T(!strcmp(v.title, want) && !strcmp(v.go, "Update##installgo"));
+    T(!strcmp(v.text, APP_NAME " closes, updates and opens again. Clips and settings stay. It updates the " APP_NAME
+                      " in:"));
+}
+
 // A name given to javaw.exe in Options names no game: each run is what was found out about it (vanilla is Minecraft,
 // a modpack is the modpack), while any other exe's given name stands.
 TEST(test_java_given_name)

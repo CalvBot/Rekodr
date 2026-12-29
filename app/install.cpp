@@ -1201,6 +1201,22 @@ static void install_do(void *ctx)
     log_line("install: done%s", ok ? "" : ", but the shortcut or a registry value failed");
 }
 
+// The install page's title, text and button: a new install, or an update of the installed Rekodr (`installed`), which
+// says it closes the copy that's running (`running`) and opens it again.
+static void install_ask_text(InstallView &v, bool installed, bool running)
+{
+    if (!installed) {
+        snprintf(v.title, sizeof v.title, "Install " APP_NAME " %s", REKODR_VERSION);
+        snprintf(v.text, sizeof v.text, "It gets a Start menu entry, and goes in this folder:");
+        v.go = "Install##installgo";
+        return;
+    }
+    snprintf(v.title, sizeof v.title, "Update " APP_NAME " to %s", REKODR_VERSION);
+    snprintf(v.text, sizeof v.text, "%sClips and settings stay. It updates the " APP_NAME " in:",
+             running ? APP_NAME " closes, updates and opens again. " : "");
+    v.go = "Update##installgo";
+}
+
 static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
 {
     InstallPlace p = install_place();
@@ -1214,9 +1230,7 @@ static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
         install_say(win, v, p, APP_NAME " is installed", "This is the installed " APP_NAME " already.");
         return 0;
     }
-    snprintf(v.title, sizeof v.title, "Install " APP_NAME " %s", REKODR_VERSION);
-    snprintf(v.text, sizeof v.text, "It gets a Start menu entry, and goes in this folder:");
-    v.go = "Install##installgo";
+    install_ask_text(v, p.installed, FindWindowExW(HWND_MESSAGE, 0, msg_class, 0) != 0);
     v.install = true;
     v.dir = p.dir;
     if (!install_confirm(win, v, p)) {
