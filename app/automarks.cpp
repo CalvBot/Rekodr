@@ -913,12 +913,6 @@ static i32 am_i32(const u8 *p, i64 at)
     memcpy(&v, p + at, 4);
     return v;
 }
-static f32 am_f32(const u8 *p, i64 at)
-{
-    f32 v;
-    memcpy(&v, p + at, 4);
-    return v;
-}
 
 // F1 25's UDP telemetry, packet format 2025, little-endian and packed: a 29-byte header (packetFormat u16 at 0,
 // packetId u8 at 6, playerCarIndex u8 at 27), and for packetId 3 (Event) a 4-letter code at 29 and its details at
