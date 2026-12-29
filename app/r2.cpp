@@ -227,7 +227,7 @@ struct R2Task {
     bool       oauth;   // setup, usage: signed in with Cloudflare
     bool       alert;   // sign-in: set the account's budget alert (r2_budget_alert)
     bool       reinstall; // sign-in, setup: put the Worker up again (Reinstall Worker, r2_reinstall_clear)
-    bool       join;    // sign-in: the narrow one, Account Settings Read alone (r2_join_signin)
+    bool       join;    // sign-in: the narrow one, CF_OAUTH_JOIN_SCOPE (r2_join_signin)
     bool       resume;  // setup, R2 check: carries on a sign-in that stopped at R2_SETUP_R2_OFF (r2_off_check)
     bool       quiet;   // R2 check: the one at start or on opening Options (r2_quiet_check), which says only what
                         // it set up

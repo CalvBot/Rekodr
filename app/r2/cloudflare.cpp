@@ -13,9 +13,10 @@ enum { CF_OAUTH_PORT = 8977 };
 static const char CF_OAUTH_REDIRECT[] = "http://127.0.0.1:8977/oauth/callback";
 static const char CF_OAUTH_SCOPES[] =
     "account-settings.read workers-r2.write account-analytics.read user-api-tokens.write workers-scripts.edit";
-// A first sign-in asks for this one alone: it joins the account's Worker when Rekodr is there already (r2_join_signin)
-// and changes nothing in the account. The full scopes set up when it can't.
-static const char CF_OAUTH_JOIN_SCOPE[] = "account-settings.read";
+// A first sign-in asks for these alone: it joins the account's Worker when Rekodr is there already (r2_join_signin)
+// and changes nothing in the account. Workers Scripts Edit is what reads the account's workers.dev address. The full
+// scopes set up when it can't join.
+static const char CF_OAUTH_JOIN_SCOPE[] = "account-settings.read workers-scripts.edit";
 // The sign-in for the Worker's changes (r2_run_wjobs) asks for these alone: a deploy keeps the Worker's secrets and
 // the bucket's keys, and a new name is the workers.dev subdomain's.
 static const char CF_OAUTH_UPDATE_SCOPE[] = "account-settings.read workers-scripts.edit";

@@ -1261,10 +1261,9 @@ static void r2_wjob_failed(const char *why);                   // tasks.cpp
 
 static bool r2_subdomain_valid(const char *s);
 
-// The join sign-in: with `access`, a token that reads account settings alone, finds Rekodr's Worker on the
-// account's workers.dev address and joins it (/_join), then tests as setup does. Nothing in the account changes.
-// False when no account the sign-in reaches has a Worker of Rekodr's to join, or the token can't read where it is:
-// a full sign-in sets up then.
+// The join sign-in: with `access` (CF_OAUTH_JOIN_SCOPE), finds Rekodr's Worker on the account's workers.dev address,
+// read from the account, and joins it (/_join), then tests as setup does. Nothing in the account changes. False when
+// no account the sign-in reaches has a Worker of Rekodr's to join: a full sign-in sets up then.
 static bool r2_join_signin(const R2Task &t, const char *access)
 {
     static char resp[1 << 16];
