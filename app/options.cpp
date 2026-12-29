@@ -8155,7 +8155,8 @@ static void options_storage()
 // About: this version and its updates, the clip pages' Worker and its updates, FFmpeg's notice, and links
 static void update_check_now();                 // update.cpp
 static bool update_status(char *ver, i32 cap);
-static bool update_apply(bool start_new);
+static void update_press();
+static bool update_waits_for_jobs();
 static void update_asked_text(char *out, i32 cap);
 static LONG update_asked();
 static bool update_can_check();
@@ -8167,16 +8168,17 @@ static void options_about()
     Config &c = g_app.config;
     opt_section("ABOUT");
     opt_card_begin();
-    // The version, what the last check found, and Check for updates, which turns into Update now once one is ready.
+    // The version, what the last check found, and Check for updates, which turns into Update once one is ready.
     // What's new has its place left of the button whether it shows or not.
     bool can = update_can_check();
     char ver[32], status[200];
     bool ready = update_status(ver, sizeof ver);
     LONG asked = update_asked();
     update_asked_text(status, sizeof status);
-    if (!status[0] && ready) snprintf(status, sizeof status, "%s is ready", ver);
+    bool waits = ready && update_waits_for_jobs();
+    if (ready) snprintf(status, sizeof status, APP_NAME " %s is downloaded. Update to restart into it", ver);
     if (!status[0]) snprintf(status, sizeof status, UPDATE_RELEASE_BUILD ? "Built " __DATE__ : "Dev build, " __DATE__ ". It doesn't update itself");
-    f32 btn_w = text_w(g_font, "Check for updates") + dp(32), news_w = text_w(g_font, "What's new") + dp(28);
+    f32 btn_w = text_w(g_font, "Updates after the save") + dp(32), news_w = text_w(g_font, "What's new") + dp(28);
     if (asked == ASKED_FAILED && !ready) opt_warn(status);
     opt_row_begin(APP_NAME " " REKODR_VERSION, status, can ? news_w + dp(10) + btn_w : 0);
     if (can) {
@@ -8191,9 +8193,10 @@ static void options_about()
         }
         ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - btn_w, y));
         if (ready) {
-            if (kit_button("Update now##aboutcheck", KIT_PRIMARY, ImVec2(btn_w, 0))) {
-                dev_click("options", "update now");
-                update_apply(true);
+            if (kit_button(waits ? "Updates after the save##aboutcheck" : "Update##aboutcheck", KIT_PRIMARY,
+                           ImVec2(btn_w, 0), !waits)) {
+                dev_click("options", "update");
+                update_press();
             }
         } else if (kit_button(asked == ASKED_CHECKING ? "Checking...##aboutcheck" : "Check for updates##aboutcheck",
                               KIT_PRIMARY, ImVec2(btn_w, 0), asked != ASKED_CHECKING)) {
@@ -8203,7 +8206,7 @@ static void options_about()
     }
     opt_row_end();
     // a dev build isn't updated
-    if (UPDATE_RELEASE_BUILD && opt_row_toggle("Update by itself", "Fetches new versions and checks they're signed. You choose when to restart",
+    if (UPDATE_RELEASE_BUILD && opt_row_toggle("Download updates by itself", "Installs only when you press Update",
                                           "##autoupdate", &c.auto_update)) {
         log_line("options: update by itself %s", c.auto_update ? "on" : "off");
         if (c.auto_update) update_start();

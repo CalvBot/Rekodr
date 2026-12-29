@@ -3027,8 +3027,8 @@ static void workerupd_note_seen();               // workerupd.cpp
 static bool workerupd_fix_waiting();             // workerupd.cpp
 static void workerupd_install_fix();             // workerupd.cpp
 
-// A save or share running, or a game in front: no time to offer a restart. The game check runs once a second.
-static bool update_busy()
+// A save or share running, which a restart would cut off
+static bool update_jobs_busy()
 {
     if (g_app.saving.jobs_running > 0) return true;
     bool sharing = false;
@@ -3036,7 +3036,13 @@ static bool update_busy()
     for (i32 i = 0; i < COUNT(g_r2.jobs); i++)
         if (g_r2.jobs[i].id && g_r2.jobs[i].state != R2_DONE && g_r2.jobs[i].state != R2_FAILED) sharing = true;
     ReleaseSRWLockShared(&g_r2.lock);
-    if (sharing) return true;
+    return sharing;
+}
+
+// A save or share running, or a game in front: no time to offer a restart. The game check runs once a second.
+static bool update_busy()
+{
+    if (update_jobs_busy()) return true;
     static f64 checked = -10;
     static bool game = false;
     f64 now = ImGui::GetTime();
@@ -3198,7 +3204,7 @@ static void top_bar(f32 h)
     char ver[32];
     if (!why && update_status(ver, sizeof ver) && !update_busy()) {
         char label[96];
-        snprintf(label, sizeof label, APP_NAME " %s is ready, restart to update", ver);
+        snprintf(label, sizeof label, APP_NAME " %s is downloaded. Update to restart into it", ver);
         ImVec2 ls = ImGui::CalcTextSize(label);
         f32 cw = ls.x + kit_px(24), cx = chip_r - cw;
         chip_r = cx - kit_px(8);

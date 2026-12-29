@@ -42,6 +42,7 @@ struct Update {
     Path exe;         // the downloaded exe
     char error[160];
     bool newest;      // the last check found this version is the newest
+    bool held;        // the last check found a newer one and left its download until no game is played
     HANDLE thread, wake;
     volatile LONG stop;
 };
@@ -259,8 +260,9 @@ static Path update_beside(const wchar_t *name)
 // cache so clearing it doesn't bring that version back
 static Path update_skip_file() { return path_join(g_app.paths.local_dir, L"update-skip.txt"); }
 
-// One check, and the download when there's a newer version. True when an update is ready.
-static bool update_check_once()
+// One check, and the download when there's a newer version. True when an update is ready. A check the player didn't
+// ask for leaves the download while a game is played (`held`).
+static bool update_check_once(bool asked)
 {
     wchar_t url[600];
     if (!update_test_copy_override(L"REKODR_UPDATE_API", url, COUNT(url))) {
@@ -269,7 +271,7 @@ static bool update_check_once()
     }
     if (!url[0]) return false;
     g_update.error[0] = 0;
-    g_update.newest = false;
+    g_update.newest = g_update.held = false;
     InterlockedExchange(&g_update.state, UPDATE_CHECKING);
     static char json[1 << 16];
     u8 key[64];
@@ -297,6 +299,12 @@ static bool update_check_once()
     if (!strcmp(skip, m.version)) {
         log_line("update: %s crashed here after an update, so it isn't fetched again", m.version);
         g_update.newest = true;
+        InterlockedExchange(&g_update.state, UPDATE_IDLE);
+        return false;
+    }
+    if (!asked && g_app.audio.game.s[0]) {
+        log_line("update: %s is out; its download waits until no game is played", m.version);
+        g_update.held = true;
         InterlockedExchange(&g_update.state, UPDATE_IDLE);
         return false;
     }
@@ -353,29 +361,33 @@ static DWORD WINAPI update_thread(void *)
     while (!g_update.stop) {
         WaitForSingleObject(g_update.wake, wait);
         if (g_update.stop) break;
+        if (g_update.state == UPDATE_READY) break; // Check for updates found one
         wait = 24 * 3600 * 1000;
+        if (g_update.held && g_app.audio.game.s[0]) { // the held download goes once the game ends
+            wait = 15 * 1000;
+            continue;
+        }
         if (InterlockedCompareExchange(&g_update_running, 1, 0)) continue; // Check for updates is checking
-        bool ready = update_check_once();
+        bool ready = update_check_once(false);
         InterlockedExchange(&g_update_running, 0);
         if (ready) break;
+        if (g_update.held) wait = 15 * 1000;
     }
     return 0;
 }
 
 // Check for updates: one check now, on a thread of its own, and what it found. A check already running (the
-// thread's) is waited for, and its answer is this one's; an update already ready is found at once.
+// thread's) is waited for, and one of its own follows unless that one made an update ready; an update already ready
+// is found at once. Its download goes ahead while a game is played.
 static volatile LONG g_update_asked; // an UpdateAsked
 static SYSTEMTIME g_update_asked_at; // when it answered
 
 static DWORD WINAPI update_asked_thread(void *)
 {
     if (g_update.state != UPDATE_READY) {
-        if (InterlockedCompareExchange(&g_update_running, 1, 0) == 0) {
-            update_check_once();
-            InterlockedExchange(&g_update_running, 0);
-        } else {
-            while (InterlockedCompareExchange(&g_update_running, 0, 0)) Sleep(100);
-        }
+        while (InterlockedCompareExchange(&g_update_running, 1, 0)) Sleep(100);
+        if (g_update.state != UPDATE_READY) update_check_once(true);
+        InterlockedExchange(&g_update_running, 0);
     }
     LONG got = g_update.state == UPDATE_READY ? ASKED_FOUND : g_update.newest ? ASKED_NEWEST : ASKED_FAILED;
     if (got == ASKED_FAILED && !g_update.error[0]) str_set(g_update.error, "no answer");
@@ -399,6 +411,33 @@ static void update_check_now()
 
 static LONG update_asked() { return g_update_asked; }
 
+// Update on the About row: a save or share running would be cut off, so the swap waits for them
+// (update_after_jobs_tick); a game in front doesn't stop it. A swap that fails says why on the row.
+static bool g_update_after_jobs;
+
+static void update_apply_now()
+{
+    if (update_apply(true)) return;
+    GetLocalTime(&g_update_asked_at);
+    InterlockedExchange(&g_update_asked, ASKED_FAILED);
+}
+
+static void update_press()
+{
+    if (update_jobs_busy()) g_update_after_jobs = true;
+    else update_apply_now();
+}
+
+static bool update_waits_for_jobs() { return g_update_after_jobs; }
+
+// From main's tick: the pressed update once the saves and shares are done
+static void update_after_jobs_tick()
+{
+    if (!g_update_after_jobs || update_jobs_busy()) return;
+    g_update_after_jobs = false;
+    if (g_update.state == UPDATE_READY) update_apply_now();
+}
+
 // Whether this copy can check: a release build, or a test copy with its own feed (as update_start)
 static bool update_can_check()
 {
@@ -415,16 +454,16 @@ static void update_asked_text(char *out, i32 cap)
     case ASKED_NEWEST:
         snprintf(out, cap, "Up to date. Checked at %02d:%02d", g_update_asked_at.wHour, g_update_asked_at.wMinute);
         break;
-    case ASKED_FOUND: snprintf(out, cap, "%s is ready", g_update.version); break;
+    case ASKED_FOUND: snprintf(out, cap, APP_NAME " %s is downloaded. Update to restart into it", g_update.version); break;
     case ASKED_FAILED: snprintf(out, cap, "%s", g_update.error); break;
     default: out[0] = 0;
     }
 }
 
-// Whether the update check may run: "Update by itself" is on, and the first-run setup was finished or skipped.
+// Whether the update check may run: "Download updates by itself" is on, and the first-run setup was finished or skipped.
 static bool update_may_check(const Config &c) { return c.setup_done && c.auto_update; }
 
-// From online_begin (setup.cpp), and when "Update by itself" is turned on.
+// From online_begin (setup.cpp), and when "Download updates by itself" is turned on.
 static void update_start()
 {
     if (g_update.thread) {
@@ -441,7 +480,7 @@ static void update_start()
     g_update.thread = CreateThread(0, 0, update_thread, 0, 0, 0);
 }
 
-// From main at exit, and when "Update by itself" is turned off. A thread stuck in a download past 5 s keeps its
+// From main at exit, and when "Download updates by itself" is turned off. A thread stuck in a download past 5 s keeps its
 // handles; update_start waits for it to go.
 static void update_stop()
 {
@@ -1068,7 +1107,7 @@ static bool update_command(const char *command, i32 *code)
         *code = 1;
         return true;
     }
-    bool ok = update_check_once();
+    bool ok = update_check_once(true);
     if (ok && strstr(command, "apply")) ok = update_apply(!is_test_copy());
     log_line("update-check: %s", ok ? "ready" : g_update.error[0] ? g_update.error : "nothing newer");
     *code = ok ? 0 : 1;
