@@ -186,30 +186,6 @@ static void rec_flat(char *s)
         if (*s == '\r' || *s == '\n') *s = ' ';
 }
 
-static void hex_put(const void *src, i32 n, char *out)
-{
-    static const char digits[] = "0123456789abcdef";
-    const u8 *p = (const u8 *)src;
-    for (i32 i = 0; i < n; i++) {
-        out[2 * i] = digits[p[i] >> 4];
-        out[2 * i + 1] = digits[p[i] & 15];
-    }
-    out[2 * n] = 0;
-}
-
-static bool hex_get(const char *text, void *dst, i32 n)
-{
-    if ((i32)strlen(text) != 2 * n) return false;
-    u8 *p = (u8 *)dst;
-    for (i32 i = 0; i < 2 * n; i++) {
-        char c = text[i];
-        i32 v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-        if (v < 0) return false;
-        p[i / 2] = (u8)(i & 1 ? (p[i / 2] | v) : v << 4);
-    }
-    return true;
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The recorder role
 
