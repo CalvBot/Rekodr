@@ -30040,6 +30040,27 @@ TEST(test_update_check_now)
     T(!update_chip_text(chip_c, chip, sizeof chip));
     chip_c.auto_update = true;
 
+    // A download swapped for another file of its size, with its record still good, fails on its SHA-256 and goes
+    {
+        i64 n = 0;
+        char *bytes = read_file(ready_exe.s, &n);
+        T(bytes && n > 0);
+        if (bytes && n > 0) {
+            bytes[n - 1] ^= 0x5a;
+            FILE *xf = _wfopen(ready_exe.s, L"wb");
+            T(xf && fwrite(bytes, 1, (size_t)n, xf) == (size_t)n);
+            if (xf) fclose(xf);
+        }
+        free(bytes);
+        InterlockedExchange(&g_update.state, UPDATE_IDLE);
+        T(!update_restore() && g_update.state == UPDATE_IDLE && strstr(g_update.error, "isn't the one its release signs"));
+        T(GetFileAttributesW(ready_exe.s) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(record.s) == INVALID_FILE_ATTRIBUTES);
+        // made ready again by a check, for the record test below
+        T(clear_unpacked());
+        T(update_check_once(false) && g_update.state == UPDATE_READY && w.setups == 2);
+        w.setups = 1;
+    }
+
     // A record that no longer checks out goes, with its download, and the next check downloads it again
     if (FILE *rf = _wfopen(record.s, L"ab")) {
         fputs("size 12\n", rf); // read last, so the size is no longer the one signed
