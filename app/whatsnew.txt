@@ -3,6 +3,9 @@ Newest version first: a "# <version>" line, then one line per change. ASCII only
 Only new features and bug fixes, in short broad lines; small touches don't go in.
 Lines above the first version line are not shown.
 
+# 0.4.1
+Hotkeys for markers; recording and opening each one hotkey with a choice
+
 # 0.4.0
 A new first-run setup: your clip key, the drive for your footage and how you share, on a few plain pages
 Rekodr keeps recording on its own if its window closes or crashes, and a new Games only mode waits until a game is in front, then records the monitor you picked
