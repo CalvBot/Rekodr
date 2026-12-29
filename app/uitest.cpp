@@ -3627,7 +3627,7 @@ static const UitStep UIT_SMALL_SET[] = {
     uit_wait(uit_lp_paused, "Library's player: Space pauses", 3000),
     uit_key(ImGuiKey_Space),
     uit_wait(uit_lp_playing, "Library's player: Space plays", 3000),
-    uit_do(uit_show_library),
+    uit_key(ImGuiKey_Escape), uit_settle(), // the player closes
     uit_wait(uit_library_ready, "the Library shows its cards again", 20000),
     uit_rclick("card 0"), uit_settle(),
     uit_click("Edit"),
