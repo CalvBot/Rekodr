@@ -1200,12 +1200,21 @@ TEST(test_recorder_hang)
     g_rec.settings.buffer_dir = keep;
     ReleaseSRWLockExclusive(&g_rec.lock);
 
-    // the dump: of this process, standing in for the recorder, into the local folder (here `root`)
+    // the dump: of a sleeping helper standing in for the recorder, into the local folder (here `root`). Never of
+    // tests.exe itself: a dump of its own process waits for ever on a lock a suspended thread of it holds.
     Path keep_local = g_app.paths.local_dir;
     g_app.paths.local_dir = root;
     HANDLE keep_process = g_sup.process;
-    g_sup.process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE,
-                                GetCurrentProcessId());
+    wchar_t sys[MAX_PATH], helper[MAX_PATH], line[MAX_PATH + 32];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    swprintf(helper, MAX_PATH, L"%s\\ping.exe", sys);
+    swprintf(line, COUNT(line), L"\"%s\" -n 60 127.0.0.1", helper);
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi = {};
+    T(CreateProcessW(helper, line, 0, 0, FALSE, CREATE_NO_WINDOW, 0, 0, &si, &pi));
+    CloseHandle(pi.hThread);
+    Sleep(300); // its modules loaded
+    g_sup.process = pi.hProcess;
     WIN32_FIND_DATAW fd;
     auto dumps = [&]() {
         i32 n = 0;
@@ -1218,6 +1227,8 @@ TEST(test_recorder_hang)
     i32 before = dumps();
     sup_hang_dump();
     T(dumps() == before + 1 && fd.nFileSizeLow + fd.nFileSizeHigh > 0);
+    TerminateProcess(g_sup.process, 0);
+    WaitForSingleObject(g_sup.process, 5000);
     CloseHandle(g_sup.process);
     g_sup.process = keep_process;
     g_app.paths.local_dir = keep_local;
