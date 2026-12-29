@@ -426,7 +426,7 @@ One window with a header (status, pause, Help, links to Discord, GitHub and Ko-f
   along with Rekodr's own service, which names games the
   list can't and hands out art from SteamGridDB and IGDB, the daily usage counts and feedback; the service and
   the counts also have their own switches. With the player's own SteamGridDB key, art comes from SteamGridDB
-  directly. Apart from those, Rekodr fetches new versions from its GitHub releases (Update by itself), how rare a Steam achievement is from Steam's public API (Auto markers), and
+  directly. Apart from those, Rekodr fetches new versions from its GitHub releases (Download updates by itself), how rare a Steam achievement is from Steam's public API (Auto markers), and
   uploads to the player's own R2 bucket or uploaders when a clip is shared as a link.
 - **lifelog:** no code link. Shared data (the game list, app categories, and lifelog's view of what's playing if
   wanted) goes through plain files that both read. Rekodr has its own small process watcher, icon extraction and

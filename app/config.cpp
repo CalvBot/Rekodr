@@ -1727,7 +1727,7 @@ static bool config_load(Config *c, const Paths &paths, DWORD *err = 0)
 }
 
 // What Reset all settings keeps: the privacy choices (the setup's Help development page, and Look up games online),
-// Update by itself, and the folders, which are the save folder, the buffer's and the backup's. The buffer's limits
+// Download updates by itself, and the folders, which are the save folder, the buffer's and the backup's. The buffer's limits
 // stay with its folder: smaller ones would delete the footage in it, unsaved sessions too. So does the backup's limit;
 // whether backups run is a setting, and is cleared.
 // settings_reset (install.cpp) writes them to kept.txt in the settings folder, and the first run after it takes them

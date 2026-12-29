@@ -26347,7 +26347,7 @@ TEST(test_uninstall_parts)
 // A settings reset (Options' Reset all settings, uninstall's Also remove my settings) deletes the settings, sign-ins
 // and caches, and keeps the library: sessions.txt as it was, every session's buffer folder with its footage, and the
 // files of names, games, folders, markers, comments and shares. Here the buffer is inside the settings folder.
-// Options' reset keeps the privacy choices, Update by itself and the save, buffer and backup folders in kept.txt, which
+// Options' reset keeps the privacy choices, Download updates by itself and the save, buffer and backup folders in kept.txt, which
 // the next first run takes; uninstall's deletes it.
 TEST(test_settings_reset)
 {
@@ -29294,6 +29294,7 @@ struct TestWeb {
     void          (*during)();
     const char     *release;                // the answer to /release, a stand-in update feed
     const char     *setup; i32 setup_len;   // and to /setup
+    volatile LONG   setups;                 // how often /setup was fetched
 };
 
 static DWORD WINAPI test_web_run(void *arg)
@@ -29331,7 +29332,7 @@ static DWORD WINAPI test_web_run(void *arg)
             out = w.art, out_len = (i32)strlen(out);
         } else if (strstr(req, " /big ")) memset(big, 'x', sizeof big), out = big, out_len = (i32)sizeof big;
         else if (w.release && strstr(req, " /release ")) out = w.release, out_len = (i32)strlen(out);
-        else if (w.setup && strstr(req, " /setup ")) out = w.setup, out_len = w.setup_len;
+        else if (w.setup && strstr(req, " /setup ")) out = w.setup, out_len = w.setup_len, InterlockedIncrement(&w.setups);
         bool found = out_len || strstr(req, " /echo ");
         if (!found) out = "nope", out_len = 4;
         i32 n = snprintf(head, sizeof head, "HTTP/1.1 %s\r\nETag: \"abc\"\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
@@ -29456,17 +29457,43 @@ TEST(test_update_check_now)
     update_asked_text(text, sizeof text);
     T(!strncmp(text, "Up to date. Checked at ", 23));
 
+    // While a game is played the daily check finds it and leaves the download; after the game it downloads
     feed("99.1.0");
+    Str64 keep_game = g_app.audio.game;
+    str_set(g_app.audio.game.s, "game.exe");
+    T(!update_check_once(false) && g_update.held && g_update.state == UPDATE_IDLE && w.setups == 0);
+    g_app.audio.game = {};
+    T(update_check_once(false) && !g_update.held && g_update.state == UPDATE_READY && w.setups == 1);
+    DeleteFileW(g_update.exe.s);
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+
+    // Check for updates downloads while a game is played
+    str_set(g_app.audio.game.s, "game.exe");
     update_check_now();
-    T(test_asked_wait() && g_update_asked == ASKED_FOUND && g_update.state == UPDATE_READY);
+    T(test_asked_wait() && g_update_asked == ASKED_FOUND && g_update.state == UPDATE_READY && w.setups == 2);
+    g_app.audio.game = keep_game;
     update_asked_text(text, sizeof text);
-    T(!strcmp(text, "99.1.0 is ready"));
+    T(!strcmp(text, APP_NAME " 99.1.0 is downloaded. Update to restart into it"));
     Path unpacked = update_beside(L"99.1.0");
     T(GetFileAttributesW(path_join(unpacked, L"streamdeck\\dev.calvbot.rekodr.sdPlugin\\manifest.json").s) != INVALID_FILE_ATTRIBUTES);
     // Once ready, a press finds it at once, without asking the feed
     w.release = "{}";
     update_check_now();
     T(test_asked_wait() && g_update_asked == ASKED_FOUND);
+
+    // Update pressed while a save runs waits for it, and the tick lets it go once the save is done (no update
+    // ready by then here, so nothing swaps)
+    i32 keep_jobs = g_app.saving.jobs_running;
+    g_app.saving.jobs_running = 1;
+    update_press();
+    T(update_waits_for_jobs() && g_update.state == UPDATE_READY);
+    update_after_jobs_tick();
+    T(update_waits_for_jobs());
+    g_app.saving.jobs_running = 0;
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    update_after_jobs_tick();
+    T(!update_waits_for_jobs() && g_update.state == UPDATE_IDLE);
+    g_app.saving.jobs_running = keep_jobs;
 
     install_delete_now(unpacked.s);
     DeleteFileW(g_update.exe.s);
