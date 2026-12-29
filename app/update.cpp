@@ -1,13 +1,17 @@
-// Updating itself. A background thread asks GitHub for the newest release a minute after start (on a first start, a
+// Updating itself. A background thread asks for the newest release a minute after start (on a first start, a
 // minute after the setup is finished or skipped) and then once a day.
 // When it is a newer version, the thread downloads that setup into the cache's Updates, checking its size and SHA-256,
 // and unpacks its payload into its version folder beside this exe (install.cpp). The update is then ready:
 // update_status() gives its version, and update_apply() swaps the setup in as rekodr.exe and restarts.
 //
-// The check reads GitHub's release API (UPDATE_API_URL). The version is tag_name without its "v"; the url, size and
-// sha256 are the rekodr-setup.exe asset's browser_download_url, size and digest ("sha256:<hex>"). The release notes
-// carry the signature in an HTML comment, <!-- rekodr-sig <128 hex digits> -->: an ECDSA P-256 signature (r then s)
-// over the SHA-256 of these lines, each ending in a LF:
+// The check reads the newest release from Rekodr's service (GET /v1/app/latest, GitHub's names for the fields below,
+// loaded into the service when a release is published) while "Use Rekodr's service" is on, and from GitHub's release
+// API (UPDATE_API_URL) while it is off or doesn't answer with a release, so the service never holds an update back.
+// The download always comes from GitHub, and only a release the key signed counts, so the service can't hand out an
+// update of its own. The version is tag_name without its "v"; the url, size and sha256 are the rekodr-setup.exe
+// asset's browser_download_url, size and digest ("sha256:<hex>"). The release notes carry the signature in an HTML
+// comment, <!-- rekodr-sig <128 hex digits> -->: an ECDSA P-256 signature (r then s) over the SHA-256 of these lines,
+// each ending in a LF:
 //   version 0.3.0
 //   url https://github.com/CalvBot/Rekodr/releases/download/v0.3.0/rekodr-setup.exe
 //   size 3502080
@@ -24,6 +28,7 @@
 // The newest release of CalvBot/Rekodr. Its asset's browser_download_url redirects to GitHub's file host, which
 // WinHTTP follows (https to https only).
 static const wchar_t UPDATE_API_URL[] = L"https://api.github.com/repos/CalvBot/Rekodr/releases/latest";
+static const char UPDATE_SERVICE_PATH[] = "/v1/app/latest";
 static const char UPDATE_ASSET[] = "rekodr-setup.exe";
 // The release key's public half, X then Y (the private half signs in release.ps1)
 static const u8 UPDATE_PUBLIC_KEY[64] = {
@@ -264,10 +269,36 @@ static Path update_skip_file() { return path_join(g_app.paths.local_dir, L"updat
 
 // One check, and the download when there's a newer version. True when an update is ready. A check the player didn't
 // ask for leaves the download while a game is played (`held`).
+// Whether the check asks Rekodr's service rather than GitHub: the service is on, and this isn't a test copy or a
+// check pointed at a stand-in (`test`)
+static bool update_from_service(bool test) { return !test && !is_test_copy() && g_gamedb.service[0]; }
+
+// The service's answer for the newest release into `json` (`cap` bytes): its length, or -1 (logged) when it gave
+// none, and GitHub is asked instead
+static i64 update_service_get(char *json, i64 cap)
+{
+    char *body = 0;
+    i64 len = 0;
+    u32 status = art_service_get(UPDATE_SERVICE_PATH, &body, &len, 0, false);
+    i64 n = -1;
+    if (status != 200)
+        log_line("update: " APP_NAME "'s service answered %u for the newest release, asking GitHub", (unsigned)status);
+    else if (!body || len <= 0 || len >= cap)
+        log_line("update: " APP_NAME "'s service's release is %lld bytes, asking GitHub", (long long)len);
+    else {
+        memcpy(json, body, (size_t)len);
+        json[len] = 0;
+        n = len;
+    }
+    free(body);
+    return n;
+}
+
 static bool update_check_once(bool asked)
 {
     wchar_t url[600];
-    if (!update_test_copy_override(L"REKODR_UPDATE_API", url, COUNT(url))) {
+    bool test = update_test_copy_override(L"REKODR_UPDATE_API", url, COUNT(url));
+    if (!test) {
         if (!UPDATE_RELEASE_BUILD) return update_fail("a dev build doesn't update");
         wcscpy_s(url, UPDATE_API_URL);
     }
@@ -280,7 +311,8 @@ static bool update_check_once(bool asked)
     UpdateManifest m;
     char url8[600];
     wide_to_utf8(url, url8, sizeof url8);
-    i64 n = update_get(url8, L"Accept: application/vnd.github+json", sizeof json, json, 0, 0);
+    i64 n = update_from_service(test) ? update_service_get(json, sizeof json) : -1;
+    if (n < 0) n = update_get(url8, L"Accept: application/vnd.github+json", sizeof json, json, 0, 0);
     if (n < 0 || !update_key(key) || !update_parse(json, n, key, &m)) {
         InterlockedExchange(&g_update.state, UPDATE_IDLE); // quiet: the next check tries again
         return false;
