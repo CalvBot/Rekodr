@@ -316,6 +316,7 @@ TEST(test_share_cancel)
         bool lost = g_net.lock_lost;
         u32 refuse = g_net.lock_refuse;
         const char *refuse_body = g_net.lock_refuse_body;
+        i32 refuse_times = g_net.lock_refuse_times;
         id = job(&slot);
         t = {};
         t.kind = R2_T_UPLOAD;
@@ -331,6 +332,7 @@ TEST(test_share_cancel)
         g_net.lock_lost = lost;
         g_net.lock_refuse = refuse;
         g_net.lock_refuse_body = refuse_body;
+        g_net.lock_refuse_times = refuse_times;
         g_net.job = id;
         r2_run_upload(t);
         return r2_job(id);
@@ -394,10 +396,18 @@ TEST(test_share_cancel)
     r = upload(1000);
     T(r.state == R2_DONE && net_count("PUT rekodr/") == 1 && g_net.lock_puts == 2 && g_net.lock_deletes == 1);
     T(!g_net.lock && !g_net.lock_mine);
-    // A bucket that refuses the lock's write isn't another uploader: the Share fails at once with the bucket's answer
+    // A bucket that refuses the lock's write isn't another uploader: after one more try for a blip, the Share fails
+    // with the bucket's answer
     g_net.lock_refuse = 503;
     r = upload(1000);
-    T(r.state == R2_FAILED && !strcmp(r.error, "The bucket answered 503") && g_net.lock_puts == 1 && g_net.n == 0);
+    T(r.state == R2_FAILED && !strcmp(r.error, "The bucket answered 503") && g_net.lock_puts == 2 && g_net.n == 0);
+    // One blip: the second try takes the lock and the clip goes up
+    g_net = {};
+    g_net.lock_refuse = 503;
+    g_net.lock_refuse_times = 1;
+    r = upload(1000);
+    T(r.state == R2_DONE && g_net.lock_puts == 2 && net_count("PUT rekodr/") == 1);
+    // A refusal that isn't a blip gets no second try
     g_net = {};
     g_net.lock_refuse = 403;
     g_net.lock_refuse_body = "<Error><Code>RekodrWritesFull</Code></Error>";

@@ -17743,6 +17743,7 @@ static struct {
     bool        lock_lost; // another took it over: renewing ours fails
     u32         lock_refuse;            // every write of the lock answers this, 0 = none
     const char *lock_refuse_body;       // and this body with it, 0 = none
+    i32         lock_refuse_times;      // only this many writes are refused, 0 = every one
     i32         lock_puts, lock_deletes;
     bool        deleted;   // a DELETE was sent
 } g_net;
@@ -17755,7 +17756,7 @@ static u32 net_fake(const char *method, const char *where, const char *query, co
         if (cap) resp[0] = 0;
         if (!strcmp(method, "PUT")) {
             g_net.lock_puts++;
-            if (g_net.lock_refuse) {
+            if (g_net.lock_refuse && (!g_net.lock_refuse_times || g_net.lock_puts <= g_net.lock_refuse_times)) {
                 if (cap && g_net.lock_refuse_body) snprintf(resp, cap, "%s", g_net.lock_refuse_body);
                 return g_net.lock_refuse;
             }

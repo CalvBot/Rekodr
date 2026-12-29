@@ -763,8 +763,9 @@ struct R2Lock {
 static R2Lock *g_r2_held; // the worker thread's lock while it uploads, 0 otherwise
 
 // Writes the lock with `cond`; true when it's ours (its new ETag kept). Otherwise, when `why` is given and the bucket
-// refused for any reason but the condition (412), why it said no.
-static bool r2_lock_put(const R2Conf &c, R2Lock *l, const char *cond, i64 now_s, char *why = 0, i32 why_cap = 0)
+// refused for any reason but the condition (412), why it said no, and `said` its answer (0: none).
+static bool r2_lock_put(const R2Conf &c, R2Lock *l, const char *cond, i64 now_s, char *why = 0, i32 why_cap = 0,
+                        u32 *said = 0)
 {
     static char owner[24];
     if (!owner[0]) snprintf(owner, sizeof owner, "%08lx%08llx", GetCurrentProcessId(), (u64)now_us() & 0xffffffff);
@@ -776,6 +777,7 @@ static bool r2_lock_put(const R2Conf &c, R2Lock *l, const char *cond, i64 now_s,
         if (s != 412) {
             log_line("r2: couldn't write the bucket's upload lock (%u)", s);
             if (why) r2_why(s, resp, c, why, why_cap);
+            if (said) *said = s;
         }
         return false;
     }
@@ -786,34 +788,46 @@ static bool r2_lock_put(const R2Conf &c, R2Lock *l, const char *cond, i64 now_s,
 }
 
 // One try at the lock: free, or left past its lease. 1 taken, 0 held by another uploader, -1 the bucket refused
-// or didn't answer (`why` says which).
-static i32 r2_lock_try(const R2Conf &c, R2Lock *l, i64 now_s, char *why, i32 why_cap)
+// or didn't answer (`why` says which, `said` the answer: 0 none).
+static i32 r2_lock_try(const R2Conf &c, R2Lock *l, i64 now_s, char *why, i32 why_cap, u32 *said)
 {
     why[0] = 0;
-    if (r2_lock_put(c, l, "If-None-Match: *", now_s, why, why_cap)) return 1;
+    if (r2_lock_put(c, l, "If-None-Match: *", now_s, why, why_cap, said)) return 1;
     if (why[0]) return -1;
     char other[256], tag[128], cond[160];
     u32 s = r2_send(c, "GET", R2_LOCK_KEY, "", R2Body{}, 0, other, sizeof other, tag, sizeof tag);
     if (s == 404) return 0; // let go in between: the next try takes it
     if (!r2_ok(s) || !tag[0]) {
         r2_why(s, other, c, why, why_cap);
+        *said = s;
         return -1;
     }
     long long until = 0;
     if (sscanf(other, "rekodr %*s %lld", &until) == 1 && now_s <= until + R2_LEASE_SKEW_S) return 0;
     snprintf(cond, sizeof cond, "If-Match: %s", tag);
-    if (!r2_lock_put(c, l, cond, now_s, why, why_cap)) return why[0] ? -1 : 0;
+    if (!r2_lock_put(c, l, cond, now_s, why, why_cap, said)) return why[0] ? -1 : 0;
     log_line("r2: took over an upload lock left at %s", other);
     return 1;
 }
 
-// Waits for the lock while another uploader holds it; true once taken, else false with why not in `why`.
+// Waits for the lock while another uploader holds it; true once taken, else false with why not in `why`. A blip (no
+// answer, a 5xx: r2_retryable) gets one more try after a short wait; a second, or any other refusal, ends it.
 static bool r2_lock_take(const R2Conf &c, R2Lock *l, u32 job, char *why, i32 why_cap)
 {
+    bool retried = false;
     for (i32 n = 0; n < R2_LOCK_TRIES; n++) {
-        i32 got = r2_lock_try(c, l, now_us() / 1000000, why, why_cap);
+        u32 said = 0;
+        i32 got = r2_lock_try(c, l, now_us() / 1000000, why, why_cap, &said);
         if (got > 0) return true;
-        if (got < 0) return false;
+        if (got < 0) {
+            if (retried || !r2_retry_wait(job, 0, "the upload lock", said)) {
+                if (g_r2.stop || r2_cancelled(job)) snprintf(why, why_cap, "Cancelled");
+                return false;
+            }
+            retried = true;
+            n--;
+            continue;
+        }
         for (u32 waited = 0; waited < g_r2_lock_wait_ms && !g_r2.stop && !r2_cancelled(job); waited += 250) Sleep(250);
         if (g_r2.stop || r2_cancelled(job)) {
             snprintf(why, why_cap, "Cancelled");
