@@ -1444,10 +1444,14 @@ struct Sessions {
 
 static void sessions_on_game(const char *exe); // audio.cpp tells sessions.cpp the game being played
 
+// What Check for updates found (update.cpp): nothing asked yet, checking, this is the newest, an update is ready,
+// or the check failed
+enum UpdateAsked : LONG { ASKED_NONE, ASKED_CHECKING, ASKED_NEWEST, ASKED_FOUND, ASKED_FAILED };
+
 // options.cpp: every setting. Lists are paged and their order is frozen while Options is open, so a row never
 // moves under the mouse after a click (sorting a new app doesn't send it to another page).
 enum OptionsTab : u8 {
-    OPT_GENERAL, OPT_APPS, OPT_RECORDING, OPT_HOTKEYS, OPT_INTEGRATIONS, OPT_AUTOMARKS, OPT_STORAGE,
+    OPT_GENERAL, OPT_APPS, OPT_RECORDING, OPT_HOTKEYS, OPT_INTEGRATIONS, OPT_AUTOMARKS, OPT_STORAGE, OPT_ABOUT,
     OPT_TAB_COUNT,
 };
 
