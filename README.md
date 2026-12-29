@@ -26,6 +26,7 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
 ## Install
 Run `rekodr-setup.exe`. It installs for your Windows account only, with no admin prompt, and starts with
 Windows unless you turn that off in the setup.
+Run over an installed Rekodr, it updates that one where it is.
 The installer isn't signed, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
 
 Rekodr updates itself. If a new version crashes in its first minute or can't record, it goes back to the one before.

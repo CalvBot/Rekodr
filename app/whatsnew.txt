@@ -3,6 +3,12 @@ Newest version first: a "# <version>" line, then one line per change. ASCII only
 Only new features and bug fixes, in short broad lines; small touches don't go in.
 Lines above the first version line are not shown.
 
+# 0.4.2
+The Timeline opens much faster
+An update check that fails is tried again after an hour, and goes through Rekodr's service while it's on
+A downloaded update stays ready from one start to the next, and its chip stays until you press it
+The setup updates an installed Rekodr where it is
+
 # 0.4.1
 Hotkeys for markers; recording and opening each one hotkey with a choice
 Cloudflare links work again after a new sign-in
