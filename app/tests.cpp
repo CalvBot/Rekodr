@@ -15219,6 +15219,41 @@ TEST(test_hotkeys_refused)
     memcpy(&g_hotkeys_main, &was, sizeof was);
 }
 
+TEST(test_hotkey_commands)
+{
+    // What a hotkey can be set to do is a command main knows
+    for (const char *line : {"save 30s", "mark", "mark ask", "mark red a note", "toggle", "resume", "pause", "open",
+                             "timeline", "options", "edit-last"}) {
+        char cmd[64];
+        str_set(cmd, line);
+        char *arg = strchr(cmd, ' ');
+        if (arg) *arg++ = 0;
+        else arg = cmd + strlen(cmd);
+        T(command_find(cmd, arg) != 0);
+    }
+    // edit-last opens the newest clip the editor can open: not a session, nor one not probed yet
+    Library &lib = g_app.library;
+    i32 count_before = lib.item_count;
+    LibItem before[4];
+    memcpy(before, lib.items, sizeof before);
+    lib.item_count = 0;
+    T(!lib_newest_clip());
+    const char *names[] = {"session", "not probed", "older", "newer"};
+    for (i32 i = 0; i < 4; i++) {
+        lib.items[i] = {};
+        str_set(lib.items[i].name, names[i]);
+        lib.items[i].kind = i == 0 ? LIB_SESSIONS : LIB_CLIPS;
+        lib.items[i].probed = i != 1;
+    }
+    lib.items[0].when_us = 2000, lib.items[1].when_us = 1500, lib.items[2].when_us = 700, lib.items[3].when_us = 1200;
+    lib.item_count = 4;
+    T(lib_newest_clip() && !strcmp(lib_newest_clip()->name, "newer"));
+    lib.items[3].kind = LIB_SESSIONS;
+    T(lib_newest_clip() && !strcmp(lib_newest_clip()->name, "older"));
+    memcpy(lib.items, before, sizeof before);
+    lib.item_count = count_before;
+}
+
 TEST(test_hotkeys)
 {
     HotkeyKeys k;
@@ -27374,9 +27409,9 @@ TEST(test_recorder_commands)
     T(!strcmp(told(), " hotkey\tsave 20s\n") && at > 0 && at <= now_us());
     T(given_count == 0);
     rr_wndproc_body(hwnd, WM_HOTKEY, 3, 0);
-    T(!strcmp(told(), " hotkey\tquick\n"));
+    T(!strcmp(told(), " hotkey\ttimeline\n"));
     T(given_count == 1 && given[0] == 4321);
-    for (const char *action : {"open", "options", "edit C:\\a.mp4"}) {
+    for (const char *action : {"open", "timeline", "options", "edit C:\\a.mp4", "edit-last"}) {
         given_count = 0;
         rr_hotkey_run(action, 0);
         T(given_count == 1 && given[0] == 4321);
