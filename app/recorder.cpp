@@ -2476,6 +2476,101 @@ static bool screen_look(HMONITOR mon, HWND hwnd, u64 *hash, u64 *tick)
     return got;
 }
 
+// Desktop Duplication's count of the pictures Windows showed on output `output` of DXGI adapter `adapter` in about
+// `ms`: what Windows Graphics Capture should have been handed as well. It sees a game that shows its frames past the
+// compositor (fullscreen), which Graphics Capture and the GDI look at the monitor can miss. -1 when it can't be asked
+// (a test copy, a locked screen, another program's fullscreen that takes the output).
+static i32 dup_presents(i32 adapter, i32 output, u32 ms)
+{
+    if (is_test_copy()) return -1; // a test copy never looks at the screen
+    IDXGIFactory1 *factory = 0;
+    IDXGIAdapter1 *a = 0;
+    IDXGIOutput *o = 0;
+    IDXGIOutput1 *o1 = 0;
+    ID3D11Device *dev = 0;
+    IDXGIOutputDuplication *dup = 0;
+    i32 n = -1;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory->EnumAdapters1((UINT)adapter, &a) == S_OK &&
+        a->EnumOutputs((UINT)output, &o) == S_OK && SUCCEEDED(o->QueryInterface(IID_PPV_ARGS(&o1))) &&
+        SUCCEEDED(D3D11CreateDevice(a, D3D_DRIVER_TYPE_UNKNOWN, 0, 0, 0, 0, D3D11_SDK_VERSION, &dev, 0, 0)) &&
+        SUCCEEDED(o1->DuplicateOutput(dev, &dup))) {
+        n = 0;
+        for (u64 end = GetTickCount64() + ms; GetTickCount64() < end;) {
+            DXGI_OUTDUPL_FRAME_INFO info = {};
+            IDXGIResource *res = 0;
+            HRESULT hr = dup->AcquireNextFrame(50, &info, &res);
+            if (hr == DXGI_ERROR_WAIT_TIMEOUT) continue;
+            if (FAILED(hr)) {
+                n = -1;
+                break;
+            }
+            if (info.LastPresentTime.QuadPart) n += info.AccumulatedFrames ? (i32)info.AccumulatedFrames : 1;
+            if (res) res->Release();
+            dup->ReleaseFrame();
+        }
+    }
+    if (dup) dup->Release();
+    if (dev) dev->Release();
+    if (o1) o1->Release();
+    if (o) o->Release();
+    if (a) a->Release();
+    if (factory) factory->Release();
+    return n;
+}
+
+// dup_presents' looks run on a thread of their own, as ScreenWatch's do: one takes a second. A look still running
+// isn't asked for again; a finished one is handed over once.
+static struct {
+    HANDLE        thread, ask;
+    volatile LONG busy, done;
+    i32           adapter, output, presents;
+} g_dup;
+
+static DWORD WINAPI dup_look_thread(void *)
+{
+    for (;;) {
+        WaitForSingleObject(g_dup.ask, INFINITE);
+        g_dup.presents = dup_presents(g_dup.adapter, g_dup.output, 1000);
+        InterlockedExchange(&g_dup.done, 1);
+        InterlockedExchange(&g_dup.busy, 0);
+    }
+}
+
+// Asks for a Desktop Duplication look at an output unless one is running
+static void dup_look(i32 adapter, i32 output)
+{
+    if (!g_dup.thread) {
+        g_dup.ask = CreateEventW(0, FALSE, FALSE, 0);
+        g_dup.thread = g_dup.ask ? CreateThread(0, 0, dup_look_thread, 0, 0, 0) : 0;
+        if (!g_dup.thread) return;
+    }
+    if (!InterlockedCompareExchange(&g_dup.busy, 1, 0)) {
+        InterlockedExchange(&g_dup.done, 0);
+        g_dup.adapter = adapter;
+        g_dup.output = output;
+        SetEvent(g_dup.ask);
+    }
+}
+
+// The count of a finished look at that output, once; -1 when none finished
+static i32 dup_take(i32 adapter, i32 output)
+{
+    if (InterlockedCompareExchange(&g_dup.done, 0, 1) != 1) return -1;
+    return g_dup.adapter == adapter && g_dup.output == output ? g_dup.presents : -1;
+}
+
+// Frozen, over one window of a game being played (`window_ms` long): the capture gave under one frame a second of
+// its own (`frames` written, `dups` of them repeats) while ScreenWatch saw the picture change in 6 or more looks. A
+// trickle of frames is a lost screen as much as none: an overlay or a notification still gets through. Or Desktop
+// Duplication, asked as the window before trickled, counted 10 or more pictures shown in its second (`presents`, -1
+// when none was taken), whatever this window got: a fullscreen game shown past the compositor is composited again
+// while Desktop Duplication looks, and the capture's frames in that second are only those.
+static bool cap_lost(i64 frames, i64 dups, u64 window_ms, i64 changes, i32 presents)
+{
+    if (presents >= 10) return true;
+    return (frames - dups) * 1000 < (i64)window_ms && changes >= 6;
+}
+
 static void run_name(wchar_t *out, i32 cap)
 {
     SYSTEMTIME t;
@@ -2727,6 +2822,7 @@ static DWORD WINAPI recorder_thread(void *)
         HMONITOR nudge = wgc && !s.hwnd ? (HMONITOR)(uintptr_t)s.hmonitor : 0;
         ScreenWatch watch = {};
         i64 window_changes = 0;
+        dup_take(s.gpu > 0 ? s.gpu - 1 : 0, s.dxgi_output); // an earlier run's look isn't this one's
 
         u64 started = GetTickCount64();
         bool announced = false, told_frame0 = false;
@@ -2962,15 +3058,25 @@ static DWORD WINAPI recorder_thread(void *)
                 stalled = true;
                 break;
             }
-            // Frozen: a game is being played, its picture changed in most seconds of the last 10 s, and yet every
-            // frame written repeated the one before. The capture lost it; a new capture picks it up again. A picture
-            // that stays the same gets no new frames either, and that is a still picture, so it keeps being recorded.
-            // While the capture waits for the buffer's drive it takes no new frames, which isn't its own fault.
+            // Frozen: a game is being played, its picture kept changing over the last 10 s (cap_lost), and yet
+            // nearly every frame written repeated the one before. The capture lost it; a new capture picks it up
+            // again. A picture that stays the same gets no new frames either, and that is a still picture, so it
+            // keeps being recorded. While the capture waits for the buffer's drive it takes no new frames, which
+            // isn't its own fault. A monitor's capture that trickles gets a Desktop Duplication look, read at the
+            // next window: it sees a game shown past the compositor (fullscreen) that the GDI look misses.
             u64 tick = GetTickCount64();
             if (tick - window_tick >= 10000) {
                 i64 f = cap->frames, d = cap->dups, dr = cap->drops, lt = cap->late, o = cap->out_us;
-                bool lost = drive == CAP_DRIVE_OK && f - window_frames <= d - window_dups &&
-                            watch.changes - window_changes >= 6;
+                i32 dup_adapter = s.gpu > 0 ? s.gpu - 1 : 0;
+                i32 presents = on_monitor ? dup_take(dup_adapter, s.dxgi_output) : -1;
+                bool trickle = ((f - window_frames) - (d - window_dups)) * 1000 < (i64)(tick - window_tick);
+                bool lost = drive == CAP_DRIVE_OK && cap_lost(f - window_frames, d - window_dups, tick - window_tick,
+                                                              watch.changes - window_changes, presents);
+                if (presents >= 10)
+                    log_line("recorder: Desktop Duplication saw %d pictures in a second while the capture trickled",
+                             presents);
+                if (on_monitor && announced && now.s.game && drive == CAP_DRIVE_OK && trickle && !lost)
+                    dup_look(dup_adapter, s.dxgi_output);
                 window_changes = watch.changes;
                 f64 pace = window_out && o > window_out ? (f64)(o - window_out) / ((f64)(tick - window_tick) * 1000) : 0;
                 if (announced && now.s.game && pace > 0) {
@@ -3013,8 +3119,8 @@ static DWORD WINAPI recorder_thread(void *)
                         rec_post(REC_CAPTURE_FALLBACK, 0, "Graphics Capture froze twice: recording with Desktop "
                                  "Duplication");
                     } else {
-                        log_line("recorder: video frozen: the game's picture kept changing but no new frame came for "
-                                 "10 s; restarting the capture");
+                        log_line("recorder: video frozen: the game's picture kept changing but hardly a new frame "
+                                 "came for 10 s; restarting the capture");
                     }
                     capture_stop(cap, nudge);
                     frozen = true;

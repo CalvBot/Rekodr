@@ -15797,6 +15797,30 @@ TEST(test_screen_watch)
     T(u.changes == 0 && u.change_tick == 0);
 }
 
+// Frozen while a game is played, over a 10 s window at 60 fps: hardly a frame of the capture's own while the
+// recorder's look saw the picture change, or Desktop Duplication (asked as the window before trickled) counted its
+// pictures
+TEST(test_capture_lost)
+{
+    // A moving game: frames of its own, however the picture looks
+    T(!cap_lost(600, 0, 10000, 10, -1));
+    T(!cap_lost(600, 590, 10000, 10, -1)); // 10 of its own: one a second is enough
+    // Every frame a repeat, the picture changing: lost, as before
+    T(cap_lost(600, 600, 10000, 6, -1));
+    // A trickle (a game shown past the compositor, an overlay getting through): 3 of 600 its own
+    T(cap_lost(600, 597, 10000, 6, -1));
+    T(cap_lost(600, 597, 10000, 0, 60)); // the GDI look sees the same old picture; Desktop Duplication doesn't
+    T(cap_lost(0, 0, 10000, 0, 10));     // nothing written yet, and the screen shows pictures
+    // Desktop Duplication's look composites the game again, so the capture gets that second's frames: still lost
+    T(cap_lost(600, 540, 10000, 0, 60));
+    // A still picture: no changes seen and no pictures shown, or no Desktop Duplication look to go by
+    T(!cap_lost(600, 597, 10000, 0, -1));
+    T(!cap_lost(600, 597, 10000, 5, 9));
+    T(!cap_lost(0, 0, 10000, 0, 1)); // its first frame, as a look begins
+    // A window longer than 10 s (the recorder thread was late) allows as many frames of its own as seconds
+    T(cap_lost(1200, 1189, 20000, 6, -1) && !cap_lost(1200, 1180, 20000, 6, -1));
+}
+
 TEST(test_quality)
 {
     static Config c;
