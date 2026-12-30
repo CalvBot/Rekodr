@@ -15938,6 +15938,7 @@ TEST(test_capture_dup_take)
         g_dup.adapter = adapter, g_dup.output = output, g_dup.presents = presents;
         InterlockedExchange(&g_dup.done, 1);
     };
+    InterlockedExchange(&g_dup.done, 0);
     T(dup_take(0, 0) == -1); // none finished
     finished(0, 1, 42);
     T(dup_take(0, 1) == 42 && dup_take(0, 1) == -1);
