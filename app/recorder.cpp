@@ -327,6 +327,69 @@ static i32 rec_window_plan(u64 hwnd, u64 bad)
     return GetForegroundWindow() == w && !IsIconic(w) ? WIN_FRONT : WIN_NONE;
 }
 
+// Whether a window at `win` with style `style` covers the monitor at `mon` with no border: borderless fullscreen, the
+// monitor's rectangle exactly and no caption or sizing frame. The recorder is per-monitor DPI aware, so both are in
+// the same pixels.
+static bool covers_monitor(const RECT &win, const RECT &mon, LONG style)
+{
+    if (style & (WS_CAPTION | WS_THICKFRAME)) return false;
+    return win.left == mon.left && win.top == mon.top && win.right == mon.right && win.bottom == mon.bottom;
+}
+
+// Whether a monitor's capture is Desktop Duplication rather than Graphics Capture because the game covers it: capture on
+// auto, the monitor recorded rather than a game window, the game in front covering it borderless (`covers`), and
+// Desktop Duplication not failed to start twice since (`dxgi_fails`). Windows may show such a game past the compositor,
+// where Graphics Capture gets hardly a frame.
+static bool dxgi_for_cover(i32 capture, u64 hwnd, bool covers, i32 dxgi_fails)
+{
+    return capture == CAPTURE_AUTO && !hwnd && covers && dxgi_fails < 2;
+}
+
+// Window `w` is there, not minimised, and covers monitor `mon` borderless (covers_monitor)
+static bool window_covers(HWND w, u64 mon)
+{
+    RECT wr;
+    MONITORINFO mi = {sizeof mi};
+    return w && IsWindow(w) && !IsIconic(w) && GetWindowRect(w, &wr) &&
+           GetMonitorInfoW((HMONITOR)(uintptr_t)mon, &mi) && covers_monitor(wr, mi.rcMonitor, GetWindowLongW(w, GWL_STYLE));
+}
+
+// The window of the game being played (`exe`, lower case) that covers monitor `mon` borderless, 0 for none. `kept` is
+// the one found before: it covers until it closes, is minimised or no longer fills the monitor, whatever is in front
+// meanwhile (an alt-tab, the Game Bar, a prompt), as Desktop Duplication records the monitor either way. Else it's
+// the window in front, when it is the game's. A test copy never looks.
+// Which window covers: the one kept while it still covers (`kept_covers`), else the one in front when it covers
+enum { COVER_NONE, COVER_KEPT, COVER_FRONT };
+static i32 cover_pick(bool kept_covers, bool front_covers)
+{
+    return kept_covers ? COVER_KEPT : front_covers ? COVER_FRONT : COVER_NONE;
+}
+
+static HWND game_covering(const char *exe, u64 mon, HWND kept)
+{
+    if (!exe[0] || !mon || is_test_copy()) return 0;
+    bool kept_covers = window_covers(kept, mon);
+    HWND fg = kept_covers ? 0 : GetForegroundWindow();
+    i32 pick = cover_pick(kept_covers, window_covers(fg, mon));
+    if (pick == COVER_KEPT) return kept;
+    if (pick == COVER_NONE) return 0;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return 0;
+    wchar_t path[MAX_PATH];
+    DWORD len = MAX_PATH;
+    bool same = false;
+    if (QueryFullProcessImageNameW(h, 0, path, &len)) {
+        const wchar_t *base = wcsrchr(path, L'\\');
+        char name[MAX_PATH * 3];
+        wide_to_utf8(base ? base + 1 : path, name, sizeof name);
+        same = !_stricmp(name, exe);
+    }
+    CloseHandle(h);
+    return same ? fg : 0;
+}
+
 // The Windows build number ("26100"), as the registry has it.
 static void windows_build(char *out, i32 cap)
 {
@@ -2628,8 +2691,17 @@ static DWORD WINAPI recorder_thread(void *)
     Str64 failed_for = {}; // the encoder setting they failed under
     char forced_said[64] = ""; // the forced encoder whose giving way was last logged
     t_rec_beats = true;
+    // A game's window covers the recorded monitor borderless (game_covering), as last looked: that window, and its game
+    bool covered = false;
+    HWND cover_hwnd = 0;
+    Str64 cover_exe = {};
+    auto covering = [&](const RecSettings &rs) {
+        return rs.hwnd ? (HWND)0
+                       : game_covering(rs.game_exe.s, rs.hmonitor, strcmp(rs.game_exe.s, cover_exe.s) ? 0 : cover_hwnd);
+    };
     auto use_wgc = [&](const RecSettings &rs) {
         if (rs.test_source || rs.capture == CAPTURE_DXGI || !rs.hmonitor) return false;
+        if (dxgi_for_cover(rs.capture, rs.hwnd, covered, dxgi_fails)) return false;
         return rs.hwnd || rs.capture == CAPTURE_WGC || wgc_fails < 2; // only it can record a window
     };
     // A window that couldn't be recorded (it didn't start, or froze): rec_window_plan
@@ -2805,6 +2877,15 @@ static DWORD WINAPI recorder_thread(void *)
             tail_listed = true;
             cap_list_dead_tail(video_dir, run);
         }
+        bool was_covered = covered;
+        bool wgc_before = use_wgc(s);
+        cover_hwnd = covering(s);
+        covered = cover_hwnd != 0;
+        if (covered) cover_exe = s.game_exe;
+        if (covered != was_covered && use_wgc(s) != wgc_before) // said only when the capture changes with it
+            log_line(covered ? "recorder: %s covers its monitor borderless: recording it with Desktop Duplication"
+                             : "recorder: %s no longer covers its monitor: back to the usual capture",
+                     cover_exe.s);
         bool wgc = use_wgc(s);
         char fitted[32];
         rec_fit(&s, vendor, fitted);
@@ -2824,10 +2905,16 @@ static DWORD WINAPI recorder_thread(void *)
         ScreenWatch watch = {};
         i64 window_changes = 0;
         dup_take(s.gpu > 0 ? s.gpu - 1 : 0, s.dxgi_output); // an earlier run's look isn't this one's
+        u64 dup_quiet_until = 0;
 
         u64 started = GetTickCount64();
         bool announced = false, told_frame0 = false;
         bool frozen = false, idle = false, renewed = false;
+        // A game's window started or stopped covering the monitor (game_covering): the run ends for one with the other
+        // capture. `cover_seen` is the looks in a row that differed, `cover_tick` the last look.
+        bool cover_switch = false;
+        i32 cover_seen = 0;
+        u64 cover_tick = started;
         // A renewal asked of the capture (cap->renew), and when; the nudge window runs until it's done
         u64 renew_asked = 0, renew_done = 0;
         Nudge renew_nudge = {};
@@ -3059,6 +3146,27 @@ static DWORD WINAPI recorder_thread(void *)
                 stalled = true;
                 break;
             }
+            // Once a second: a game's window started or stopped covering the monitor borderless. Two looks in a
+            // row that say so end the run when the capture would be the other one (use_wgc).
+            if (!s.hwnd && GetTickCount64() - cover_tick >= 1000) {
+                cover_tick = GetTickCount64();
+                RecSettings look = now.s;
+                look.hmonitor = s.hmonitor;
+                bool c = covering(look) != 0;
+                cover_seen = c != covered ? cover_seen + 1 : 0;
+                if (cover_seen >= 2) {
+                    bool was = covered;
+                    covered = c;
+                    bool other = use_wgc(s) != wgc;
+                    covered = was; // taken again, and logged, as the next run starts
+                    cover_seen = 0;
+                    if (other) {
+                        capture_stop(cap, nudge);
+                        cover_switch = renewed = true;
+                        break;
+                    }
+                }
+            }
             // Frozen: a game is being played, its picture kept changing over the last 10 s (cap_lost), and yet
             // nearly every frame written repeated the one before. The capture lost it; a new capture picks it up
             // again. A picture that stays the same gets no new frames either, and that is a still picture, so it
@@ -3076,7 +3184,10 @@ static DWORD WINAPI recorder_thread(void *)
                 if (presents >= 10)
                     log_line("recorder: Desktop Duplication saw %d pictures in a second while the capture trickled",
                              presents);
-                if (on_monitor && announced && now.s.game && drive == CAP_DRIVE_OK && trickle && !lost)
+                // A look that saw a still screen (a game paused on one) waits a minute before the next
+                if (presents >= 0 && presents < 10) dup_quiet_until = tick + 60000;
+                if (on_monitor && announced && now.s.game && drive == CAP_DRIVE_OK && trickle && !lost &&
+                    tick >= dup_quiet_until)
                     dup_look(dup_adapter, s.dxgi_output);
                 window_changes = watch.changes;
                 f64 pace = window_out && o > window_out ? (f64)(o - window_out) / ((f64)(tick - window_tick) * 1000) : 0;
@@ -3187,7 +3298,7 @@ static DWORD WINAPI recorder_thread(void *)
             log_line("recorder: that game's window couldn't be recorded (%s): recording its monitor while it's in "
                      "front",
                      frozen ? "no new frames" : rec_why(*cap));
-        } else if (wgc && s.capture == CAPTURE_AUTO && !announced && !frozen && code >= 0) {
+        } else if (wgc && s.capture == CAPTURE_AUTO && !announced && !frozen && !cover_switch && code >= 0) {
             // Didn't get going: a Windows without Graphics Capture.
             if (++wgc_fails == 2) {
                 dxgi_fails = 0;
@@ -3197,7 +3308,7 @@ static DWORD WINAPI recorder_thread(void *)
             }
         } else if (wgc && announced && !frozen) {
             wgc_fails = 0;
-        } else if (!wgc && s.capture == CAPTURE_AUTO && !announced && code >= 0) {
+        } else if (!wgc && s.capture == CAPTURE_AUTO && !announced && !cover_switch && code >= 0) {
             if (++dxgi_fails == 2) {
                 wgc_fails = 0;
                 last_frozen = 0;

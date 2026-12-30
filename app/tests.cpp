@@ -15797,6 +15797,35 @@ TEST(test_screen_watch)
     T(u.changes == 0 && u.change_tick == 0);
 }
 
+// A borderless fullscreen game covers its monitor: the monitor's rectangle exactly, with no caption or sizing frame.
+// While it does, capture on auto records that monitor with Desktop Duplication.
+TEST(test_capture_cover)
+{
+    RECT mon = {0, 0, 2560, 1440}, side = {2560, 513, 4480, 1593};
+    LONG borderless = WS_POPUP | WS_VISIBLE, framed = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+    T(covers_monitor(mon, mon, borderless));
+    T(covers_monitor(side, side, borderless));
+    T(!covers_monitor({0, 0, 2559, 1440}, mon, borderless));  // 1 px short
+    T(!covers_monitor({1, 0, 2561, 1440}, mon, borderless));  // 1 px over
+    T(!covers_monitor({0, 0, 2560, 1441}, mon, borderless));
+    T(!covers_monitor(side, mon, borderless));                // on another monitor
+    T(!covers_monitor({-8, -8, 2568, 1448}, mon, framed));    // a maximised window's frame hangs over the edges
+    T(!covers_monitor(mon, mon, framed));                     // the size, with a frame
+    T(!covers_monitor(mon, mon, WS_POPUP | WS_THICKFRAME));   // a sizing border
+    T(!covers_monitor(mon, mon, WS_POPUP | WS_CAPTION));
+    // The window that covers: the game's, kept while it does, whatever comes in front
+    T(cover_pick(false, true) == COVER_FRONT);  // the game in front, borderless: it starts covering
+    T(cover_pick(true, false) == COVER_KEPT);   // alt-tab, the Game Bar or a prompt in front: still covered
+    T(cover_pick(true, true) == COVER_KEPT);
+    T(cover_pick(false, false) == COVER_NONE);  // minimised, closed or made windowed, and nothing else covering
+    // The switch: only on auto, only for the monitor, only while covered, and not once Desktop Duplication failed
+    T(dxgi_for_cover(CAPTURE_AUTO, 0, true, 0) && dxgi_for_cover(CAPTURE_AUTO, 0, true, 1));
+    T(!dxgi_for_cover(CAPTURE_AUTO, 0, false, 0));       // the game left, or stopped covering
+    T(!dxgi_for_cover(CAPTURE_WGC, 0, true, 0));         // Graphics Capture picked by hand
+    T(!dxgi_for_cover(CAPTURE_AUTO, 0x1234, true, 0));   // the game's window is recorded: only Graphics Capture can
+    T(!dxgi_for_cover(CAPTURE_AUTO, 0, true, 2));        // Desktop Duplication didn't start twice
+}
+
 // Frozen while a game is played, over a 10 s window at 60 fps: hardly a frame of the capture's own while the
 // recorder's look saw the picture change, or Desktop Duplication (asked as the window before trickled) counted its
 // pictures
