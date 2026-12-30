@@ -14,6 +14,8 @@ Rekodr opens its window when you start it yourself
 The webcam in a saved clip is in time with the game from its first frame, also when the clip starts partway into the recording
 A mic on Clean and Steady no longer takes a quiet speaker out as noise
 Share fails at once and says why when your bucket refuses the upload, and a short blip gets one more try
+A game played borderless over the whole monitor no longer freezes in the recording
+Clip pages no longer ask you to sign in again and again
 
 # 0.4.1
 Hotkeys for markers; recording and opening each one hotkey with a choice
