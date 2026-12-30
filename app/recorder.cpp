@@ -354,10 +354,6 @@ static bool window_covers(HWND w, u64 mon)
            GetMonitorInfoW((HMONITOR)(uintptr_t)mon, &mi) && covers_monitor(wr, mi.rcMonitor, GetWindowLongW(w, GWL_STYLE));
 }
 
-// The window of the game being played (`exe`, lower case) that covers monitor `mon` borderless, 0 for none. `kept` is
-// the one found before: it covers until it closes, is minimised or no longer fills the monitor, whatever is in front
-// meanwhile (an alt-tab, the Game Bar, a prompt), as Desktop Duplication records the monitor either way. Else it's
-// the window in front, when it is the game's. A test copy never looks.
 // Which window covers: the one kept while it still covers (`kept_covers`), else the one in front when it covers
 enum { COVER_NONE, COVER_KEPT, COVER_FRONT };
 static i32 cover_pick(bool kept_covers, bool front_covers)
@@ -365,6 +361,10 @@ static i32 cover_pick(bool kept_covers, bool front_covers)
     return kept_covers ? COVER_KEPT : front_covers ? COVER_FRONT : COVER_NONE;
 }
 
+// The window of the game being played (`exe`, lower case) that covers monitor `mon` borderless, 0 for none. `kept` is
+// the one found before: it covers until it closes, is minimised or no longer fills the monitor, whatever is in front
+// meanwhile (an alt-tab, the Game Bar, a prompt), as Desktop Duplication records the monitor either way. Else it's
+// the window in front, when it is the game's. A test copy never looks.
 static HWND game_covering(const char *exe, u64 mon, HWND kept)
 {
     if (!exe[0] || !mon || is_test_copy()) return 0;
