@@ -15904,6 +15904,48 @@ TEST(test_capture_cover)
     T(!cover_at_start(false, false, false, [] { return true; }));
 }
 
+// window_covers on real windows, none of them shown: one at the monitor's rectangle with no frame covers it; a framed
+// one, one a pixel short and a closed one don't; a minimised one counts only as the window kept
+TEST(test_capture_cover_window)
+{
+    HMONITOR hm = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi = {sizeof mi};
+    T(GetMonitorInfoW(hm, &mi));
+    u64 mon = (u64)(uintptr_t)hm;
+    RECT m = mi.rcMonitor;
+    i32 w = m.right - m.left, h = m.bottom - m.top;
+    HWND fills = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, m.left, m.top, w, h, 0, 0, 0, 0);
+    HWND framed = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW, m.left, m.top, w, h, 0, 0, 0, 0);
+    HWND short_ = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, m.left, m.top, w - 1, h, 0, 0, 0, 0);
+    HWND iconic = CreateWindowExW(0, L"STATIC", L"", WS_POPUP | WS_MINIMIZE, m.left, m.top, w, h, 0, 0, 0, 0);
+    T(fills && framed && short_ && iconic && !IsWindowVisible(fills) && IsIconic(iconic));
+    T(window_covers(fills, mon, false) && window_covers(fills, mon, true));
+    T(!window_covers(framed, mon, false) && !window_covers(short_, mon, true));
+    T(window_covers(iconic, mon, true));   // the game kept, minimised by its alt-tab: still covers
+    T(!window_covers(iconic, mon, false)); // a minimised window in front never starts covering
+    T(!window_covers(0, mon, true));
+    DestroyWindow(framed);
+    DestroyWindow(short_);
+    DestroyWindow(iconic);
+    DestroyWindow(fills);
+    T(!window_covers(fills, mon, true)); // closed
+}
+
+// dup_take hands a finished Desktop Duplication look over once, and only for the output it looked at
+TEST(test_capture_dup_take)
+{
+    auto finished = [](i32 adapter, i32 output, i32 presents) {
+        g_dup.adapter = adapter, g_dup.output = output, g_dup.presents = presents;
+        InterlockedExchange(&g_dup.done, 1);
+    };
+    T(dup_take(0, 0) == -1); // none finished
+    finished(0, 1, 42);
+    T(dup_take(0, 1) == 42 && dup_take(0, 1) == -1);
+    finished(1, 0, 30);
+    T(dup_take(0, 0) == -1 && dup_take(1, 0) == -1); // another output's look is dropped, not kept
+    InterlockedExchange(&g_dup.done, 0);
+}
+
 // Frozen while a game is played, over a 10 s window at 60 fps: hardly a frame of the capture's own while the
 // recorder's look saw the picture change, or Desktop Duplication (asked as the window before trickled) counted its
 // pictures
