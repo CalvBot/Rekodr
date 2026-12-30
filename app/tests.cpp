@@ -30044,12 +30044,15 @@ TEST(test_update_away_default)
 
 TEST(test_update_check_now)
 {
-    wchar_t temp[MAX_PATH], home[MAX_PATH] = {}, api[MAX_PATH] = {}, keyenv[160] = {};
-    GetTempPathW(MAX_PATH, temp);
+    wchar_t home[MAX_PATH] = {}, api[MAX_PATH] = {}, keyenv[160] = {};
     DWORD had_home = GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH);
     DWORD had_api = GetEnvironmentVariableW(L"REKODR_UPDATE_API", api, MAX_PATH);
     DWORD had_key = GetEnvironmentVariableW(L"REKODR_UPDATE_KEY", keyenv, COUNT(keyenv));
-    SetEnvironmentVariableW(L"REKODR_HOME", temp); // a test copy: plain http to this PC, its own feed and key
+    // A test copy (plain http to this PC, its own feed and key) whose home is the folder beside tests.exe: the version
+    // folders an update unpacks there are its own, so a stopped unpack's .part goes, also from a build folder outside
+    // %TEMP%
+    Path beside = update_beside(L"");
+    SetEnvironmentVariableW(L"REKODR_HOME", beside.s);
     TestCache cache;
     TestWeb w = {};
     HANDLE thread = 0;
@@ -30133,8 +30136,7 @@ TEST(test_update_check_now)
     T(!strncmp(text, "Up to date. Checked at ", 23));
     T(!g_update.refused && update_next_wait() == UPDATE_DAY_MS); // a good check: a day on
 
-    // The version folder a download unpacks into, beside tests.exe. A test copy's own deletes leave it when that is
-    // outside its home (as on a build server), so the test clears it itself.
+    // The version folder a download unpacks into, beside tests.exe, cleared by the test between its steps
     Path unpacked = update_beside(L"99.1.0"), unpacking = {};
     swprintf(unpacking.s, MAX_PATH, L"%s.part", unpacked.s);
     auto clear_unpacked = [&] { return remove_tree(unpacked) && remove_tree(unpacking); };
