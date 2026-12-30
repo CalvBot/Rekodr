@@ -15797,8 +15797,14 @@ TEST(test_screen_watch)
     T(u.changes == 0 && u.change_tick == 0);
 }
 
+// cover_probe's probes in test_capture_cover: Desktop Duplication that starts, and one that can't
+static i32 g_cover_probes;
+static i32 cover_probe_starts(i32, i32, u32 ms) { g_cover_probes++; return ms ? -1 : 0; }
+static i32 cover_probe_refused(i32, i32, u32) { g_cover_probes++; return -1; }
+
 // A borderless fullscreen game covers its monitor: the monitor's rectangle exactly, with no caption or sizing frame.
-// While it does, capture on auto records that monitor with Desktop Duplication.
+// While it does, capture on auto records that monitor with Desktop Duplication, when it can start there.
+
 TEST(test_capture_cover)
 {
     RECT mon = {0, 0, 2560, 1440}, side = {2560, 513, 4480, 1593};
@@ -15831,6 +15837,17 @@ TEST(test_capture_cover)
     T(!dxgi_for_cover(CAPTURE_WGC, 0, true, 0));         // Graphics Capture picked by hand
     T(!dxgi_for_cover(CAPTURE_AUTO, 0x1234, true, 0));   // the game's window is recorded: only Graphics Capture can
     T(!dxgi_for_cover(CAPTURE_AUTO, 0, true, 2));        // Desktop Duplication didn't start twice
+    // Before the switch, a probe: Desktop Duplication that can start there switches; one that can't counts as two
+    // failed starts, so Graphics Capture goes on and the probe isn't asked again
+    i32 fails = 0;
+    T(cover_probe(CAPTURE_AUTO, 0, &fails, cover_probe_starts, 0, 0) && fails == 0);
+    T(cover_probe(CAPTURE_AUTO, 0, &(fails = 1), cover_probe_starts, 0, 0) && fails == 1);
+    g_cover_probes = 0;
+    T(!cover_probe(CAPTURE_AUTO, 0, &(fails = 0), cover_probe_refused, 0, 0) && fails == 2);
+    T(!dxgi_for_cover(CAPTURE_AUTO, 0, true, fails));
+    T(!cover_probe(CAPTURE_AUTO, 0, &fails, cover_probe_refused, 0, 0) && g_cover_probes == 1); // not asked again
+    T(!cover_probe(CAPTURE_WGC, 0, &(fails = 0), cover_probe_starts, 0, 0) && fails == 0);     // no switch to ask for
+    T(!cover_probe(CAPTURE_AUTO, 0x1234, &fails, cover_probe_starts, 0, 0) && fails == 0);
 }
 
 // Frozen while a game is played, over a 10 s window at 60 fps: hardly a frame of the capture's own while the
