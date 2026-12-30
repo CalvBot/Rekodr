@@ -15868,26 +15868,31 @@ TEST(test_capture_cover)
     // failed start and waits a minute for the next probe; two give up, and Graphics Capture goes on
     i32 fails = 0;
     u64 after = 0;
-    T(cover_probe(CAPTURE_AUTO, 0, &fails, &after, 1000, cover_probe_starts, 0, 0) && fails == 0 && !after);
-    T(cover_probe(CAPTURE_AUTO, 0, &(fails = 1), &after, 1000, cover_probe_starts, 0, 0) && fails == 1);
+    T(cover_probe(CAPTURE_AUTO, 0, &fails, &after, 1000, false, cover_probe_starts, 0, 0) && fails == 0 && !after);
+    T(cover_probe(CAPTURE_AUTO, 0, &(fails = 1), &after, 1000, false, cover_probe_starts, 0, 0) && fails == 1);
     g_cover_probes = 0;
-    T(!cover_probe(CAPTURE_AUTO, 0, &(fails = 0), &after, 1000, cover_probe_refused, 0, 0) && fails == 1);
+    T(!cover_probe(CAPTURE_AUTO, 0, &(fails = 0), &after, 1000, false, cover_probe_refused, 0, 0) && fails == 1);
     T(after == 61000);
-    T(!cover_probe(CAPTURE_AUTO, 0, &fails, &after, 60999, cover_probe_starts, 0, 0) && g_cover_probes == 1);
-    T(cover_probe(CAPTURE_AUTO, 0, &fails, &after, 61000, cover_probe_starts, 0, 0)); // taken only for a moment
-    T(!cover_probe(CAPTURE_AUTO, 0, &fails, &after, 61000, cover_probe_refused, 0, 0) && fails == 2); // twice
+    T(!cover_probe(CAPTURE_AUTO, 0, &fails, &after, 60999, false, cover_probe_starts, 0, 0) && g_cover_probes == 1);
+    T(cover_probe(CAPTURE_AUTO, 0, &fails, &after, 61000, false, cover_probe_starts, 0, 0)); // taken only for a moment
+    T(!cover_probe(CAPTURE_AUTO, 0, &fails, &after, 61000, false, cover_probe_refused, 0, 0) && fails == 2); // twice
     T(!dxgi_for_cover(CAPTURE_AUTO, 0, true, fails));
     g_cover_probes = 0;
-    T(!cover_probe(CAPTURE_AUTO, 0, &fails, &after, 999999, cover_probe_refused, 0, 0) && !g_cover_probes);
+    T(!cover_probe(CAPTURE_AUTO, 0, &fails, &after, 999999, false, cover_probe_refused, 0, 0) && !g_cover_probes);
     after = 0;
-    T(!cover_probe(CAPTURE_WGC, 0, &(fails = 0), &after, 1000, cover_probe_starts, 0, 0) && !g_cover_probes);
-    T(!cover_probe(CAPTURE_AUTO, 0x1234, &fails, &after, 1000, cover_probe_starts, 0, 0) && !g_cover_probes);
+    T(!cover_probe(CAPTURE_WGC, 0, &(fails = 0), &after, 1000, false, cover_probe_starts, 0, 0) && !g_cover_probes);
+    T(!cover_probe(CAPTURE_AUTO, 0x1234, &fails, &after, 1000, false, cover_probe_starts, 0, 0) && !g_cover_probes);
+    // While our own Desktop Duplication look runs, Windows would refuse the probe: it waits, with no fail counted,
+    // and the next look asks
+    T(!cover_probe(CAPTURE_AUTO, 0, &(fails = 0), &after, 1000, true, cover_probe_refused, 0, 0));
+    T(fails == 0 && after == 0 && !g_cover_probes);
+    T(cover_probe(CAPTURE_AUTO, 0, &fails, &after, 2000, false, cover_probe_starts, 0, 0) && g_cover_probes == 1);
     // A run that starts with the game covering: covered (Desktop Duplication) only when the probe passes, or the
     // last run was covered or just probed; a refused or held-off probe at 0 fails records it with Graphics Capture
     fails = 0, after = 0;
     auto start = [&](bool was, bool probed, i32 (*probe)(i32, i32, u32), u64 now) {
         return cover_at_start(true, was, probed, [&] {
-            return cover_probe(CAPTURE_AUTO, 0, &fails, &after, now, probe, 0, 0);
+            return cover_probe(CAPTURE_AUTO, 0, &fails, &after, now, false, probe, 0, 0);
         });
     };
     T(!start(false, false, cover_probe_refused, 1000) && fails == 1);
