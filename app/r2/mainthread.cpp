@@ -1506,7 +1506,7 @@ static R2Usage r2_usage()
     u.stop_amount = g_r2.stop_amount;
     str_set(u.stop_items, g_r2.stop_items);
     u.worker_requests = u.usage_us ? g_r2.fetched.rekodr_requests : -1;
-    u.workers_paid = g_r2.workers_paid;
+    u.workers_paid = g_r2.workers_paid > 0;
     u.limit_bytes = r2_cap_locked();
     u.other_bytes = r2_others_locked();
     if (r2_ready() && (!g_r2.usage_asked_us || now - g_r2.usage_asked_us > R2_USAGE_EVERY_US)) {

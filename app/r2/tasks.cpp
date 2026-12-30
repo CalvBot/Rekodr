@@ -105,7 +105,7 @@ static void r2_run_usage(const R2Task &t)
         str_set(g_r2.stop_why, st.stop);
         g_r2.stop_amount = st.amount;
         str_set(g_r2.stop_items, st.items);
-        if (st.paid >= 0) g_r2.workers_paid = st.paid == 1;
+        if (st.paid >= 0) g_r2.workers_paid = st.paid == 1 ? 1 : -1;
         r2_load_locked();
         for (i32 i = 0; i < g_r2.count; i++) {
             R2Share &sh = g_r2.shares[i];

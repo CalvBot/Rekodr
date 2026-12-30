@@ -426,7 +426,10 @@ static void wu_report(const char *worker, const char *back_to, const char *check
 static bool wu_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, char *why, i32 cap)
 {
     if (r2_status().state == R2_SETUP_BUSY) return snprintf(why, cap, "sharing is being set up"), false;
-    return r2_worker_deploy(c, token, parts, 2, false, why, cap);
+    AcquireSRWLockShared(&g_r2.lock);
+    i32 plan = g_r2.workers_paid > 0 ? 1 : g_r2.workers_paid < 0 ? 0 : -1; // as the Worker's cron last read it
+    ReleaseSRWLockShared(&g_r2.lock);
+    return r2_worker_deploy(c, token, parts, 2, false, plan, why, cap);
 }
 
 static void wu_parts(const WorkerRelease &r, R2WorkerPart parts[2])

@@ -687,8 +687,9 @@ static void worker_setup_free();                        // workerupd.cpp
 // Gives the account its workers.dev subdomain when it has none, then puts the feed's newest Worker for this app on it
 // (worker_setup_release) with the bucket's keys and turns on the Worker's address: Cloudflare takes no Worker on an account without a subdomain. Sets
 // c->public_url; false once the status says what went wrong. `token` is the sign-in's access token: Rekodr's own
-// can't change Workers. A refusal gets a few tries, each wait twice the last.
-static bool r2_worker_setup(R2Conf *c, const char *token)
+// can't change Workers. `plan` is the account's Workers plan (r2_workers_plan). A refusal gets a few tries, each
+// wait twice the last.
+static bool r2_worker_setup(R2Conf *c, const char *token, i32 plan)
 {
     static char resp[16384];
     char path[256], why[300] = "";
@@ -768,7 +769,7 @@ static bool r2_worker_setup(R2Conf *c, const char *token)
     bool ok = false;
     for (i32 i = 0, wait = 2000; i < TRIES && !g_r2.stop; i++, wait *= 2) {
         if (i && !wait_unless(&g_r2.stop, (u32)wait)) break;
-        ok = r2_worker_deploy(*c, token, parts, 2, true, why, sizeof why);
+        ok = r2_worker_deploy(*c, token, parts, 2, true, plan, why, sizeof why);
         if (ok || r2_names_subdomain(why) || (!strstr(why, " 401") && !strstr(why, " 403"))) break;
     }
     if (!ok) {
@@ -974,7 +975,8 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     r2_cred_tidy();
     R2Reinstall re = {};
     if (t.reinstall && !r2_reinstall_clear(*c, bearer, &re)) return false;
-    bool ok = r2_worker_setup(c, bearer);
+    // The sign-in can't read the plan (it has no Billing Read): the cron token can
+    bool ok = r2_worker_setup(c, bearer, r2_workers_plan(*c, token));
     if (ok && !r2_worker_watch(*c, bearer, token)) {
         r2_set_status(R2_SETUP_FAILED, "Couldn't give the clip pages their usage watch: try again");
         ok = false;

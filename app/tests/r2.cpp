@@ -970,7 +970,8 @@ TEST(test_r2_cost_guard)
         snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"no route\"}]}");
         return 404;
     };
-    bool keep_paid = g_r2.workers_paid, keep_ia = g_r2.ia;
+    i8 keep_paid = g_r2.workers_paid;
+    bool keep_ia = g_r2.ia;
     i64 keep_billing = g_r2.billing_us, keep_usage = g_r2.usage_us, keep_ia_us = g_r2.ia_us;
     R2Fetched keep_fetched = g_r2.fetched;
     u8 keep_wjobs = g_r2.wjobs;
@@ -993,7 +994,7 @@ TEST(test_r2_cost_guard)
     T(g_r2.fetched.rekodr_requests == 80000 && g_r2.fetched.account_reads == 5000 && g_r2.fetched.bytes == 1000);
     T(!strcmp(g_r2.stop_why, "charged") && fabs(g_r2.stop_amount - 0.03) < 1e-9 &&
       !strcmp(g_r2.stop_items, "R2 Storage $0.02, Workers $0.01"));
-    T(g_r2.usage_us && g_r2.billing_us && g_r2.workers_paid && g_r2.wjobs == R2_WJ_RECOUNT);
+    T(g_r2.usage_us && g_r2.billing_us && g_r2.workers_paid == 1 && g_r2.wjobs == R2_WJ_RECOUNT);
     AcquireSRWLockShared(&g_r2.lock);
     T(r2_stopped_locked("charged") && !r2_stopped_locked("reads"));
     ReleaseSRWLockShared(&g_r2.lock);

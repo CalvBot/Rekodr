@@ -19086,10 +19086,10 @@ static u32 addr_api_fake(const char *method, const char *where, const char *body
 }
 
 // The Worker step's calls, in order (each "METHOD what"): the account's subdomain, made when it has none, comes before
-// the Worker; Cloudflare refuses to make one when g_wsub_refuse.
+// the Worker; Cloudflare refuses to make one when g_wsub_refuse. g_wsub_plan_reads counts reads of the subscriptions.
 static bool g_wsub_refuse;
 static char g_wsub_log[32][48];
-static i32 g_wsub_calls;
+static i32 g_wsub_calls, g_wsub_plan_reads;
 static i32 wsub_find(const char *line)
 {
     for (i32 i = 0; i < g_wsub_calls; i++)
@@ -19103,6 +19103,7 @@ static u32 wsub_api_fake(const char *method, const char *where, const char *, ch
                        : strstr(where, "/workers/scripts/rekodr")      ? "worker"
                                                                        : "other";
     if (g_wsub_calls < 32) snprintf(g_wsub_log[g_wsub_calls++], 48, "%s %s", method, what);
+    if (strstr(where, "/subscriptions")) g_wsub_plan_reads++;
     if (!strcmp(what, "subdomain") && !strcmp(method, "GET")) {
         snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10007,\"message\":\"Not found\"}]}");
         return 404;
@@ -19196,7 +19197,8 @@ TEST(test_r2_worker_subdomain)
     // An account with no subdomain: it's made, then the Worker goes up and gets its address there
     g_wsub_calls = 0;
     g_wsub_refuse = false;
-    T(r2_worker_setup(&c, "token"));
+    g_wsub_plan_reads = 0;
+    T(r2_worker_setup(&c, "token", -1));
     i32 made = wsub_find("PUT subdomain"), worker = wsub_find("PUT worker");
     T(wsub_find("GET subdomain") == 0 && made > 0 && worker > made && wsub_find("POST address") > worker);
     T(!strcmp(c.public_url, "https://rekodr.made1.workers.dev"));
@@ -19208,6 +19210,28 @@ TEST(test_r2_worker_subdomain)
     char *kept = read_file(path_join(wu_dir(), L"good.json").s, &kept_len);
     T(kept && !strcmp(kept, g_wsub_feed));
     free(kept);
+    // The plan comes from setup's cron token or the Worker's own read, never from the sign-in, which can't read it:
+    // not known, the Worker goes up without its day count; on the free plan with it, on Workers Paid without
+    T(r2_count_deployed(c) == 0 && g_wsub_plan_reads == 0);
+    T(r2_worker_setup(&c, "token", 0) && r2_count_deployed(c) == 1);
+    T(r2_worker_setup(&c, "token", 1) && r2_count_deployed(c) == 0);
+    {
+        i8 keep_paid = g_r2.workers_paid;
+        R2Status keep_status = g_r2.status;
+        g_r2.status = {};
+        char why[300];
+        g_r2.workers_paid = -1; // the Worker read the free plan: its deploy again has the day count
+        T(worker_release_redeploy(c, "token", why, sizeof why) && r2_count_deployed(c) == 1);
+        g_r2.workers_paid = 1;
+        T(worker_release_redeploy(c, "token", why, sizeof why) && r2_count_deployed(c) == 0);
+        g_r2.workers_paid = 0; // not read yet: without
+        T(r2_worker_setup(&c, "token", 0) && r2_count_deployed(c) == 1);
+        g_r2.status = {};
+        T(worker_release_redeploy(c, "token", why, sizeof why) && r2_count_deployed(c) == 0);
+        T(g_wsub_plan_reads == 0);
+        g_r2.workers_paid = keep_paid;
+        g_r2.status = keep_status;
+    }
 
     // No release in the feed reads this app's pages, or the feed can't be reached: setup stops before the Worker,
     // saying which
@@ -19217,7 +19241,7 @@ TEST(test_r2_worker_subdomain)
         if (k == 2) g_wsub_feed_status = 0;
         g_wsub_calls = 0;
         c.public_url[0] = 0;
-        T(!r2_worker_setup(&c, "token"));
+        T(!r2_worker_setup(&c, "token", -1));
         T(g_wsub_calls == 0 && g_r2.status.state == R2_SETUP_FAILED &&
           !strcmp(g_r2.status.text, k < 2 ? R2_TOO_OLD : R2_NO_SERVICE));
     }
@@ -19228,7 +19252,7 @@ TEST(test_r2_worker_subdomain)
         g_gamedb.service[0] = 0;
         wu_fetch_fake = 0;
         g_wsub_calls = 0;
-        T(!r2_worker_setup(&c, "token") && g_wsub_calls == 0 && !strcmp(g_r2.status.text, R2_NEEDS_SERVICE));
+        T(!r2_worker_setup(&c, "token", -1) && g_wsub_calls == 0 && !strcmp(g_r2.status.text, R2_NEEDS_SERVICE));
         wu_fetch_fake = wsub_feed;
         str_set(g_gamedb.service, service);
     }
@@ -19236,7 +19260,7 @@ TEST(test_r2_worker_subdomain)
     test_worker_release(pair, "1.3.2", "1", g_wsub_feed, sizeof g_wsub_feed);
     g_wsub_feed[strlen(g_wsub_feed) - 4] ^= 1;
     g_wsub_feed_status = 200;
-    T(!r2_worker_setup(&c, "token") && !strcmp(g_r2.status.text, R2_NO_SERVICE));
+    T(!r2_worker_setup(&c, "token", -1) && !strcmp(g_r2.status.text, R2_NO_SERVICE));
     test_worker_release(pair, "1.3.1", "1", g_wsub_feed, sizeof g_wsub_feed);
 
     // Cloudflare won't make one: no Worker, one try, and the status says to open Workers in
@@ -19245,7 +19269,7 @@ TEST(test_r2_worker_subdomain)
     g_wsub_refuse = true;
     g_r2.retry = false;
     c.public_url[0] = 0;
-    T(!r2_worker_setup(&c, "token"));
+    T(!r2_worker_setup(&c, "token", -1));
     T(wsub_find("PUT worker") < 0 && g_wsub_calls == 2 && g_r2.status.state == R2_SETUP_FAILED && g_r2.retry);
     T(strstr(g_r2.status.text, "workers.dev") &&
       !strcmp(g_r2.status.fix, "https://dash.cloudflare.com/acct/workers-and-pages"));

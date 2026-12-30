@@ -316,7 +316,7 @@ static struct {
     char     stop_items[200]; // what was charged, for what: "R2 Storage $0.02, Workers $0.50"
     bool     ia;         // the bucket stores or moves files as Infrequent Access (r2_bucket_ia): links stop
     i64      ia_us;      // when that was last read, 0 = never
-    bool     workers_paid; // the Worker's read of the subscriptions shows Workers Paid
+    i8       workers_paid; // the Worker's read of the subscriptions: 1 Workers Paid, -1 the free plan, 0 not read
     bool     worker_bad; // the clip pages' address answers, but not as the Worker (its /_check): Reinstall Worker
     i8       has_key;   // this PC's upload key: 0 unknown, 1 yes, -1 no
     i8       signed_in; // the same for the sign-in's refresh token

@@ -540,8 +540,8 @@ static bool r2_parse_workers_paid(const char *resp)
     return false;
 }
 
-// The account's Workers plan from its subscriptions: 1 Workers Paid (r2_parse_workers_paid), 0 the free plan, -1
-// they couldn't be read.
+// The account's Workers plan from its subscriptions, read with `token`, which needs Billing Read (the Worker's cron
+// token; the sign-in's can't): 1 Workers Paid (r2_parse_workers_paid), 0 the free plan, -1 they couldn't be read.
 static i32 r2_workers_plan(const R2Conf &c, const char *token)
 {
     i32 cap = 1 << 18;
@@ -649,17 +649,16 @@ static bool r2_worker_watch(const R2Conf &c, const char *token, const char *cron
 // Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with `token`, the sign-in's
 // access token, and the settings in `c` (r2_conf). With `keys`, it gets no secrets; without, the ones it has
 // stay. The code is a release of clips/worker.js from the feed (workerupd.cpp); it must export DayCount and Gate.
-// The Gate is bound on every plan; the day count only on Workers' free plan (r2_workers_plan, read with `token`):
-// there, going past its free requests costs nothing, where on Workers Paid each count would be a billed request; a plan
-// that can't be read counts as paid. A Worker without R2_WORKER_TAG (r2_worker_tag) is moved on to it
-// (r2_worker_meta); when the account's Worker list couldn't be read and that was refused, the upload is tried again
-// as a Worker that has it. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
-// take it. Blocking: any thread but the UI's; it takes no lock.
-static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *why,
-                             i32 why_cap)
+// The Gate is bound on every plan; the day count only on Workers' free plan, `plan` 0 (1 Workers Paid, -1 not
+// known; r2_workers_plan): there, going past its free requests costs nothing, where on Workers Paid each count would
+// be a billed request; a plan that isn't known counts as paid. A Worker without R2_WORKER_TAG (r2_worker_tag) is
+// moved on to it (r2_worker_meta); when the account's Worker list couldn't be read and that was refused, the upload
+// is tried again as a Worker that has it. Which way it went is noted (r2_count_deployed). False with `why` when
+// Cloudflare didn't take it. Blocking: any thread but the UI's; it takes no lock.
+static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, i32 plan,
+                             char *why, i32 why_cap)
 {
     static thread_local char resp[16384];
-    i32 plan = r2_workers_plan(c, token);
     bool count = plan == 0;
     char tag[64];
     bool known = r2_worker_tag(c, token, tag, sizeof tag);
@@ -670,7 +669,7 @@ static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerP
     if (r2_ok(s)) {
         r2_count_mark(c, count);
         if (plan > 0) log_line("r2: the Worker went up without its day count: the account is on Workers Paid");
-        else if (plan < 0) log_line("r2: the Worker went up without its day count: the account's plan couldn't be read");
+        else if (plan < 0) log_line("r2: the Worker went up without its day count: the account's plan isn't known");
         return true;
     }
     char msg[200] = "";
