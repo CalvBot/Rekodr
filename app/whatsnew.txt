@@ -5,7 +5,7 @@ Lines above the first version line are not shown.
 
 # 0.4.2
 The Timeline opens much faster
-Rekodr checks for updates every hour, through Rekodr's service while it's on
+Rekodr checks for updates every hour
 A downloaded update stays ready from one start to the next, and its chip stays until you press it
 The setup updates an installed Rekodr where it is
 Volume for each sound, and one for all sounds

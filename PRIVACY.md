@@ -121,7 +121,7 @@ Sharing by link with your own Cloudflare account (Options > Integrations > Stora
 
 "Look up games online" doesn't turn these off:
 
-- Updates: with "Download updates by itself" on, Rekodr asks for the newest release a minute after start and then every hour, and downloads it from GitHub (after the game, while one is played). With "Use Rekodr's service" on it asks Rekodr's service, and GitHub when the service has no answer; with it off it asks GitHub itself. The request says nothing about you, and Rekodr installs only a release its signature checks out on. It installs only when you press Update. Options > About turns it off.
+- Updates: with "Download updates by itself" on, Rekodr asks GitHub for the newest release a minute after start and then every hour, and downloads it from there (after the game, while one is played). The request says nothing about you, and Rekodr installs only a release its signature checks out on. It installs only when you press Update. Options > About turns it off.
 - Steam achievement markers: when you unlock an achievement while recording is on, Rekodr asks Steam how rare it is, by the game's id only. Options > Auto markers turns them off.
 - Clip page updates, only with sharing set up: see Your Cloudflare account.
 

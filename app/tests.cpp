@@ -29004,54 +29004,6 @@ TEST(test_update_release)
 }
 
 // update_signed's two refusals, version order, and a test copy's REKODR_UPDATE_KEY
-// The update check asks Rekodr's service while it is on, else GitHub, and GitHub when the service has no answer; the
-// service's answer, GitHub's fields alone, is read and its signature checked like GitHub's
-TEST(test_update_service)
-{
-    char keep[sizeof g_gamedb.service];
-    str_set(keep, g_gamedb.service);
-    str_set(g_gamedb.service, "127.0.0.1:9"); // a closed local port: nothing here is sent anywhere
-    T(update_from_service(false) == !is_test_copy() && !update_from_service(true)); // a test copy never asks it
-    static char json[1 << 12];
-    g_update.error[0] = 0;
-    // the check then asks GitHub: nothing failed yet
-    T(update_service_get(json, sizeof json) < 0 && !g_update.error[0]);
-    g_gamedb.service[0] = 0;
-    T(!update_from_service(false));
-    T(update_service_get(json, sizeof json) < 0); // with the service off nothing is asked
-    str_set(g_gamedb.service, keep);
-    g_update.error[0] = 0;
-    InterlockedExchange(&g_update.state, UPDATE_IDLE);
-
-    BCRYPT_ALG_HANDLE alg = 0;
-    BCRYPT_KEY_HANDLE k = 0;
-    struct { BCRYPT_ECCKEY_BLOB head; u8 xy[64]; } pub = {};
-    ULONG got = 0;
-    T(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, 0, 0)));
-    T(BCRYPT_SUCCESS(BCryptGenerateKeyPair(alg, &k, 256, 0)) && BCRYPT_SUCCESS(BCryptFinalizeKeyPair(k, 0)));
-    T(BCRYPT_SUCCESS(BCryptExportKey(k, 0, BCRYPT_ECCPUBLIC_BLOB, (PUCHAR)&pub, sizeof pub, &got, 0)));
-    const char *url = "https://github.com/CalvBot/Rekodr/releases/download/v9.1.0/rekodr-setup.exe";
-    const char *sha = "aa00000000000000000000000000000000000000000000000000000000000000";
-    char text[400], sig[129];
-    snprintf(text, sizeof text, "version 9.1.0\nurl %s\nsize 1234\nsha256 %s\n", url, sha);
-    u8 digest[32], s[64];
-    T(sha256(text, strlen(text), digest));
-    T(BCRYPT_SUCCESS(BCryptSignHash(k, 0, digest, 32, s, 64, &got, 0)) && got == 64);
-    BCryptDestroyKey(k);
-    BCryptCloseAlgorithmProvider(alg, 0);
-    hex_of(s, 64, sig);
-    i32 n = snprintf(json, sizeof json, "{\"tag_name\":\"v9.1.0\",\"assets\":[{\"name\":\"rekodr-setup.exe\","
-                     "\"browser_download_url\":\"%s\",\"size\":1234,\"digest\":\"sha256:%s\"}],"
-                     "\"body\":\"<!-- rekodr-sig %s -->\"}", url, sha, sig);
-    UpdateManifest m;
-    T(update_parse(json, n, pub.xy, &m) && !strcmp(m.version, "9.1.0") && !strcmp(m.url, url) && m.size == 1234);
-    // a size the key didn't sign, as a service could send, doesn't count
-    char *at = strstr(json, "1234,");
-    at[3] = '5';
-    T(!update_parse(json, n, pub.xy, &m) && strstr(g_update.error, "doesn't match"));
-    g_update.error[0] = 0;
-    InterlockedExchange(&g_update.state, UPDATE_IDLE);
-}
 
 TEST(test_update_signed)
 {
