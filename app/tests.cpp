@@ -5681,6 +5681,33 @@ TEST(test_play_clean_speech)
     remove_tree(root);
 }
 
+// The Timeline's preview shows a picture at its own shape, as the still frame is letterboxed: ultrawide footage
+// playing gets bars above and below in the 16:9 box instead of being squeezed to fill it
+TEST(test_timeline_preview_shape)
+{
+    ImVec2 v0, v1;
+    tl_fit(ImVec2(10, 20), 640, 360, 3440, 1440, &v0, &v1); // 21:9
+    T(v0.x == 10 && v1.x == 650 && v1.y - v0.y == 267 && v0.y == 66);
+    tl_fit(ImVec2(10, 20), 640, 360, 5120, 1440, &v0, &v1); // 32:9
+    T(v0.x == 10 && v1.x == 650 && v1.y - v0.y == 180 && v0.y == 110);
+    tl_fit(ImVec2(10, 20), 640, 360, 1920, 1080, &v0, &v1); // the box's own shape fills it
+    T(v0.x == 10 && v0.y == 20 && v1.x == 650 && v1.y == 380);
+    tl_fit(ImVec2(10, 20), 640, 360, 1440, 1080, &v0, &v1); // 4:3: bars at the sides
+    T(v0.y == 20 && v1.y == 380 && v1.x - v0.x == 480 && v0.x == 90);
+    tl_fit(ImVec2(0, 0), 1000.6f, 600, 1920, 1080, &v0, &v1); // a box of part pixels: never past it
+    T(v1.x - v0.x == 1000 && v1.x <= 1000.6f);
+    // Zoomed 2x on the middle: the box's quarter point is the view's corner, and the 21:9 picture fitted in the box
+    // grows from the middle as the still frame (drawn over the whole box) does
+    ImVec2 z0(160, 90), z1(480, 270);
+    tl_zoomed(ImVec2(0, 0), 640, 360, 1, 0, 0, &z0, &z1);
+    T(z0.x == 160 && z0.y == 90 && z1.x == 480 && z1.y == 270);
+    tl_zoomed(ImVec2(0, 0), 640, 360, 2, 0.25f, 0.25f, &z0, &z1);
+    T(z0.x == 0 && z0.y == 0 && z1.x == 640 && z1.y == 360);
+    tl_fit(ImVec2(0, 0), 640, 360, 3440, 1440, &v0, &v1);
+    tl_zoomed(ImVec2(0, 0), 640, 360, 2, 0.25f, 0.25f, &v0, &v1);
+    T(v0.x == -320 && v1.x == 960 && v0.y == 2 * 46 - 180 && v1.y == 2 * 313 - 180);
+}
+
 // Plain Play goes on past Out; Play In to Out stops at Out from inside them, and from outside them is plain Play
 TEST(test_timeline_play_end)
 {

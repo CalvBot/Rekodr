@@ -6995,6 +6995,24 @@ static void tl_drag_ahead(const BufferIdx &b, i64 t)
     timeline_keyframes(ts, n);
 }
 
+// A w x h picture at its own shape in the preview's box at p0, pw x ph: the largest that fits, centred, on whole
+// pixels (black bars beside or above and below it), never past the box.
+static void tl_fit(ImVec2 p0, f32 pw, f32 ph, i32 w, i32 h, ImVec2 *v0, ImVec2 *v1)
+{
+    f32 k = ImMin(pw / (f32)w, ph / (f32)h), fw = floorf(w * k + 0.01f), fh = floorf(h * k + 0.01f);
+    *v0 = ImVec2(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh) / 2));
+    *v1 = ImVec2(v0->x + fw, v0->y + fh);
+}
+
+// Where a picture placed at v0..v1 in the preview's box at p0, pw x ph shows with the box zoomed z times, its view's
+// top left at u, v of the box (0..1 - 1/z). The still frame (its bars in its texture) and a picture fitted to its own
+// shape so show the same part at the same size.
+static void tl_zoomed(ImVec2 p0, f32 pw, f32 ph, f32 z, f32 u, f32 v, ImVec2 *v0, ImVec2 *v1)
+{
+    *v0 = ImVec2(p0.x + (v0->x - p0.x - u * pw) * z, p0.y + (v0->y - p0.y - v * ph) * z);
+    *v1 = ImVec2(p0.x + (v1->x - p0.x - u * pw) * z, p0.y + (v1->y - p0.y - v * ph) * z);
+}
+
 // The preview, top left, top_h tall in an area avail.x wide: the video playing, or the still frame at the playhead
 // `play`, or the live picture.
 static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 play)
@@ -7013,7 +7031,6 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     // The wheel zooms the preview in toward the cursor (up to 8x) and back out; a middle drag moves around in it.
     // Only the view: nothing saved changes.
     static f32 pv_z = 1, pv_u = 0, pv_v = 0; // the zoom, and the picture's top left as shown (0..1 - 1/zoom)
-    ImVec2 uv0, uv1;
     {
         ImGui::SetCursorScreenPos(p0);
         ImGui::SetNextItemAllowOverlap(); // the dev source switch on top of it
@@ -7041,9 +7058,14 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
             pv_v -= io.MouseDelta.y / ph * w;
             clamp_view();
         }
-        uv0 = ImVec2(pv_u, pv_v);
-        uv1 = ImVec2(pv_u + w, pv_v + w);
     }
+    // A picture at v0..v1 in the box, zoomed as the view is, inside the box
+    auto pic = [&](ID3D11ShaderResourceView *t, ImVec2 v0, ImVec2 v1) {
+        tl_zoomed(p0, pw, ph, pv_z, pv_u, pv_v, &v0, &v1);
+        dl->PushClipRect(p0, p1, true);
+        dl->AddImage((ImTextureID)(intptr_t)t, v0, v1);
+        dl->PopClipRect();
+    };
     // The black area behind the footage, drawn once the footage's place is known; the footage is always square
     ImVec2 a0(top.x, p0.y), a1(top.x + avail.x, p1.y);
     auto ground = [&](ImVec2 f0, ImVec2 f1) {
@@ -7065,9 +7087,11 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     ID3D11ShaderResourceView *live_pic =
         !playing_view && !eng_pic && on_live && !pl.open && b.seg_count ? tl_live_picture(&lw, &lh) : 0;
     if (eng_pic) {
-        ground(p0, p1);
+        ImVec2 v0 = p0, v1 = p1;
+        if (ew > 0 && eh > 0) tl_fit(p0, pw, ph, ew, eh, &v0, &v1);
+        ground(v0, v1);
         // Played through a stretch with no video: black (the picture shown last waits for the next footage)
-        if (!tl_no_video(b, play_pos(tl.eng))) dl->AddImage((ImTextureID)(intptr_t)eng_pic, p0, p1, uv0, uv1);
+        if (!tl_no_video(b, play_pos(tl.eng))) pic(eng_pic, v0, v1);
         g_uit_seen.preview = 2;
         g_uit_seen.player_frames = play_frames(tl.eng);
         g_uit_seen.av_us = tl.playing ? play_pos(tl.eng) - play_shown_t(tl.eng) : 0;
@@ -7075,15 +7099,15 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         ImVec2 v0, v1;
         player_fit(pl, p0, ImVec2(pw, ph), &v0, &v1);
         ground(v0, v1);
-        dl->AddImage((ImTextureID)(intptr_t)pl.srv, v0, v1, uv0, uv1);
+        pic(pl.srv, v0, v1);
         g_uit_seen.preview = 2;
         g_uit_seen.player_frames = pl.frames;
     } else if (live_pic && lw > 0 && lh > 0) {
         g_uit_seen.preview = 3;
-        f32 k = ImMin(pw / (f32)lw, ph / (f32)lh), fw = floorf(lw * k), fh2 = floorf(lh * k);
-        ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2)), v1(v0.x + fw, v0.y + fh2);
+        ImVec2 v0, v1;
+        tl_fit(p0, pw, ph, lw, lh, &v0, &v1);
         ground(v0, v1);
-        dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, v1, uv0, uv1);
+        pic(live_pic, v0, v1);
     } else {
         // The frame at the playhead, wherever the mouse is (tl_preview_exact, tl_frame_pick); while a save from the
         // save panel opens, the last one shown, dimmed.
@@ -7102,7 +7126,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
             tl_sharp_want(b, tl.idx_dir, want_key, (i32)pw, (i32)ph);
         bool sharp = resting && (want_key & 1) && tl.sharp.srv && tl.sharp.key == want_key;
         ground(p0, p1);
-        if (frame || sharp) dl->AddImage((ImTextureID)(intptr_t)(sharp ? tl.sharp.srv : frame->srv), p0, p1, uv0, uv1);
+        if (frame || sharp) pic(sharp ? tl.sharp.srv : frame->srv, p0, p1);
         g_uit_seen.sharp = sharp ? (u32)tl.sharp_w : 0;
         if (frame) g_uit_seen.preview = 1;
         g_uit_seen.dimmed = busy_play;
