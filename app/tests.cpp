@@ -28925,9 +28925,8 @@ TEST(test_update_service)
     T(update_from_service(false) == !is_test_copy() && !update_from_service(true)); // a test copy never asks it
     static char json[1 << 12];
     g_update.error[0] = 0;
-    g_update.refused = false;
-    // the check then asks GitHub, whose answer says whether it was refused: nothing failed yet
-    T(update_service_get(json, sizeof json) < 0 && !g_update.error[0] && !g_update.refused);
+    // the check then asks GitHub: nothing failed yet
+    T(update_service_get(json, sizeof json) < 0 && !g_update.error[0]);
     g_gamedb.service[0] = 0;
     T(!update_from_service(false));
     T(update_service_get(json, sizeof json) < 0); // with the service off nothing is asked
@@ -30115,18 +30114,18 @@ TEST(test_update_check_now)
     T(test_asked_wait() && g_update_asked == ASKED_FAILED);
     update_asked_text(text, sizeof text);
     T(strstr(text, "no v<version> tag") != 0);
-    T(!g_update.refused && update_next_wait() == UPDATE_DAY_MS); // an answer, if not a release: the next check is a day on
+    T(update_next_wait() == UPDATE_HOUR_MS); // an answer, if not a release: the next check is an hour on
 
-    // A feed that refuses (GitHub's 403 or 429) or can't be reached is asked again in an hour
+    // A feed that refuses (GitHub's 403 or 429) or can't be reached is asked again in an hour too
     w.refuse = "429 Too Many Requests";
-    T(!update_check_once(false) && g_update.refused && update_next_wait() == UPDATE_RETRY_MS);
+    T(!update_check_once(false) && strstr(g_update.error, "429") && update_next_wait() == UPDATE_HOUR_MS);
     w.refuse = "403 Forbidden";
-    T(!update_check_once(false) && g_update.refused && update_next_wait() == UPDATE_RETRY_MS);
+    T(!update_check_once(false) && strstr(g_update.error, "403") && update_next_wait() == UPDATE_HOUR_MS);
     w.refuse = 0;
     wchar_t gone[96];
     swprintf(gone, COUNT(gone), L"http://127.0.0.1:1/release"); // nothing listens on port 1
     SetEnvironmentVariableW(L"REKODR_UPDATE_API", gone);
-    T(!update_check_once(false) && g_update.refused && update_next_wait() == UPDATE_RETRY_MS);
+    T(!update_check_once(false) && strstr(g_update.error, "couldn't reach") && update_next_wait() == UPDATE_HOUR_MS);
     SetEnvironmentVariableW(L"REKODR_UPDATE_API", wapi);
 
     feed("0.0.1");
@@ -30134,7 +30133,7 @@ TEST(test_update_check_now)
     T(test_asked_wait() && g_update_asked == ASKED_NEWEST);
     update_asked_text(text, sizeof text);
     T(!strncmp(text, "Up to date. Checked at ", 23));
-    T(!g_update.refused && update_next_wait() == UPDATE_DAY_MS); // a good check: a day on
+    T(update_next_wait() == UPDATE_HOUR_MS); // a good check: an hour on
 
     // The version folder a download unpacks into, beside tests.exe, cleared by the test between its steps
     Path unpacked = update_beside(L"99.1.0"), unpacking = {};
@@ -30147,10 +30146,9 @@ TEST(test_update_check_now)
     };
     T(clear_unpacked());
 
-    // What isn't a refusal waits a day: a download over the size its release signs, and a write that fails (a full
-    // disk), so a broken release or a full drive isn't fetched every hour
+    // A download over the size its release signs, and a write that fails (a full disk), fail the check
     feed("99.1.0", setup_len - 1);
-    T(!update_check_once(false) && !g_update.refused && update_next_wait() == UPDATE_DAY_MS);
+    T(!update_check_once(false) && update_next_wait() == UPDATE_HOUR_MS);
     T(strstr(g_update.error, "sent too much") != 0);
     T(clear_unpacked());
     char setup_url[96];
@@ -30158,8 +30156,7 @@ TEST(test_update_check_now)
     Path ro = path_join(cache.dir, L"read-only.bin");
     if (FILE *fw = _wfopen(ro.s, L"wb")) fclose(fw);
     FILE *fr = _wfopen(ro.s, L"rb"); // fwrite fails on it, as on a full disk
-    g_update.refused = false;
-    T(fr && update_get(setup_url, 0, setup_len, 0, fr, 0) < 0 && !g_update.refused);
+    T(fr && update_get(setup_url, 0, setup_len, 0, fr, 0) < 0);
     T(strstr(g_update.error, "the disk is full") != 0);
     if (fr) fclose(fr);
     DeleteFileW(ro.s);
@@ -30174,7 +30171,7 @@ TEST(test_update_check_now)
     swprintf(game_part.s, MAX_PATH, L"%s.part", game_exe.s);
     w.during_setup = [] { str_set(g_app.audio.game.s, "game.exe"); };
     T(!update_check_once(false) && g_update.held && g_update.state == UPDATE_IDLE && w.setups == 1 && !g_update.error[0]);
-    T(update_next_wait() == UPDATE_GAME_MS && !g_update.refused);
+    T(update_next_wait() == UPDATE_GAME_MS);
     T(GetFileAttributesW(game_part.s) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(game_exe.s) == INVALID_FILE_ATTRIBUTES);
     g_app.audio.game = {};
     T(update_check_once(true) && g_update.state == UPDATE_READY && w.setups == 2 && update_game_on());

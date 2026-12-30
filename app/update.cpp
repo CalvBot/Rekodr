@@ -1,5 +1,5 @@
 // Updating itself. A background thread asks for the newest release a minute after start (on a first start, a
-// minute after the setup is finished or skipped) and then once a day.
+// minute after the setup is finished or skipped) and then every hour.
 // When it is a newer version, the thread downloads that setup into the cache's Updates, checking its size and SHA-256,
 // and unpacks its payload into its version folder beside this exe (install.cpp). The update is then ready:
 // update_status() gives its version, and update_apply() swaps the setup in as rekodr.exe and restarts. A verified
@@ -52,7 +52,6 @@ struct Update {
     char error[160];
     bool newest;      // the last check found this version is the newest
     bool held;        // the last check found a newer one and left its download until no game is played
-    bool refused;     // the last check's feed or download got no answer, or one other than 200 (403, 429): update_get
     HANDLE thread, wake;
     volatile LONG stop;
 };
@@ -180,8 +179,7 @@ static bool g_update_as_real;
 
 // GETs a URL, sending `headers` (CRLF-separated, or 0) as well. With `file` the body streams there (at most `max`
 // bytes, hashed into `hash`); otherwise it goes into `body` (at most max - 1 bytes, 0-terminated). Returns the body's
-// length, or -1 after update_fail. No answer, or a status other than 200, also sets g_update.refused; a full disk or
-// a body over `max` doesn't.
+// length, or -1 after update_fail.
 static i64 update_get(const char *url, const wchar_t *headers, i64 max, char *body, FILE *file,
                       BCRYPT_HASH_HANDLE hash)
 {
@@ -201,8 +199,8 @@ static i64 update_get(const char *url, const wchar_t *headers, i64 max, char *bo
     u32 status = http_request(q);
     if (g.why) return update_fail("%ls %s", host, g.why), -1;
     if (g_update.stop || g_update_game_stop) return -1;
-    if (!status) return g_update.refused = true, update_fail("couldn't reach %ls (error %d)", host, (int)q.error), -1;
-    if (status != 200) return g_update.refused = true, update_fail("%ls answered %u", host, (unsigned)status), -1;
+    if (!status) return update_fail("couldn't reach %ls (error %d)", host, (int)q.error), -1;
+    if (status != 200) return update_fail("%ls answered %u", host, (unsigned)status), -1;
     if (body) body[g.total] = 0;
     return g.total;
 }
@@ -468,7 +466,7 @@ static bool update_check_once(bool asked)
     }
     if (!url[0]) return false;
     g_update.error[0] = 0;
-    g_update.newest = g_update.held = g_update.refused = false;
+    g_update.newest = g_update.held = false;
     g_update_unasked = !asked;
     g_update_game_stop = false;
     InterlockedExchange(&g_update.state, UPDATE_CHECKING);
@@ -551,14 +549,9 @@ static Path update_ready_file() { return g_update.state == UPDATE_READY ? g_upda
 // One check at a time, the thread's or Check for updates'
 static volatile LONG g_update_running;
 
-// How long the thread waits after a check: 15 s while a download waits for the game to end, an hour after the feed
-// or download was refused or unreachable, else a day
-static const DWORD UPDATE_DAY_MS = 24 * 3600 * 1000, UPDATE_RETRY_MS = 3600 * 1000, UPDATE_GAME_MS = 15 * 1000;
-static DWORD update_next_wait()
-{
-    if (g_update.held) return UPDATE_GAME_MS;
-    return g_update.refused ? UPDATE_RETRY_MS : UPDATE_DAY_MS;
-}
+// How long the thread waits after a check: 15 s while a download waits for the game to end, else an hour
+static const DWORD UPDATE_HOUR_MS = 3600 * 1000, UPDATE_GAME_MS = 15 * 1000;
+static DWORD update_next_wait() { return g_update.held ? UPDATE_GAME_MS : UPDATE_HOUR_MS; }
 
 static DWORD WINAPI update_thread(void *)
 {
