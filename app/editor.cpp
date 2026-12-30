@@ -1196,22 +1196,17 @@ static void ed_share_ask(ShareKind kind, const char *host = 0)
 static void ed_share_rule(const ShareDecision &d)
 {
     Editor &ed = g_app.editor;
-    if (d.too_big) share_too_big_ask(0, share_too_big(ed_share_info(), &ed.edit), share_trim_can(&ed.edit));
+    if (d.too_big) share_too_big_ask(0, share_too_big(ed_share_info(), &ed.edit));
     else ed_share_ask(d.kind);
 }
 
-// A way out picked in Share's too-big menu (share_too_big_draw) for the editor's clip: the trim cut to the first
-// `t.trim_s` seconds from its start, or the clip shared at the lower size, or its file at its size
+// A way out picked in Share's too-big menu (share_too_big_draw) for the editor's clip: the clip shared at the lower
+// size, or its file at its size
 static void ed_too_big_pick(u8 pick, const ShareTooBig &t)
 {
     Editor &ed = g_app.editor;
     if (!ed.open) return;
-    if (pick == TOO_BIG_TRIM && share_trim_can(&ed.edit)) {
-        f64 a = ed_in();
-        ed_set_trim(a, a + t.trim_s);
-        ed_settle();
-        log_line("editor: trimmed to %d s to fit a file", t.trim_s);
-    } else if (pick == TOO_BIG_LOWER) {
+    if (pick == TOO_BIG_LOWER) {
         static EditRecord lower;
         lower = ed.edit;
         lower.height = t.lower_h;

@@ -1357,35 +1357,6 @@ static void tl_share_menu()
     tl_clip_act(TL_ACT_SHARE, host[0] ? host : 0, pick);
 }
 
-static i64 tl_on_frame(i64 t);
-static void tl_pin_hold(i64 old_end, i64 old_span);
-
-// Share's too-big menu's Trim for the clip saved as `path` (UTF-8) from the footage shown: the In/Out over its
-// first `secs` seconds, to slide and Share from. False when that footage isn't shown here.
-static bool tl_trim_saved(const char *path, i32 secs)
-{
-    Timeline &tl = g_app.timeline;
-    if (!tl.idx || secs <= 0 || tl.job_edit || tl_sharing()) return false;
-    saved_load();
-    for (i32 i = g_app.saving.saved_count - 1; i >= 0; i--) {
-        const SavedRange &r = g_app.saving.saved[i];
-        if (r.gone || _stricmp(r.path, path)) continue;
-        i64 a = r.from_us, z = tl_on_frame(a + secs * TL_SEC);
-        if (!tl_has_video(*tl.idx, a, z)) return false;
-        tl.sel_in = a;
-        tl.sel_out = z;
-        tl.follow = false;
-        if (a < tl.view_end_us - tl.view_span_us || z > tl.view_end_us) {
-            i64 old_end = tl.view_end_us;
-            tl.view_end_us = z + tl.view_span_us / 8;
-            tl_pin_hold(old_end, tl.view_span_us);
-        }
-        log_line("timeline: In/Out set to the first %d s of %s, to fit a file", secs, log_tag(path).s);
-        return true;
-    }
-    return false;
-}
-
 // After "Save and edit": open the editor once the file is there. A Share goes on a step.
 // Links cut off between their small copy and their clip by a quit, a crash or a kill (r2_coming_list), once the bucket
 // is set up after the start, one at a time: a link that plays, of a clip still there, and the newest playing link of

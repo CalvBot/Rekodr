@@ -901,12 +901,11 @@ struct ShareDecision {
 static ShareDecision share_decide(const MediaInfo &m, const EditRecord *edit);
 
 // The ways out for a clip too big to share as a file with no host for a link (ShareDecision.too_big), as its menu
-// says them: shorter, at a lower Share size, or the file anyway at its size.
+// says them: at a lower Share size, or the file anyway at its size.
 struct ShareTooBig {
     i64 bytes;       // the file at the Share size, as is
     i64 max_bytes;   // share_max_mb in bytes
     i32 height;      // the Share size, 0 = as recorded
-    i32 trim_s;      // the longest whole seconds whose file fits the max, squeezed, at the Share size; 0 = none
     i32 lower_h;     // the tallest lower Share size (SAVE_HEIGHTS) whose file fits, squeezed or not; 0 = none
     i64 lower_bytes; // about what that file comes out at
 };

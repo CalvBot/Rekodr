@@ -17505,11 +17505,9 @@ TEST(test_share)
     // that takes the link, is no such case.
     T(share_decide_for(2000000000, 20, 0.67, none).too_big && !d.too_big);
     T(!share_decide_for(25 * mb, 20, 0.67, none).too_big && !share_decide_for(31 * mb, 20, 0.67, bucket).too_big);
-    // Their numbers: the longest whole seconds whose file fits squeezed, and the tallest lower size that fits
+    // Their numbers: the file's size and the tallest lower size that fits
     ShareTooBig tb = share_too_big_for(120, 2560, 1440, 60, true, 20, 0.67);
     T(tb.bytes == share_reco_bytes(120, 2560, 1440, 60, true) && tb.max_bytes == 20 * mb);
-    T(tb.trim_s > 0 && tb.trim_s < 120 && share_reco_bytes(tb.trim_s, 2560, 1440, 60, true) * 0.67 <= 20 * mb);
-    T(share_reco_bytes(tb.trim_s + 1, 2560, 1440, 60, true) * 0.67 > 20 * mb);
     tb = share_too_big_for(25, 2560, 1440, 60, true, 20, 0.67);
     i32 lower = 0;
     for (i32 sh : SAVE_HEIGHTS)

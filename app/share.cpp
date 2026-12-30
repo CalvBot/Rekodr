@@ -186,17 +186,12 @@ static i64 share_reco(const MediaInfo &m, const EditRecord *edit)
 }
 
 // share_too_big's numbers for a clip `seconds` long, w x h at the Share size, with sound or not. A file fits when
-// `floor` of it is under the max (share_decide_for), and its size grows with its length, so the longest that fits
-// is the length scaled by max / (size * floor).
+// `floor` of it is under the max (share_decide_for).
 static ShareTooBig share_too_big_for(f64 seconds, i32 w, i32 h, f64 fps, bool audio, f64 max_mb, f64 floor)
 {
     ShareTooBig t = {};
     t.bytes = share_reco_bytes(seconds, w, h, fps, audio);
     t.max_bytes = (i64)(max_mb * SHARE_MIB);
-    if (t.bytes > 0 && seconds > 0) {
-        f64 fit = seconds * (f64)t.max_bytes / ((f64)t.bytes * floor);
-        t.trim_s = (i32)(fit < seconds ? fit : seconds);
-    }
     for (i32 sh : SAVE_HEIGHTS) {
         if (sh >= h) continue;
         i64 b = share_reco_bytes(seconds, (i32)((i64)w * sh / h) & ~1, sh, fps, audio);
