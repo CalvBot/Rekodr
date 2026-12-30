@@ -7007,6 +7007,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         ImGui::SetNextItemAllowOverlap(); // the dev source switch on top of it
         ImGui::InvisibleButton("##preview", ImVec2(pw > 1 ? pw : 1, ph > 1 ? ph : 1),
                                ImGuiButtonFlags_MouseButtonMiddle);
+        uit_target("Preview", p0, p1);
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
         f32 w = 1 / pv_z;
         auto clamp_view = [&]() {

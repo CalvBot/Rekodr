@@ -1186,6 +1186,13 @@ static const UitStep UIT_SOUND_ONLY[] = {
     uit_wait(uit_sound_paused, "paused, the playhead stays where Play had got to", 2000), uit_settle(1000), {UIT_END},
 };
 
+// preview-zoom: the wheel zooms the Timeline's preview in 4 steps (about 2.4x) on its middle, for shots of the same
+// crop at rest and playing
+static const UitStep UIT_PREVIEW_ZOOM[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_settle(1000),
+    uit_wheel("Preview", 1, 4, 0), uit_settle(1000), {UIT_END},
+};
+
 // Tooltips, each held for a shot (uitest.ps1 -Shots): on the Timeline with an In and Out set ("tip-<target>"), and
 // in the editor on its 2-minute clip ("edit-tip-<target>"; edit-tip-split in Advanced)
 static void uit_select();
@@ -3684,6 +3691,7 @@ static const struct {
     {"solo", UIT_SOLO},
     {"mic-menu", UIT_MIC_MENU},
     {"play", UIT_PLAY},
+    {"preview-zoom", UIT_PREVIEW_ZOOM},
     {"scrub", UIT_SCRUB},
     {"live-waves", UIT_LIVE_WAVES},
     {"live-lanes", UIT_LIVE_LANES},
