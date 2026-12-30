@@ -15813,6 +15813,8 @@ TEST(test_capture_lost)
     T(cap_lost(0, 0, 10000, 0, 10));     // nothing written yet, and the screen shows pictures
     // Desktop Duplication's look composites the game again, so the capture gets that second's frames: still lost
     T(cap_lost(600, 540, 10000, 0, 60));
+    // ...but a capture that got going again during the look (the game resumed) has far more than the look's
+    T(!cap_lost(600, 0, 10000, 0, 60) && !cap_lost(600, 500, 10000, 0, 60));
     // A still picture: no changes seen and no pictures shown, or no Desktop Duplication look to go by
     T(!cap_lost(600, 597, 10000, 0, -1));
     T(!cap_lost(600, 597, 10000, 5, 9));

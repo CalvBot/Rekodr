@@ -2563,11 +2563,12 @@ static i32 dup_take(i32 adapter, i32 output)
 // its own (`frames` written, `dups` of them repeats) while ScreenWatch saw the picture change in 6 or more looks. A
 // trickle of frames is a lost screen as much as none: an overlay or a notification still gets through. Or Desktop
 // Duplication, asked as the window before trickled, counted 10 or more pictures shown in its second (`presents`, -1
-// when none was taken), whatever this window got: a fullscreen game shown past the compositor is composited again
-// while Desktop Duplication looks, and the capture's frames in that second are only those.
+// when none was taken) while this window got about that many frames of its own at most: a game shown past the
+// compositor is composited again while Desktop Duplication looks, so the capture gets that second's frames and no
+// more. A capture that got going again (the game resumed during the look) has hundreds, and isn't lost.
 static bool cap_lost(i64 frames, i64 dups, u64 window_ms, i64 changes, i32 presents)
 {
-    if (presents >= 10) return true;
+    if (presents >= 10 && frames - dups <= presents + 10) return true;
     return (frames - dups) * 1000 < (i64)window_ms && changes >= 6;
 }
 
