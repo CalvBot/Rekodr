@@ -15855,6 +15855,21 @@ TEST(test_capture_cover)
     after = 0;
     T(!cover_probe(CAPTURE_WGC, 0, &(fails = 0), &after, 1000, cover_probe_starts, 0, 0) && !g_cover_probes);
     T(!cover_probe(CAPTURE_AUTO, 0x1234, &fails, &after, 1000, cover_probe_starts, 0, 0) && !g_cover_probes);
+    // A run that starts with the game covering: covered (Desktop Duplication) only when the probe passes, or the
+    // last run was covered or just probed; a refused or held-off probe at 0 fails records it with Graphics Capture
+    fails = 0, after = 0;
+    auto start = [&](bool was, bool probed, i32 (*probe)(i32, i32, u32), u64 now) {
+        return cover_at_start(true, was, probed, [&] {
+            return cover_probe(CAPTURE_AUTO, 0, &fails, &after, now, probe, 0, 0);
+        });
+    };
+    T(!start(false, false, cover_probe_refused, 1000) && fails == 1);
+    T(!dxgi_for_cover(CAPTURE_AUTO, 0, start(false, false, cover_probe_starts, 30000), fails)); // held off
+    T(start(false, false, cover_probe_starts, 61000));
+    g_cover_probes = 0;
+    T(start(true, false, cover_probe_refused, 61000) && start(false, true, cover_probe_refused, 61000));
+    T(!g_cover_probes);                                         // covered already, or just probed: no probe
+    T(!cover_at_start(false, false, false, [] { return true; }));
 }
 
 // Frozen while a game is played, over a 10 s window at 60 fps: hardly a frame of the capture's own while the

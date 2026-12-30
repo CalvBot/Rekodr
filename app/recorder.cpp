@@ -2608,6 +2608,15 @@ static bool cover_probe(i32 capture, u64 hwnd, i32 *dxgi_fails, u64 *probe_after
     return false;
 }
 
+// Whether a run starting with a game covering the monitor (`covered`) records it as covered: as before when it
+// covered the last run too (`was`) or the look that ended that run just probed Desktop Duplication (`probed`),
+// else only when `starts` (the probe, cover_probe) says Desktop Duplication can start. Not covered, it records with
+// Graphics Capture, and the once-a-second look tries the switch again later.
+template <typename F> static bool cover_at_start(bool covered, bool was, bool probed, F starts)
+{
+    return covered && (was || probed || starts());
+}
+
 // dup_presents' looks run on a thread of their own, as ScreenWatch's do: one takes a second. A look still running
 // isn't asked for again; a finished one is handed over once.
 static struct {
@@ -2926,7 +2935,7 @@ static DWORD WINAPI recorder_thread(void *)
         cover_hwnd = covering(s);
         covered = cover_hwnd != 0;
         if (covered) cover_exe = s.game_exe;
-        if (covered && !was_covered && !cover_probed) cover_dxgi_starts(s);
+        covered = cover_at_start(covered, was_covered, cover_probed, [&] { return cover_dxgi_starts(s); });
         cover_probed = false;
         if (covered != was_covered && use_wgc(s) != wgc_before) // said only when the capture changes with it
             log_line(covered ? "recorder: %s covers its monitor borderless: recording it with Desktop Duplication"
