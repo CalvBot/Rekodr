@@ -429,6 +429,7 @@ static bool wu_deploy(const R2Conf &c, const char *token, const R2WorkerPart *pa
     AcquireSRWLockShared(&g_r2.lock);
     i32 plan = g_r2.workers_paid > 0 ? 1 : g_r2.workers_paid < 0 ? 0 : -1; // as the Worker's cron last read it
     ReleaseSRWLockShared(&g_r2.lock);
+    if (plan < 0) plan = r2_count_deployed(c) == 1 ? 0 : -1; // not read yet: the day count stays as it is
     return r2_worker_deploy(c, token, parts, 2, false, plan, why, cap);
 }
 

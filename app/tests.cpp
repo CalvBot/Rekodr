@@ -19224,8 +19224,11 @@ TEST(test_r2_worker_subdomain)
         T(worker_release_redeploy(c, "token", why, sizeof why) && r2_count_deployed(c) == 1);
         g_r2.workers_paid = 1;
         T(worker_release_redeploy(c, "token", why, sizeof why) && r2_count_deployed(c) == 0);
-        g_r2.workers_paid = 0; // not read yet: without
+        g_r2.workers_paid = 0; // not read yet: the day count stays as it is, with or without
         T(r2_worker_setup(&c, "token", 0) && r2_count_deployed(c) == 1);
+        g_r2.status = {};
+        T(worker_release_redeploy(c, "token", why, sizeof why) && r2_count_deployed(c) == 1);
+        T(r2_worker_setup(&c, "token", -1) && r2_count_deployed(c) == 0);
         g_r2.status = {};
         T(worker_release_redeploy(c, "token", why, sizeof why) && r2_count_deployed(c) == 0);
         T(g_wsub_plan_reads == 0);
