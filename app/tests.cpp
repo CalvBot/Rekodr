@@ -30162,7 +30162,7 @@ TEST(test_update_check_now)
     DeleteFileW(ro.s);
     w.setups = 0;
 
-    // A game that starts during the daily check's download stops it: no .part is left, nothing failed, and the next
+    // A game that starts during the thread's check's download stops it: no .part is left, nothing failed, and the next
     // check goes once the game ends. Check for updates downloads through a game.
     feed("99.1.0");
     Str64 keep_game = g_app.audio.game;
@@ -30176,7 +30176,7 @@ TEST(test_update_check_now)
     g_app.audio.game = {};
     T(update_check_once(true) && g_update.state == UPDATE_READY && w.setups == 2 && update_game_on());
     w.during_setup = 0;
-    // A game in front stops the daily check's unpack; the checked download stays, and after the game it is unpacked
+    // A game in front stops the thread's check's unpack; the checked download stays, and after the game it is unpacked
     // without another download
     InterlockedExchange(&g_update.state, UPDATE_IDLE);
     T(clear_unpacked());
@@ -30200,7 +30200,7 @@ TEST(test_update_check_now)
     T(clear_unpacked());
     w.setups = 0;
 
-    // While a game is played the daily check finds it and leaves the download; after the game it downloads
+    // While a game is played the thread's check finds it and leaves the download; after the game it downloads
     str_set(g_app.audio.game.s, "game.exe");
     T(!update_check_once(false) && g_update.held && g_update.state == UPDATE_IDLE && w.setups == 0);
     T(update_next_wait() == UPDATE_GAME_MS);
