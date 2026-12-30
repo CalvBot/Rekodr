@@ -345,13 +345,24 @@ static bool dxgi_for_cover(i32 capture, u64 hwnd, bool covers, i32 dxgi_fails)
     return capture == CAPTURE_AUTO && !hwnd && covers && dxgi_fails < 2;
 }
 
-// Window `w` is there, not minimised, and covers monitor `mon` borderless (covers_monitor)
-static bool window_covers(HWND w, u64 mon)
+// Whether a kept covering window (`kept`) still counts: it's there (`exists`), and minimised (`iconic`, as a fullscreen
+// game is while alt-tabbed away from) or still filling the monitor (`fills`). A window in front (not kept) counts
+// only when it fills it.
+static bool cover_counts(bool kept, bool exists, bool iconic, bool fills)
 {
+    return exists && ((fills && !iconic) || (kept && iconic));
+}
+
+// Window `w` covers monitor `mon` borderless (covers_monitor), or, when it's the window kept (`kept`), is minimised
+static bool window_covers(HWND w, u64 mon, bool kept)
+{
+    if (!w || !IsWindow(w)) return false;
     RECT wr;
     MONITORINFO mi = {sizeof mi};
-    return w && IsWindow(w) && !IsIconic(w) && GetWindowRect(w, &wr) &&
-           GetMonitorInfoW((HMONITOR)(uintptr_t)mon, &mi) && covers_monitor(wr, mi.rcMonitor, GetWindowLongW(w, GWL_STYLE));
+    bool iconic = IsIconic(w) != 0;
+    bool fills = !iconic && GetWindowRect(w, &wr) && GetMonitorInfoW((HMONITOR)(uintptr_t)mon, &mi) &&
+                 covers_monitor(wr, mi.rcMonitor, GetWindowLongW(w, GWL_STYLE));
+    return cover_counts(kept, true, iconic, fills);
 }
 
 // Which window covers: the one kept while it still covers (`kept_covers`), else the one in front when it covers
@@ -362,15 +373,16 @@ static i32 cover_pick(bool kept_covers, bool front_covers)
 }
 
 // The window of the game being played (`exe`, lower case) that covers monitor `mon` borderless, 0 for none. `kept` is
-// the one found before: it covers until it closes, is minimised or no longer fills the monitor, whatever is in front
-// meanwhile (an alt-tab, the Game Bar, a prompt), as Desktop Duplication records the monitor either way. Else it's
+// the one found before: it covers until it closes or, not minimised, no longer fills the monitor, whatever is in front
+// meanwhile (an alt-tab, the Game Bar, a prompt, the game minimised by its alt-tab), as Desktop Duplication records the
+// monitor either way. Else it's
 // the window in front, when it is the game's. A test copy never looks.
 static HWND game_covering(const char *exe, u64 mon, HWND kept)
 {
     if (!exe[0] || !mon || is_test_copy()) return 0;
-    bool kept_covers = window_covers(kept, mon);
+    bool kept_covers = window_covers(kept, mon, true);
     HWND fg = kept_covers ? 0 : GetForegroundWindow();
-    i32 pick = cover_pick(kept_covers, window_covers(fg, mon));
+    i32 pick = cover_pick(kept_covers, window_covers(fg, mon, false));
     if (pick == COVER_KEPT) return kept;
     if (pick == COVER_NONE) return 0;
     DWORD pid = 0;

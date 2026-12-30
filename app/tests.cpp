@@ -15817,7 +15817,14 @@ TEST(test_capture_cover)
     T(cover_pick(false, true) == COVER_FRONT);  // the game in front, borderless: it starts covering
     T(cover_pick(true, false) == COVER_KEPT);   // alt-tab, the Game Bar or a prompt in front: still covered
     T(cover_pick(true, true) == COVER_KEPT);
-    T(cover_pick(false, false) == COVER_NONE);  // minimised, closed or made windowed, and nothing else covering
+    T(cover_pick(false, false) == COVER_NONE);  // closed or made windowed, and nothing else covering
+    // The kept window counts while it's minimised (a fullscreen game alt-tabbed away from) or still fills the monitor
+    T(cover_counts(true, true, true, false));     // minimised: kept
+    T(cover_counts(true, true, false, true));     // restored, still filling it
+    T(!cover_counts(true, true, false, false));   // restored as a window, or moved: no longer
+    T(!cover_counts(true, false, false, false));  // closed
+    // A window in front counts only when it fills the monitor, never minimised
+    T(cover_counts(false, true, false, true) && !cover_counts(false, true, true, false));
     // The switch: only on auto, only for the monitor, only while covered, and not once Desktop Duplication failed
     T(dxgi_for_cover(CAPTURE_AUTO, 0, true, 0) && dxgi_for_cover(CAPTURE_AUTO, 0, true, 1));
     T(!dxgi_for_cover(CAPTURE_AUTO, 0, false, 0));       // the game left, or stopped covering
