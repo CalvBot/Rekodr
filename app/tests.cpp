@@ -15837,17 +15837,24 @@ TEST(test_capture_cover)
     T(!dxgi_for_cover(CAPTURE_WGC, 0, true, 0));         // Graphics Capture picked by hand
     T(!dxgi_for_cover(CAPTURE_AUTO, 0x1234, true, 0));   // the game's window is recorded: only Graphics Capture can
     T(!dxgi_for_cover(CAPTURE_AUTO, 0, true, 2));        // Desktop Duplication didn't start twice
-    // Before the switch, a probe: Desktop Duplication that can start there switches; one that can't counts as two
-    // failed starts, so Graphics Capture goes on and the probe isn't asked again
+    // Before the switch, a probe: Desktop Duplication that can start there switches; one that can't counts as a
+    // failed start and waits a minute for the next probe; two give up, and Graphics Capture goes on
     i32 fails = 0;
-    T(cover_probe(CAPTURE_AUTO, 0, &fails, cover_probe_starts, 0, 0) && fails == 0);
-    T(cover_probe(CAPTURE_AUTO, 0, &(fails = 1), cover_probe_starts, 0, 0) && fails == 1);
+    u64 after = 0;
+    T(cover_probe(CAPTURE_AUTO, 0, &fails, &after, 1000, cover_probe_starts, 0, 0) && fails == 0 && !after);
+    T(cover_probe(CAPTURE_AUTO, 0, &(fails = 1), &after, 1000, cover_probe_starts, 0, 0) && fails == 1);
     g_cover_probes = 0;
-    T(!cover_probe(CAPTURE_AUTO, 0, &(fails = 0), cover_probe_refused, 0, 0) && fails == 2);
+    T(!cover_probe(CAPTURE_AUTO, 0, &(fails = 0), &after, 1000, cover_probe_refused, 0, 0) && fails == 1);
+    T(after == 61000);
+    T(!cover_probe(CAPTURE_AUTO, 0, &fails, &after, 60999, cover_probe_starts, 0, 0) && g_cover_probes == 1);
+    T(cover_probe(CAPTURE_AUTO, 0, &fails, &after, 61000, cover_probe_starts, 0, 0)); // taken only for a moment
+    T(!cover_probe(CAPTURE_AUTO, 0, &fails, &after, 61000, cover_probe_refused, 0, 0) && fails == 2); // twice
     T(!dxgi_for_cover(CAPTURE_AUTO, 0, true, fails));
-    T(!cover_probe(CAPTURE_AUTO, 0, &fails, cover_probe_refused, 0, 0) && g_cover_probes == 1); // not asked again
-    T(!cover_probe(CAPTURE_WGC, 0, &(fails = 0), cover_probe_starts, 0, 0) && fails == 0);     // no switch to ask for
-    T(!cover_probe(CAPTURE_AUTO, 0x1234, &fails, cover_probe_starts, 0, 0) && fails == 0);
+    g_cover_probes = 0;
+    T(!cover_probe(CAPTURE_AUTO, 0, &fails, &after, 999999, cover_probe_refused, 0, 0) && !g_cover_probes);
+    after = 0;
+    T(!cover_probe(CAPTURE_WGC, 0, &(fails = 0), &after, 1000, cover_probe_starts, 0, 0) && !g_cover_probes);
+    T(!cover_probe(CAPTURE_AUTO, 0x1234, &fails, &after, 1000, cover_probe_starts, 0, 0) && !g_cover_probes);
 }
 
 // Frozen while a game is played, over a 10 s window at 60 fps: hardly a frame of the capture's own while the

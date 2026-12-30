@@ -2594,14 +2594,17 @@ static i32 dup_presents(i32 adapter, i32 output, u32 ms)
 }
 
 // Before a game covering its monitor switches the capture to Desktop Duplication (dxgi_for_cover): whether Desktop
-// Duplication can start on that output, asked of `probe` (dup_presents for no time: it only starts it). One that can't
-// counts as Desktop Duplication not starting twice (`dxgi_fails`), so the capture stays Graphics Capture and isn't
-// switched or asked again. True when the switch goes ahead.
-static bool cover_probe(i32 capture, u64 hwnd, i32 *dxgi_fails, i32 (*probe)(i32, i32, u32), i32 adapter, i32 output)
+// Duplication can start on that output, asked of `probe` (dup_presents for no time: it only starts it) at `now`. One
+// that can't counts as Desktop Duplication not starting once (`dxgi_fails`), and the next probe waits a minute
+// (`probe_after`): it may only have been taken for a moment. Two such give up, and the capture stays Graphics
+// Capture. Until then the switch waits. True when the switch goes ahead.
+static bool cover_probe(i32 capture, u64 hwnd, i32 *dxgi_fails, u64 *probe_after, u64 now,
+                        i32 (*probe)(i32, i32, u32), i32 adapter, i32 output)
 {
-    if (!dxgi_for_cover(capture, hwnd, true, *dxgi_fails)) return false;
+    if (!dxgi_for_cover(capture, hwnd, true, *dxgi_fails) || now < *probe_after) return false;
     if (probe(adapter, output, 0) >= 0) return true;
-    *dxgi_fails = 2;
+    ++*dxgi_fails;
+    *probe_after = now + 60000;
     return false;
 }
 
@@ -2732,11 +2735,12 @@ static DWORD WINAPI recorder_thread(void *)
     // start there (cover_probe), so a monitor where it can't keeps its Graphics Capture run. `cover_probed`: the run
     // that just ended asked already, and it could.
     bool cover_probed = false;
+    u64 cover_probe_after = 0;
     auto cover_dxgi_starts = [&](const RecSettings &rs) {
         i32 fails_before = dxgi_fails;
         if (!rs.test_source && rs.hmonitor && wgc_fails < 2 &&
-            !cover_probe(rs.capture, rs.hwnd, &dxgi_fails, dup_presents, rs.gpu > 0 ? rs.gpu - 1 : 0,
-                         rs.dxgi_output)) {
+            !cover_probe(rs.capture, rs.hwnd, &dxgi_fails, &cover_probe_after, GetTickCount64(), dup_presents,
+                         rs.gpu > 0 ? rs.gpu - 1 : 0, rs.dxgi_output)) {
             if (fails_before < 2 && dxgi_fails >= 2)
                 log_line("recorder: %s covers its monitor borderless, but Desktop Duplication can't start there: "
                          "Graphics Capture goes on", cover_exe.s);
